@@ -1256,6 +1256,37 @@ static bool CopyYuvPlanes(PixelMap &source, PixelMap &dstPixelMap)
     return true;
 }
 
+static bool IsDmaCloneSupported(const PixelFormat format)
+{
+    // GetRequestBufferFormatWithPixelFormat has no DMA mapping for Y8, only these YUV formats can be
+    // allocated in DMA memory for cloning.
+    return format == PixelFormat::NV12 || format == PixelFormat::NV21 ||
+        format == PixelFormat::YCBCR_P010 || format == PixelFormat::YCRCB_P010;
+}
+
+static std::unique_ptr<PixelMap> CreateClonePixelMap(const InitializationOptions &opts, bool useDma)
+{
+    if (!useDma || !IsDmaCloneSupported(opts.pixelFormat)) {
+        return PixelMap::Create(opts);
+    }
+    // GetPixelMapAllocatorType only selects DMA for RGBA/ALPHA_F16/10-bit formats, so an 8-bit YUV clone
+    // would silently fall back to shared memory. Request DMA explicitly to keep the same memory type as
+    // the source. This also keeps pictures below the allocator DMA size threshold in DMA memory, which is
+    // intended: the clone must match the source allocator.
+    InitializationOptions dmaOpts = opts;
+    dmaOpts.allocatorType = AllocatorType::DMA_ALLOC;
+    auto dstPixelMap = PixelMap::Create(dmaOpts);
+    if (dstPixelMap == nullptr) {
+        IMAGE_LOGW("[PixelYuv] DMA clone allocation failed (format:%{public}d, size:%{public}dx%{public}d), "
+            "fallback to shared memory", opts.pixelFormat, opts.size.width, opts.size.height);
+        InitializationOptions fallbackOpts = opts;
+        fallbackOpts.useDMA = false;
+        fallbackOpts.allocatorType = AllocatorType::SHARE_MEM_ALLOC;
+        return PixelMap::Create(fallbackOpts);
+    }
+    return dstPixelMap;
+}
+
 std::unique_ptr<PixelMap> PixelYuv::clone(int32_t &errorCode)
 {
     if (!IsYuvFormat()) {
@@ -1275,7 +1306,7 @@ std::unique_ptr<PixelMap> PixelYuv::clone(int32_t &errorCode)
     opts.srcRowStride = rowStride_;
     opts.editable = IsEditable();
     opts.useDMA = (GetAllocatorType() == AllocatorType::DMA_ALLOC);
-    auto dstPixelMap = PixelMap::Create(opts);
+    auto dstPixelMap = CreateClonePixelMap(opts, opts.useDMA);
     if (dstPixelMap == nullptr) {
         errorCode = ERR_IMAGE_INVALID_PARAMETER;
         return nullptr;

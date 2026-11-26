@@ -1805,6 +1805,56 @@ void ImageUtils::FlushSurfaceBuffer(sptr<SurfaceBuffer>& surfaceBuffer)
         CHECK_ERROR_PRINT_LOG(cond, "ImageUtils FlushCache failed, GSError=%{public}d", err);
     }
 }
+
+sptr<SurfaceBuffer> ImageUtils::DeepCopySurfaceBuffer(sptr<SurfaceBuffer> &srcBuffer)
+{
+    CHECK_ERROR_RETURN_RET_LOG(srcBuffer == nullptr, nullptr, "DeepCopySurfaceBuffer srcBuffer is nullptr.");
+    int32_t srcStride = srcBuffer->GetStride();
+    CHECK_ERROR_RETURN_RET_LOG(srcStride <= 0, nullptr,
+        "DeepCopySurfaceBuffer invalid src stride:%{public}d.", srcStride);
+    sptr<SurfaceBuffer> dstBuffer = SurfaceBuffer::Create();
+    CHECK_ERROR_RETURN_RET_LOG(dstBuffer == nullptr, nullptr, "DeepCopySurfaceBuffer create surface buffer failed.");
+    // Reuse the source request config to keep the same allocation parameters, then override it with the
+    // actual value of the source buffer. The overrides are required because a deserialized SurfaceBuffer may
+    // not carry a stored request config, and they keep the destination stride equal to the source stride.
+    BufferRequestConfig requestConfig = srcBuffer->GetBufferRequestConfig();
+    requestConfig.width = srcBuffer->GetWidth();
+    requestConfig.height = srcBuffer->GetHeight();
+    requestConfig.strideAlignment = srcStride;
+    requestConfig.format = srcBuffer->GetFormat();
+    requestConfig.usage = srcBuffer->GetUsage();
+    requestConfig.colorGamut = srcBuffer->GetSurfaceBufferColorGamut();
+    requestConfig.transform = srcBuffer->GetSurfaceBufferTransform();
+    GSError allocRet = dstBuffer->Alloc(requestConfig);
+    CHECK_ERROR_RETURN_RET_LOG(allocRet != GSERROR_OK, nullptr,
+        "DeepCopySurfaceBuffer alloc failed, ret:%{public}d.", allocRet);
+
+    uint8_t *src = static_cast<uint8_t*>(srcBuffer->GetVirAddr());
+    uint8_t *dst = static_cast<uint8_t*>(dstBuffer->GetVirAddr());
+    uint64_t srcSize = srcBuffer->GetSize();
+    uint64_t dstSize = dstBuffer->GetSize();
+    bool cond = src == nullptr || dst == nullptr || srcSize == 0 || dstSize == 0;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "DeepCopySurfaceBuffer invalid buffer, srcSize:%{public}u, "
+        "dstSize:%{public}u.", static_cast<uint32_t>(srcSize), static_cast<uint32_t>(dstSize));
+    // The whole source payload must fit into the destination. A truncated copy would return success with
+    // corrupted maintenance data, and the caller could not detect it.
+    cond = dstSize < srcSize;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "DeepCopySurfaceBuffer destination too small, srcSize:%{public}u, "
+        "dstSize:%{public}u.", static_cast<uint32_t>(srcSize), static_cast<uint32_t>(dstSize));
+    // Clear the tail when the destination is larger, so that uninitialized bytes are never exposed when the
+    // SurfaceBuffer is marshalled to another process.
+    if (srcSize < dstSize) {
+        cond = memset_s(dst + srcSize, static_cast<size_t>(dstSize - srcSize), 0,
+            static_cast<size_t>(dstSize - srcSize)) != EOK;
+        CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "DeepCopySurfaceBuffer memset tail failed.");
+    }
+    errno_t copyRet = memcpy_s(dst, static_cast<size_t>(dstSize), src, static_cast<size_t>(srcSize));
+    CHECK_ERROR_RETURN_RET_LOG(copyRet != EOK, nullptr,
+        "DeepCopySurfaceBuffer memcpy failed, ret:%{public}d.", copyRet);
+    VpeUtils::CopySurfaceBufferInfo(srcBuffer, dstBuffer);
+    FlushSurfaceBuffer(dstBuffer);
+    return dstBuffer;
+}
 #endif
 
 void ImageUtils::FlushSurfaceBuffer(PixelMap* pixelMap)

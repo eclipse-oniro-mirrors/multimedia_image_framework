@@ -55,10 +55,18 @@ public:
         std::shared_ptr<PixelMap> &hdrPixelMap, std::shared_ptr<PixelMap> &sdrPixelMap);
     NATIVEEXPORT static std::unique_ptr<Picture> CreatePictureByHdrAndSdrPixelMap(
         std::shared_ptr<PixelMap> &hdrPixelMap, std::shared_ptr<PixelMap> &sdrPixelMap, GainmapParams params);
+    // Deep copy a Picture with the selected auxiliary pictures and metadata.
     NATIVEEXPORT static std::unique_ptr<Picture> DeepCopy(std::shared_ptr<Picture> srcPicture,
         std::vector<AuxiliaryPictureType> &srcAuxiliaryPictures, std::vector<MetadataType> &srcMetadatas,
         std::vector<AuxiliaryPictureType> &dstAuxiliaryPictures, std::vector<MetadataType> &dstMetadatas,
         AuxiliaryPictureType mainPixelMapKey);
+    // Overload of DeepCopy. deepCopyMaintenanceData == true additionally copies the maintenance data
+    // (SurfaceBuffer) into a new SurfaceBuffer, so the copied Picture does not share it with the source
+    // Picture. The overload above keeps the previous behavior and does not copy the maintenance data.
+    NATIVEEXPORT static std::unique_ptr<Picture> DeepCopy(std::shared_ptr<Picture> srcPicture,
+        std::vector<AuxiliaryPictureType> &srcAuxiliaryPictures, std::vector<MetadataType> &srcMetadatas,
+        std::vector<AuxiliaryPictureType> &dstAuxiliaryPictures, std::vector<MetadataType> &dstMetadatas,
+        AuxiliaryPictureType mainPixelMapKey, bool deepCopyMaintenanceData);
     NATIVEEXPORT static std::unique_ptr<Picture> DecomposeToPicture(
         std::shared_ptr<PixelMap> &hdrPixelMap, int32_t& errCode);
     NATIVEEXPORT static std::unique_ptr<Picture> DecomposeToPicture(

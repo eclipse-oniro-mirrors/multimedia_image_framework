@@ -460,6 +460,24 @@ std::unique_ptr<Picture> Picture::CreatePictureByHdrAndSdrPixelMap(std::shared_p
     return dstPicture;
 }
 
+// The maintenance data is auxiliary data, so a failed copy only skips the maintenance data instead of failing
+// the whole Picture deep copy.
+static void DeepCopyMaintenanceData(const std::shared_ptr<Picture> &srcPicture, Picture &dstPicture)
+{
+    sptr<SurfaceBuffer> srcData = srcPicture->GetMaintenanceData();
+    if (srcData == nullptr) {
+        return;
+    }
+    sptr<SurfaceBuffer> dstData = ImageUtils::DeepCopySurfaceBuffer(srcData);
+    if (dstData == nullptr) {
+        IMAGE_LOGW("Deep copy maintenance data failed, skip the maintenance data.");
+        return;
+    }
+    if (!dstPicture.SetMaintenanceData(dstData)) {
+        IMAGE_LOGW("Set maintenance data failed, skip the maintenance data.");
+    }
+}
+
 static std::shared_ptr<PixelMap> DeepCopyPixelMap(const std::shared_ptr<PixelMap> &srcPixelMap)
 {
     CHECK_ERROR_RETURN_RET_LOG(srcPixelMap == nullptr, nullptr, "DeepCopyPixelMap srcPixelMap is nullptr.");
@@ -472,10 +490,8 @@ static std::shared_ptr<PixelMap> DeepCopyPixelMap(const std::shared_ptr<PixelMap
         sptr<SurfaceBuffer> sourceSurfaceBuffer(reinterpret_cast<SurfaceBuffer*>(srcPixelMap->GetFd()));
         sptr<SurfaceBuffer> dstSurfaceBuffer(reinterpret_cast<SurfaceBuffer*>(tmpPixelMap->GetFd()));
         VpeUtils::CopySurfaceBufferInfo(sourceSurfaceBuffer, dstSurfaceBuffer);
-        PixelFormat format = SbFormat2PixelFormat(sourceSurfaceBuffer->GetFormat());
-        if (IsYuvFormat(format)) {
-            ImageUtils::SetYuvDataInfo(tmpPixelMap, sourceSurfaceBuffer);
-        }
+        // The clone has already described the destination YUV layout from its own buffer planes. Do not
+        // overwrite it with the source layout, the two layouts may differ (e.g. different strides).
     }
     std::shared_ptr<PixelMap> dstPixelMap = std::move(tmpPixelMap);
 #ifdef IMAGE_COLORSPACE_FLAG
@@ -580,10 +596,20 @@ static void FixHdrMetadataWithSrcPicture(std::shared_ptr<Picture> &srcPicture, s
     VpeUtils::CopySurfaceBufferInfo(srcGainmapSptr, gainmapSptr);
 }
  
+// Keeps the previous interface behavior: the maintenance data is not copied.
 std::unique_ptr<Picture> Picture::DeepCopy(std::shared_ptr<Picture> srcPicture,
     std::vector<AuxiliaryPictureType> &srcAuxiliaryPictures, std::vector<MetadataType> &srcMetadatas,
     std::vector<AuxiliaryPictureType> &dstAuxiliaryPictures, std::vector<MetadataType> &dstMetadatas,
     AuxiliaryPictureType mainPixelMapKey)
+{
+    return DeepCopy(srcPicture, srcAuxiliaryPictures, srcMetadatas, dstAuxiliaryPictures, dstMetadatas,
+        mainPixelMapKey, false);
+}
+
+std::unique_ptr<Picture> Picture::DeepCopy(std::shared_ptr<Picture> srcPicture,
+    std::vector<AuxiliaryPictureType> &srcAuxiliaryPictures, std::vector<MetadataType> &srcMetadatas,
+    std::vector<AuxiliaryPictureType> &dstAuxiliaryPictures, std::vector<MetadataType> &dstMetadatas,
+    AuxiliaryPictureType mainPixelMapKey, bool deepCopyMaintenanceData)
 {
     ImageFuncTimer imageFuncTimer(__func__);
     if (srcPicture == nullptr || srcAuxiliaryPictures.size() != dstAuxiliaryPictures.size()
@@ -618,6 +644,11 @@ std::unique_ptr<Picture> Picture::DeepCopy(std::shared_ptr<Picture> srcPicture,
         DeepCopyAuxiliaryPictures(srcPicture, dstPicture, srcAuxiliaryPictures, dstAuxiliaryPictures) != SUCCESS,
         nullptr);
     CHECK_ERROR_RETURN_RET(DeepCopyMetadatas(srcPicture, dstPicture, srcMetadatas, dstMetadatas) != SUCCESS, nullptr);
+    // The maintenance data is an opaque SurfaceBuffer, it is copied into a new SurfaceBuffer so that the copied
+    // Picture does not share the buffer with the source Picture.
+    if (deepCopyMaintenanceData) {
+        DeepCopyMaintenanceData(srcPicture, *dstPicture);
+    }
 
     FixHdrMetadataWithSrcPicture(srcPicture, dstPicture);
     DumpPictureIfDumpEnabled(*dstPicture.get(), "_after_deepcopy");

@@ -1130,6 +1130,188 @@ HWTEST_F(PictureExtTest, GetMaintenanceDataTest001, TestSize.Level1)
 }
 
 /**
+ * @tc.name: DeepCopyMaintenanceDataTest001
+ * @tc.desc: DeepCopy does not carry the maintenance data by default, and copies its content into an
+ *           independent SurfaceBuffer when deepCopyMaintenanceData is true.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PictureExtTest, DeepCopyMaintenanceDataTest001, TestSize.Level1)
+{
+    std::shared_ptr<Picture> picture = CreatePictureByPixelMap("image/jpeg", IMAGE_JPEG_SRC);
+    ASSERT_NE(picture, nullptr);
+    sptr<SurfaceBuffer> maintenanceBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(maintenanceBuffer, nullptr);
+    BufferRequestConfig requestConfig = {
+        .width = SIZE_WIDTH,
+        .height = SIZE_HEIGHT,
+        .strideAlignment = STRIDE_ALIGNMENT,
+        .format = GraphicPixelFormat::GRAPHIC_PIXEL_FMT_BGRA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA | BUFFER_USAGE_MEM_MMZ_CACHE,
+        .timeout = 0,
+    };
+    ASSERT_EQ(maintenanceBuffer->Alloc(requestConfig), GSERROR_OK);
+    uint8_t dataBlob[] = "maintenance";
+    uint32_t dataSize = sizeof(dataBlob);
+    ASSERT_GT(maintenanceBuffer->GetSize(), dataSize);
+    ASSERT_EQ(memcpy_s(maintenanceBuffer->GetVirAddr(), dataSize, dataBlob, dataSize), EOK);
+    ASSERT_EQ(picture->SetMaintenanceData(maintenanceBuffer), true);
+
+    std::vector<AuxiliaryPictureType> srcAuxTypes;
+    std::vector<AuxiliaryPictureType> dstAuxTypes;
+    std::vector<MetadataType> srcMetas;
+    std::vector<MetadataType> dstMetas;
+
+    std::unique_ptr<Picture> copyWithoutData = Picture::DeepCopy(picture, srcAuxTypes, srcMetas,
+        dstAuxTypes, dstMetas, AuxiliaryPictureType::NONE);
+    ASSERT_NE(copyWithoutData, nullptr);
+    sptr<SurfaceBuffer> noMaintenanceData = copyWithoutData->GetMaintenanceData();
+    EXPECT_EQ(noMaintenanceData, nullptr);
+
+    std::unique_ptr<Picture> copyWithData = Picture::DeepCopy(picture, srcAuxTypes, srcMetas,
+        dstAuxTypes, dstMetas, AuxiliaryPictureType::NONE, true);
+    ASSERT_NE(copyWithData, nullptr);
+    sptr<SurfaceBuffer> copiedData = copyWithData->GetMaintenanceData();
+    ASSERT_NE(copiedData, nullptr);
+    EXPECT_NE(copiedData.GetRefPtr(), maintenanceBuffer.GetRefPtr());
+    EXPECT_EQ(copiedData->GetWidth(), maintenanceBuffer->GetWidth());
+    EXPECT_EQ(copiedData->GetHeight(), maintenanceBuffer->GetHeight());
+    EXPECT_EQ(copiedData->GetFormat(), maintenanceBuffer->GetFormat());
+    EXPECT_EQ(memcmp(copiedData->GetVirAddr(), dataBlob, dataSize), 0);
+}
+
+/**
+ * @tc.name: DeepCopyYuvDmaPictureTest001
+ * @tc.desc: Verify that DeepCopy keeps the DMA allocator of an 8-bit YUV main pixel.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PictureExtTest, DeepCopyYuvDmaPictureTest001, TestSize.Level3)
+{
+    constexpr int32_t yuvWidth = 64;
+    constexpr int32_t yuvHeight = 64;
+    InitializationOptions opts;
+    opts.size = {yuvWidth, yuvHeight};
+    opts.pixelFormat = PixelFormat::NV12;
+    opts.allocatorType = AllocatorType::DMA_ALLOC;
+    opts.editable = true;
+    std::shared_ptr<PixelMap> pixelMap = PixelMap::Create(opts);
+    ASSERT_NE(pixelMap, nullptr);
+    ASSERT_EQ(pixelMap->GetAllocatorType(), AllocatorType::DMA_ALLOC);
+
+    std::unique_ptr<Picture> picture = Picture::Create(pixelMap);
+    ASSERT_NE(picture, nullptr);
+    std::shared_ptr<Picture> srcPicture = std::move(picture);
+
+    std::vector<AuxiliaryPictureType> srcAuxTypes;
+    std::vector<AuxiliaryPictureType> dstAuxTypes;
+    std::vector<MetadataType> srcMetas;
+    std::vector<MetadataType> dstMetas;
+    std::unique_ptr<Picture> dstPicture = Picture::DeepCopy(srcPicture, srcAuxTypes, srcMetas,
+        dstAuxTypes, dstMetas, AuxiliaryPictureType::NONE);
+    ASSERT_NE(dstPicture, nullptr);
+    std::shared_ptr<PixelMap> dstMainPixel = dstPicture->GetMainPixel();
+    ASSERT_NE(dstMainPixel, nullptr);
+    EXPECT_EQ(dstMainPixel->GetAllocatorType(), AllocatorType::DMA_ALLOC);
+}
+
+static std::shared_ptr<PixelMap> CreateYuvPixelMapFromSurfaceBuffer(sptr<SurfaceBuffer> &surfaceBuffer,
+    int32_t width, int32_t height)
+{
+    std::shared_ptr<PixelMap> pixelMap = std::make_shared<PixelYuv>();
+    ImageInfo imageInfo;
+    imageInfo.size = { width, height };
+    imageInfo.pixelFormat = PixelFormat::NV12;
+    imageInfo.alphaType = AlphaType::IMAGE_ALPHA_TYPE_OPAQUE;
+    CHECK_ERROR_RETURN_RET(pixelMap->SetImageInfo(imageInfo, true) != SUCCESS, nullptr);
+    ImageUtils::SurfaceBuffer_Reference(surfaceBuffer.GetRefPtr());
+    pixelMap->SetPixelsAddr(surfaceBuffer->GetVirAddr(), surfaceBuffer.GetRefPtr(),
+        surfaceBuffer->GetSize(), AllocatorType::DMA_ALLOC, nullptr);
+    ImageUtils::UpdateYUVDataInfo(*pixelMap);
+    return pixelMap;
+}
+
+static bool YuvPlaneContentEqual(std::shared_ptr<PixelMap> &srcPixelMap, std::shared_ptr<PixelMap> &dstPixelMap,
+    int32_t width, int32_t height)
+{
+    YUVDataInfo srcYuv;
+    YUVDataInfo dstYuv;
+    srcPixelMap->GetImageYUVInfo(srcYuv);
+    dstPixelMap->GetImageYUVInfo(dstYuv);
+    uint64_t dstCapacity = dstPixelMap->GetAllocationByteCount();
+    uint64_t dstYEnd = static_cast<uint64_t>(dstYuv.yOffset) + static_cast<uint64_t>(dstYuv.yStride) *
+        static_cast<uint64_t>(dstYuv.yHeight);
+    uint64_t dstUvEnd = static_cast<uint64_t>(dstYuv.uvOffset) + static_cast<uint64_t>(dstYuv.uvStride) *
+        static_cast<uint64_t>(dstYuv.uvHeight);
+    CHECK_ERROR_RETURN_RET(dstYEnd > dstCapacity || dstUvEnd > dstCapacity, false);
+    const uint8_t *srcPixels = srcPixelMap->GetPixels();
+    const uint8_t *dstPixels = dstPixelMap->GetPixels();
+    CHECK_ERROR_RETURN_RET(srcPixels == nullptr || dstPixels == nullptr, false);
+    bool same = true;
+    for (int32_t row = 0; row < height && same; row++) {
+        same = memcmp(srcPixels + srcYuv.yOffset + static_cast<uint64_t>(row) * srcYuv.yStride,
+            dstPixels + dstYuv.yOffset + static_cast<uint64_t>(row) * dstYuv.yStride, width) == 0;
+    }
+    for (int32_t row = 0; row < height / 2 && same; row++) {
+        same = memcmp(srcPixels + srcYuv.uvOffset + static_cast<uint64_t>(row) * srcYuv.uvStride,
+            dstPixels + dstYuv.uvOffset + static_cast<uint64_t>(row) * dstYuv.uvStride, width) == 0;
+    }
+    return same;
+}
+
+/**
+ * @tc.name: DeepCopyYuvDifferentLayoutTest001
+ * @tc.desc: Verify that DeepCopy keeps the destination layout of a cloned YUV pixel map when the source
+ *           stride differs from the destination stride.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PictureExtTest, DeepCopyYuvDifferentLayoutTest001, TestSize.Level3)
+{
+    constexpr int32_t width = 64;
+    constexpr int32_t height = 64;
+    sptr<SurfaceBuffer> srcSurfaceBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(srcSurfaceBuffer, nullptr);
+    BufferRequestConfig cfg = {
+        .width = width,
+        .height = height,
+        .strideAlignment = 384, // the destination is allocated with the default 0x8 alignment
+        .format = GRAPHIC_PIXEL_FMT_YCBCR_420_SP,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA |
+            BUFFER_USAGE_MEM_MMZ_CACHE,
+        .timeout = 0,
+        .colorGamut = GraphicColorGamut::GRAPHIC_COLOR_GAMUT_SRGB,
+        .transform = GraphicTransformType::GRAPHIC_ROTATE_NONE,
+    };
+    ASSERT_EQ(srcSurfaceBuffer->Alloc(cfg), GSERROR_OK);
+    ASSERT_GT(srcSurfaceBuffer->GetStride(), width);
+    uint8_t *srcAddr = static_cast<uint8_t*>(srcSurfaceBuffer->GetVirAddr());
+    ASSERT_NE(srcAddr, nullptr);
+    for (uint32_t i = 0; i < srcSurfaceBuffer->GetSize(); i++) {
+        srcAddr[i] = static_cast<uint8_t>((i % 251) + 1);
+    }
+
+    std::shared_ptr<PixelMap> srcPixelMap = CreateYuvPixelMapFromSurfaceBuffer(srcSurfaceBuffer, width, height);
+    ASSERT_NE(srcPixelMap, nullptr);
+    std::unique_ptr<Picture> picture = Picture::Create(srcPixelMap);
+    ASSERT_NE(picture, nullptr);
+    std::shared_ptr<Picture> srcPicture = std::move(picture);
+    std::vector<AuxiliaryPictureType> srcAuxTypes;
+    std::vector<AuxiliaryPictureType> dstAuxTypes;
+    std::vector<MetadataType> srcMetas;
+    std::vector<MetadataType> dstMetas;
+    std::unique_ptr<Picture> dstPicture = Picture::DeepCopy(srcPicture, srcAuxTypes, srcMetas,
+        dstAuxTypes, dstMetas, AuxiliaryPictureType::NONE);
+    ASSERT_NE(dstPicture, nullptr);
+    std::shared_ptr<PixelMap> dstPixelMap = dstPicture->GetMainPixel();
+    ASSERT_NE(dstPixelMap, nullptr);
+
+    YUVDataInfo srcYuv;
+    YUVDataInfo dstYuv;
+    srcPixelMap->GetImageYUVInfo(srcYuv);
+    dstPixelMap->GetImageYUVInfo(dstYuv);
+    EXPECT_NE(srcYuv.yStride, dstYuv.yStride);
+    EXPECT_TRUE(YuvPlaneContentEqual(srcPixelMap, dstPixelMap, width, height));
+}
+
+/**
  * @tc.name: CreatePictureWrongTest001
  * @tc.desc: Test CreatePicture using a picture which has a wrong auxiliary picture.
  * @tc.type: FUNC

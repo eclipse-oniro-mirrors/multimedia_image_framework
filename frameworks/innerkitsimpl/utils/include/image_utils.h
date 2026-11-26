@@ -295,6 +295,7 @@ public:
     static bool IsSystemApp();
 #if !defined(CROSS_PLATFORM)
     static void FlushSurfaceBuffer(sptr<SurfaceBuffer>& surfaceBuffer);
+    static sptr<SurfaceBuffer> DeepCopySurfaceBuffer(sptr<SurfaceBuffer> &srcBuffer);
     static void GetYuvInfoFromNonDmaBuffer(int32_t width, int32_t height, PixelFormat format, YUVDataInfo &yuvInfo);
     static bool GetYuvInfoFromDmaBuffer(sptr<SurfaceBuffer> surfaceBuffer, YUVDataInfo &yuvInfo);
     static void UpdateYUVDataInfo(PixelMap &pixelMap);
