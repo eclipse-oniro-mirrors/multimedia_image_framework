@@ -90,7 +90,7 @@ struct OH_DecodingOptions {
     struct Image_Size desiredSize;
     struct Image_Region desiredRegion;
     int32_t desiredDynamicRange = IMAGE_DYNAMIC_RANGE_SDR;
-    int32_t purgeableMode = IMAGE_PURGEABLE_MODE_NONE;
+    int32_t purgeableMode = OH_IMAGESOURCE_PURGEABLE_MODE_NONE;
     int32_t cropAndScaleStrategy;
     int32_t desiredColorSpace = 0;
     struct Image_Region cropRegion;
@@ -425,25 +425,25 @@ Image_ErrorCode OH_DecodingOptions_SetDesiredColorSpace(OH_DecodingOptions *opti
 }
 
 MIDK_EXPORT
-Image_ErrorCode OH_DecodingOptions_GetPurgeableMode(OH_DecodingOptions *options, IMAGE_PURGEABLE_MODE *mode)
+Image_ErrorCode OH_DecodingOptions_GetPurgeableMode(OH_DecodingOptions *options, OH_ImageSource_PurgeableMode *mode)
 {
     if (options == nullptr || mode == nullptr) {
-        return IMAGE_INVALID_PARAMETER;
+        return IMAGE_SOURCE_INVALID_PARAMETER;
     }
-    *mode = static_cast<IMAGE_PURGEABLE_MODE>(options->purgeableMode);
+    *mode = static_cast<OH_ImageSource_PurgeableMode>(options->purgeableMode);
     return IMAGE_SUCCESS;
 }
 
 MIDK_EXPORT
-Image_ErrorCode OH_DecodingOptions_SetPurgeableMode(OH_DecodingOptions *options, IMAGE_PURGEABLE_MODE mode)
+Image_ErrorCode OH_DecodingOptions_SetPurgeableMode(OH_DecodingOptions *options, OH_ImageSource_PurgeableMode mode)
 {
     // Read the C enum representation without loading an out-of-range C++ enum value.
     int32_t modeValue = 0;
     if (options == nullptr || sizeof(mode) != sizeof(modeValue) ||
         memcpy_s(&modeValue, sizeof(modeValue), &mode, sizeof(mode)) != EOK ||
-        (modeValue != static_cast<int32_t>(IMAGE_PURGEABLE_MODE_NONE) &&
-        modeValue != static_cast<int32_t>(IMAGE_PURGEABLE_MODE_REBUILD))) {
-        return IMAGE_INVALID_PARAMETER;
+        (modeValue != static_cast<int32_t>(OH_IMAGESOURCE_PURGEABLE_MODE_NONE) &&
+        modeValue != static_cast<int32_t>(OH_IMAGESOURCE_PURGEABLE_MODE_REBUILD))) {
+        return IMAGE_SOURCE_INVALID_PARAMETER;
     }
     options->purgeableMode = modeValue;
     return IMAGE_SUCCESS;
