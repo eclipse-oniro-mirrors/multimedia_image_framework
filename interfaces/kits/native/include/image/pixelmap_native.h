@@ -1553,7 +1553,6 @@ Image_ErrorCode OH_PixelmapNative_UnaccessPixels(OH_PixelmapNative *pixelmap);
  * {@link OH_PixelmapNative_UnpinPurgeableMemory} call.
  * Pin/Unpin do not provide an exclusive pixel access lock and do not replace {@link OH_PixelmapNative_Release}.
  * For decoding-time association conditions, see {@link OH_DecodingOptions_SetPurgeableMode}.
- * This synchronous operation can block the UI thread during rebuilding; use it with care.
  *
  * Calling this API on a PixelMap not associated with purgeable memory, or when purgeable support is disabled, returns
  * IMAGE_UNSUPPORTED_OPERATION. During a rebuild callback, the same thread must not call Pin, Unpin, or
@@ -1575,7 +1574,6 @@ Image_ErrorCode OH_PixelmapNative_PinPurgeableMemory(OH_PixelmapNative *pixelmap
 /**
  * @brief Unpins purgeable PixelMap memory by releasing one pin reference held by the caller.
  * Call this API after the caller stops reading or writing the pixel content.
- * This operation is synchronous.
  * Each successful call decreases the pin count by exactly one.
  * The first Unpin after decoding can release the initial reference without a preceding explicit Pin.
  * If the total count is already zero, this call fails with IMAGE_PURGEABLE_UNPIN_FAILED (7600308).
@@ -1634,7 +1632,6 @@ Image_ErrorCode OH_PixelmapNative_IsPurgeable(OH_PixelmapNative *pixelmap, bool 
  * IMAGE_UNSUPPORTED_OPERATION. Calling this API on a PixelMap not associated with purgeable memory returns
  * IMAGE_SUCCESS.
  * The PixelMap must still be released through {@link OH_PixelmapNative_Release} when no longer needed.
- * This synchronous operation can block the UI thread during restoration; use it with care.
  *
  * During a rebuild callback, the same thread must not call Pin, Unpin, or DisablePurgeable on the PixelMap
  * being rebuilt; such calls return IMAGE_UNSUPPORTED_OPERATION.

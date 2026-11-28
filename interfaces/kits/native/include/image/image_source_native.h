@@ -149,7 +149,8 @@ typedef enum {
     /**
      * Request association with purgeable memory whose contents can be rebuilt after reclamation.
      * Association failure does not affect successful decoding; an ordinary PixelMap object is still returned.
-     * Successful association provides the caller with one memory residency reference.
+     * After successful association, the initial pin count is 1. After the first use, call
+     * {@link OH_PixelmapNative_UnpinPurgeableMemory} once to release this count.
      *
      * @since 26.1.0
      */
