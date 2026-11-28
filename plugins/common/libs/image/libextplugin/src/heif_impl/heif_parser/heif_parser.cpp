@@ -598,30 +598,7 @@ void HeifParser::ExtractImageProperties(std::shared_ptr<HeifImage> &image)
         image->SetDefaultPixelFormat(HeifPixelFormat::UNDEFINED);
     }
 
-    auto hvcc = GetProperty<HeifHvccBox>(itemId);
-    if (hvcc) {
-        auto hvccConfig = hvcc->GetConfig();
-        image->SetLumaBitNum(hvccConfig.bitDepthLuma);
-        image->SetChromaBitNum(hvccConfig.bitDepthChroma);
-        image->SetDefaultPixelFormat((HeifPixelFormat) hvccConfig.chromaFormat);
-
-        auto nalArrays = hvcc->GetNalArrays();
-        hvcc->ParserHvccColorRangeFlag(nalArrays);
-        const HvccSpsConfig &spsConfig = hvcc->GetSpsConfig();
-        image->SetColorRangeFlag(static_cast<int>(spsConfig.videoRangeFlag));
-
-        // The static image decode allocates its buffer from the primary item size. Use the cropped
-        // SPS size when ispe declares a smaller size, otherwise the software decoder writes past it.
-        uint32_t spsWidth = 0;
-        uint32_t spsHeight = 0;
-        bool needSpsSize = image->IsPrimaryImage() && CalcSpsImageSize(spsConfig, spsWidth, spsHeight) &&
-            (spsWidth > image->GetOriginalWidth() || spsHeight > image->GetOriginalHeight());
-        if (needSpsSize) {
-            IMAGE_LOGW("ispe size (%{public}u x %{public}u) < sps size (%{public}u x %{public}u), using sps size",
-                image->GetOriginalWidth(), image->GetOriginalHeight(), spsWidth, spsHeight);
-            image->SetOriginalSize(spsWidth, spsHeight);
-        }
-    }
+    ExtractHvccImageProperties(image);
 
     auto av1c = GetProperty<HeifAv1CBox>(itemId);
     if (av1c) {
@@ -630,6 +607,33 @@ void HeifParser::ExtractImageProperties(std::shared_ptr<HeifImage> &image)
         image->SetDefaultColorFormat(HeifColorFormat::YCBCR);
     }
     ExtractDisplayData(image, itemId);
+}
+
+void HeifParser::ExtractHvccImageProperties(std::shared_ptr<HeifImage> &image)
+{
+    auto hvcc = GetProperty<HeifHvccBox>(image->GetItemId());
+    CHECK_ERROR_RETURN(!hvcc);
+    auto hvccConfig = hvcc->GetConfig();
+    image->SetLumaBitNum(hvccConfig.bitDepthLuma);
+    image->SetChromaBitNum(hvccConfig.bitDepthChroma);
+    image->SetDefaultPixelFormat((HeifPixelFormat) hvccConfig.chromaFormat);
+
+    auto nalArrays = hvcc->GetNalArrays();
+    hvcc->ParserHvccColorRangeFlag(nalArrays);
+    const HvccSpsConfig &spsConfig = hvcc->GetSpsConfig();
+    image->SetColorRangeFlag(static_cast<int>(spsConfig.videoRangeFlag));
+
+    // The static image decode allocates its buffer from the primary item size. Use the cropped
+    // SPS size when ispe declares a smaller size, otherwise the software decoder writes past it.
+    uint32_t spsWidth = 0;
+    uint32_t spsHeight = 0;
+    bool needSpsSize = image->IsPrimaryImage() && CalcSpsImageSize(spsConfig, spsWidth, spsHeight) &&
+        (spsWidth > image->GetOriginalWidth() || spsHeight > image->GetOriginalHeight());
+    if (needSpsSize) {
+        IMAGE_LOGW("ispe size (%{public}u x %{public}u) < sps size (%{public}u x %{public}u), using sps size",
+            image->GetOriginalWidth(), image->GetOriginalHeight(), spsWidth, spsHeight);
+        image->SetOriginalSize(spsWidth, spsHeight);
+    }
 }
 
 void HeifParser::ExtractDerivedImageProperties()
