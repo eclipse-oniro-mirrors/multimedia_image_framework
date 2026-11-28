@@ -131,29 +131,31 @@ private:
     bool HwDecodeImage(std::shared_ptr<HeifImage> &image, GridInfo &gridInfo,
         sptr<SurfaceBuffer> *outBuffer, bool isPrimary, uint32_t recursionCount = 0);
 
-    void PrepareInput(std::vector<std::shared_ptr<HeifImage>> tileImages,
+    bool PrepareInput(std::vector<std::shared_ptr<HeifImage>> tileImages,
         std::vector<std::vector<uint8_t>> &inputs, size_t gridCount);
 
     bool IsRegionDecode();
 
-    void DoRegionDecodeForUnpacked(std::vector<std::shared_ptr<HeifImage>> tileImages, uint32_t decodeIndex,
+    bool DoRegionDecodeForUnpacked(std::vector<std::shared_ptr<HeifImage>> tileImages, uint32_t decodeIndex,
         std::vector<std::vector<uint8_t>> &unPackedInput, std::shared_ptr<HeifImage> &tileImage);
 
-    void HwRegionDecodeForUnPacked(std::vector<std::shared_ptr<HeifImage>> tileImages,
+    bool HwRegionDecodeForUnPacked(std::vector<std::shared_ptr<HeifImage>> tileImages,
         std::vector<std::vector<uint8_t>> &unPackedInput, size_t gridCount);
 
-    void HwPrepareUnPackedInput(std::vector<std::shared_ptr<HeifImage>> tileImages,
+    bool HwPrepareUnPackedInput(std::vector<std::shared_ptr<HeifImage>> tileImages,
         std::vector<std::vector<uint8_t>> &unPackedInput, size_t gridCount);
 
-    void DoSwRegionDecode(std::vector<std::shared_ptr<HeifImage>> tileImages,
+    bool DoSwRegionDecode(std::vector<std::shared_ptr<HeifImage>> tileImages,
         std::vector<std::vector<uint8_t>> &inputs, std::shared_ptr<HeifImage> &tileImage, uint32_t decodeIndex);
 
-    void SwRegionDecode(std::vector<std::shared_ptr<HeifImage>> tileImages,
+    bool SwRegionDecode(std::vector<std::shared_ptr<HeifImage>> tileImages,
         std::vector<std::vector<uint8_t>> &inputs, size_t numGrid);
 
     bool IsGainmapGrid();
 
     bool AllocateHwOutputBuffer(sptr<SurfaceBuffer> &hwBuffer, bool isPrimary);
+
+    static bool IsGridCountMatched(const GridInfo &gridInfo, size_t gridCount);
 
     bool HwDecodeGrids(std::shared_ptr<HeifImage> &image,
         GridInfo &gridInfo, sptr<SurfaceBuffer> &hwBuffer);

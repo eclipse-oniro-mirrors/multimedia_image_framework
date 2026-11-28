@@ -2172,5 +2172,40 @@ HWTEST_F(HeifParserTest, ExtractMovieImagePropertiesTest001, TestSize.Level3)
     CheckMovieImageSize(MOVIE_SPS_WIDTH, MOVIE_SPS_HEIGHT, MOVIE_SPS_WIDTH, MOVIE_SPS_HEIGHT);
     GTEST_LOG_(INFO) << "HeifParserTest: ExtractMovieImagePropertiesTest001 end";
 }
+
+/**
+ * @tc.name: ExtractImagePropertiesSpsSizeTest001
+ * @tc.desc: Test ExtractImageProperties uses the cropped SPS size for the primary image
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractImagePropertiesSpsSizeTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractImagePropertiesSpsSizeTest001 start";
+    //Coded size 1920x1088 with conf_win_bottom_offset 4 in 4:2:0, the output size is 1920x1080.
+    std::vector<uint8_t> spsData = {0x42, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x78, 0xa0, 0x03, 0xc0, 0x80, 0x11, 0x07, 0xcb};
+    auto hvcc = std::make_shared<HeifHvccBox>();
+    hvcc->AppendNalData(spsData);
+
+    HeifParser heifParser;
+    heifParser.ipcoBox_ = std::make_shared<HeifIpcoBox>();
+    heifParser.ipcoBox_->AddChild(hvcc);
+    heifParser.ipmaBox_ = std::make_shared<HeifIpmaBox>();
+    heifParser.ipmaBox_->AddProperty(INDEX_1, PropertyAssociation{.essential = true, .propertyIndex = INDEX_1});
+
+    auto primaryImage = std::make_shared<HeifImage>(INDEX_1);
+    primaryImage->SetPrimaryImage(true);
+    primaryImage->SetOriginalSize(SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
+    heifParser.ExtractImageProperties(primaryImage);
+    ASSERT_EQ(primaryImage->GetOriginalWidth(), MOVIE_SPS_WIDTH);
+    ASSERT_EQ(primaryImage->GetOriginalHeight(), MOVIE_SPS_HEIGHT);
+
+    auto nonPrimaryImage = std::make_shared<HeifImage>(INDEX_1);
+    nonPrimaryImage->SetOriginalSize(SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
+    heifParser.ExtractImageProperties(nonPrimaryImage);
+    ASSERT_EQ(nonPrimaryImage->GetOriginalWidth(), SMALL_DECLARED_SIZE);
+    ASSERT_EQ(nonPrimaryImage->GetOriginalHeight(), SMALL_DECLARED_SIZE);
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractImagePropertiesSpsSizeTest001 end";
+}
 }
 }

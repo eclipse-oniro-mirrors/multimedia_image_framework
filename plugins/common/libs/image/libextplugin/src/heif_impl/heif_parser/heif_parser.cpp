@@ -50,6 +50,22 @@ static bool HasOverflowedSizeT(size_t num1, size_t num2)
     return num1 > std::numeric_limits<size_t>::max() - num2;
 }
 
+static bool CalcSpsImageSize(const HvccSpsConfig &spsConfig, uint32_t &width, uint32_t &height)
+{
+    uint64_t subWidthC = (spsConfig.chromaFormatIdc == 1 || spsConfig.chromaFormatIdc == 2) ? 2 : 1;
+    uint64_t subHeightC = (spsConfig.chromaFormatIdc == 1) ? 2 : 1;
+    uint64_t cropWidth = (static_cast<uint64_t>(spsConfig.confWinLefOffset) +
+        spsConfig.confWinRightOffset) * subWidthC;
+    uint64_t cropHeight = (static_cast<uint64_t>(spsConfig.confWinTopOffset) +
+        spsConfig.confWinBottomOffset) * subHeightC;
+    bool invalidSize = spsConfig.picWidthInLumaSamples <= cropWidth ||
+        spsConfig.picHeightInLumaSamples <= cropHeight;
+    CHECK_ERROR_RETURN_RET_LOG(invalidSize, false, "invalid heifs sps image size");
+    width = static_cast<uint32_t>(spsConfig.picWidthInLumaSamples - cropWidth);
+    height = static_cast<uint32_t>(spsConfig.picHeightInLumaSamples - cropHeight);
+    return true;
+}
+
 HeifParser::HeifParser() = default;
 
 HeifParser::~HeifParser() = default;
@@ -591,8 +607,20 @@ void HeifParser::ExtractImageProperties(std::shared_ptr<HeifImage> &image)
 
         auto nalArrays = hvcc->GetNalArrays();
         hvcc->ParserHvccColorRangeFlag(nalArrays);
-        auto spsConfig = hvcc->GetSpsConfig();
+        const HvccSpsConfig &spsConfig = hvcc->GetSpsConfig();
         image->SetColorRangeFlag(static_cast<int>(spsConfig.videoRangeFlag));
+
+        // The static image decode allocates its buffer from the primary item size. Use the cropped
+        // SPS size when ispe declares a smaller size, otherwise the software decoder writes past it.
+        uint32_t spsWidth = 0;
+        uint32_t spsHeight = 0;
+        bool needSpsSize = image->IsPrimaryImage() && CalcSpsImageSize(spsConfig, spsWidth, spsHeight) &&
+            (spsWidth > image->GetOriginalWidth() || spsHeight > image->GetOriginalHeight());
+        if (needSpsSize) {
+            IMAGE_LOGW("ispe size (%{public}u x %{public}u) < sps size (%{public}u x %{public}u), using sps size",
+                image->GetOriginalWidth(), image->GetOriginalHeight(), spsWidth, spsHeight);
+            image->SetOriginalSize(spsWidth, spsHeight);
+        }
     }
 
     auto av1c = GetProperty<HeifAv1CBox>(itemId);
@@ -1395,18 +1423,7 @@ heif_error HeifParser::GetHeifsDecoderImageSize(uint32_t &width, uint32_t &heigh
     auto hvcc = std::dynamic_pointer_cast<HeifHvccBox>(stsdBox_->GetHvccBox(0));
     CHECK_ERROR_RETURN_RET(!hvcc, heif_error_no_hvcc);
     hvcc->ParserHvccColorRangeFlag(hvcc->GetNalArrays());
-    const HvccSpsConfig &spsConfig = hvcc->GetSpsConfig();
-    //The decoder outputs the cropped picture size, and the conformance window offsets are in chroma samples.
-    uint64_t subWidthC = (spsConfig.chromaFormatIdc == 1 || spsConfig.chromaFormatIdc == 2) ? 2 : 1;
-    uint64_t subHeightC = (spsConfig.chromaFormatIdc == 1) ? 2 : 1;
-    uint64_t cropWidth = (static_cast<uint64_t>(spsConfig.confWinLefOffset) + spsConfig.confWinRightOffset) *
-        subWidthC;
-    uint64_t cropHeight = (static_cast<uint64_t>(spsConfig.confWinTopOffset) + spsConfig.confWinBottomOffset) *
-        subHeightC;
-    bool cond = spsConfig.picWidthInLumaSamples <= cropWidth || spsConfig.picHeightInLumaSamples <= cropHeight;
-    CHECK_ERROR_RETURN_RET_LOG(cond, heif_error_invalid_data, "invalid heifs sps image size");
-    width = static_cast<uint32_t>(spsConfig.picWidthInLumaSamples - cropWidth);
-    height = static_cast<uint32_t>(spsConfig.picHeightInLumaSamples - cropHeight);
+    CHECK_ERROR_RETURN_RET(!CalcSpsImageSize(hvcc->GetSpsConfig(), width, height), heif_error_invalid_data);
     return heif_error_ok;
 }
 
