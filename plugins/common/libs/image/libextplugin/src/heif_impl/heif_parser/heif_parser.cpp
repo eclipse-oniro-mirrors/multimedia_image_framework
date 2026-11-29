@@ -66,6 +66,18 @@ static bool CalcSpsImageSize(const HvccSpsConfig &spsConfig, uint32_t &width, ui
     return true;
 }
 
+static void UpdateImageSizeFromSps(const std::shared_ptr<HeifImage> &image, const HvccSpsConfig &spsConfig)
+{
+    uint32_t spsWidth = 0;
+    uint32_t spsHeight = 0;
+    bool needSpsSize = CalcSpsImageSize(spsConfig, spsWidth, spsHeight) &&
+        (spsWidth > image->GetOriginalWidth() || spsHeight > image->GetOriginalHeight());
+    CHECK_ERROR_RETURN(!needSpsSize);
+    IMAGE_LOGW("ispe size (%{public}u x %{public}u) < sps size (%{public}u x %{public}u), using sps size",
+        image->GetOriginalWidth(), image->GetOriginalHeight(), spsWidth, spsHeight);
+    image->SetOriginalSize(spsWidth, spsHeight);
+}
+
 HeifParser::HeifParser() = default;
 
 HeifParser::~HeifParser() = default;
@@ -348,6 +360,7 @@ heif_error HeifParser::AssembleImages()
     GetAllItemId(allItemIds);
     ExtractProperties(allItemIds);
     CHECK_ERROR_RETURN_RET(!primaryImage_, heif_error_primary_item_not_found);
+    ExtractPrimaryIdenImageSize();
     ExtractGainmap(allItemIds);
     ExtractDerivedImageProperties();
     ExtractNonMasterImages();
@@ -625,15 +638,29 @@ void HeifParser::ExtractHvccImageProperties(std::shared_ptr<HeifImage> &image)
 
     // The static image decode allocates its buffer from the primary item size. Use the cropped
     // SPS size when ispe declares a smaller size, otherwise the software decoder writes past it.
-    uint32_t spsWidth = 0;
-    uint32_t spsHeight = 0;
-    bool needSpsSize = image->IsPrimaryImage() && CalcSpsImageSize(spsConfig, spsWidth, spsHeight) &&
-        (spsWidth > image->GetOriginalWidth() || spsHeight > image->GetOriginalHeight());
-    if (needSpsSize) {
-        IMAGE_LOGW("ispe size (%{public}u x %{public}u) < sps size (%{public}u x %{public}u), using sps size",
-            image->GetOriginalWidth(), image->GetOriginalHeight(), spsWidth, spsHeight);
-        image->SetOriginalSize(spsWidth, spsHeight);
+    if (image->IsPrimaryImage()) {
+        UpdateImageSizeFromSps(image, spsConfig);
     }
+}
+
+void HeifParser::ExtractPrimaryIdenImageSize()
+{
+    CHECK_ERROR_RETURN(!primaryImage_ || GetItemType(primaryImage_->GetItemId()) != "iden");
+    auto image = primaryImage_;
+    std::set<heif_item_id> visited;
+    while (image && GetItemType(image->GetItemId()) == "iden") {
+        CHECK_ERROR_RETURN_LOG(!visited.insert(image->GetItemId()).second, "cyclic primary iden reference");
+        std::shared_ptr<HeifImage> sourceImage;
+        GetIdenImage(image->GetItemId(), sourceImage);
+        image = sourceImage;
+    }
+    CHECK_ERROR_RETURN(!image || GetItemType(image->GetItemId()) != "hvc1");
+    auto hvcc = GetProperty<HeifHvccBox>(image->GetItemId());
+    CHECK_ERROR_RETURN(!hvcc);
+    // Properties of every item are already extracted. Reuse the parsed SPS instead of parsing it again.
+    // Both allocation (primary item) and tile geometry (coded item) must cover the decoder output.
+    UpdateImageSizeFromSps(primaryImage_, hvcc->GetSpsConfig());
+    UpdateImageSizeFromSps(image, hvcc->GetSpsConfig());
 }
 
 void HeifParser::ExtractDerivedImageProperties()

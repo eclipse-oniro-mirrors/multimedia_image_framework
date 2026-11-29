@@ -2207,5 +2207,91 @@ HWTEST_F(HeifParserTest, ExtractImagePropertiesSpsSizeTest001, TestSize.Level3)
     ASSERT_EQ(nonPrimaryImage->GetOriginalHeight(), SMALL_DECLARED_SIZE);
     GTEST_LOG_(INFO) << "HeifParserTest: ExtractImagePropertiesSpsSizeTest001 end";
 }
+
+static void PrepareIdenSpsParser(HeifParser &parser, const std::vector<heif_item_id> &itemIds,
+    uint32_t declaredWidth, uint32_t declaredHeight)
+{
+    parser.pitmBox_ = std::make_shared<HeifPtimBox>();
+    parser.pitmBox_->SetItemId(itemIds.front());
+    parser.ipcoBox_ = std::make_shared<HeifIpcoBox>();
+    parser.ipmaBox_ = std::make_shared<HeifIpmaBox>();
+    for (size_t index = 0; index < itemIds.size(); ++index) {
+        bool isCodedImage = index == itemIds.size() - 1;
+        parser.infeBoxes_[itemIds[index]] = std::make_shared<HeifInfeBox>(itemIds[index],
+            isCodedImage ? "hvc1" : "iden", false);
+        parser.AddIspeProperty(itemIds[index], declaredWidth, declaredHeight);
+        if (!isCodedImage) {
+            parser.AddReference(itemIds[index], BOX_TYPE_DIMG, {itemIds[index + 1]});
+        }
+    }
+    // Coded size 1920x1088, cropped output size 1920x1080.
+    std::vector<uint8_t> spsData = {0x42, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x78, 0xa0, 0x03, 0xc0, 0x80, 0x11, 0x07, 0xcb};
+    auto hvcc = std::make_shared<HeifHvccBox>();
+    hvcc->AppendNalData(spsData);
+    parser.AddProperty(itemIds.back(), hvcc, true);
+}
+
+/**
+ * @tc.name: AssembleImagesIdenSpsSizeTest001
+ * @tc.desc: Resolve direct and nested iden references independently of item order
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest001, TestSize.Level3)
+{
+    for (const auto &itemIds : std::vector<std::vector<heif_item_id>>{
+        {INDEX_1, INDEX_2}, {INDEX_1, INDEX_2, INDEX_3}, {INDEX_3, INDEX_2, INDEX_1}}) {
+        HeifParser parser;
+        PrepareIdenSpsParser(parser, itemIds, SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
+        ASSERT_EQ(parser.AssembleImages(), heif_error_ok);
+        auto primaryImage = parser.GetPrimaryImage();
+        auto codedImage = parser.GetImage(itemIds.back());
+        ASSERT_NE(primaryImage, nullptr);
+        ASSERT_NE(codedImage, nullptr);
+        EXPECT_EQ(primaryImage->GetOriginalWidth(), MOVIE_SPS_WIDTH);
+        EXPECT_EQ(primaryImage->GetOriginalHeight(), MOVIE_SPS_HEIGHT);
+        EXPECT_EQ(codedImage->GetOriginalWidth(), MOVIE_SPS_WIDTH);
+        EXPECT_EQ(codedImage->GetOriginalHeight(), MOVIE_SPS_HEIGHT);
+        EXPECT_FALSE(codedImage->IsPrimaryImage());
+    }
+}
+
+/**
+ * @tc.name: AssembleImagesIdenSpsSizeTest002
+ * @tc.desc: Keep matching dimensions and unrelated coded images unchanged
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest002, TestSize.Level3)
+{
+    HeifParser parser;
+    PrepareIdenSpsParser(parser, {INDEX_1, INDEX_2}, MOVIE_SPS_WIDTH, MOVIE_SPS_HEIGHT);
+    parser.infeBoxes_[INDEX_3] = std::make_shared<HeifInfeBox>(INDEX_3, "hvc1", false);
+    parser.AddIspeProperty(INDEX_3, SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
+    auto hvcc = parser.GetProperty<HeifHvccBox>(INDEX_2);
+    parser.AddProperty(INDEX_3, hvcc, true);
+    ASSERT_EQ(parser.AssembleImages(), heif_error_ok);
+    EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalWidth(), MOVIE_SPS_WIDTH);
+    EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalHeight(), MOVIE_SPS_HEIGHT);
+    EXPECT_EQ(parser.GetImage(INDEX_3)->GetOriginalWidth(), SMALL_DECLARED_SIZE);
+    EXPECT_EQ(parser.GetImage(INDEX_3)->GetOriginalHeight(), SMALL_DECLARED_SIZE);
+}
+
+/**
+ * @tc.name: AssembleImagesIdenSpsSizeTest003
+ * @tc.desc: Stop on cyclic or missing iden references without changing dimensions
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest003, TestSize.Level3)
+{
+    for (heif_item_id targetId : {INDEX_1, INDEX_3}) {
+        HeifParser parser;
+        PrepareIdenSpsParser(parser, {INDEX_1, INDEX_2}, SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
+        parser.infeBoxes_[INDEX_2] = std::make_shared<HeifInfeBox>(INDEX_2, "iden", false);
+        parser.AddReference(INDEX_2, BOX_TYPE_DIMG, {targetId});
+        ASSERT_EQ(parser.AssembleImages(), heif_error_ok);
+        EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalWidth(), SMALL_DECLARED_SIZE);
+        EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalHeight(), SMALL_DECLARED_SIZE);
+    }
+}
 }
 }
