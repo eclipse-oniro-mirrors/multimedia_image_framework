@@ -252,6 +252,11 @@ enum DecodingDynamicRange: i32 {
   HDR = 2
 }
 
+enum PurgeableMode: i32 {
+  NONE = 0,
+  REBUILD = 1
+}
+
 enum PackingDynamicRange: i32 {
   AUTO = 0,
   SDR = 1,
@@ -384,6 +389,7 @@ struct DecodingOptions {
   resolutionQuality: Optional<ResolutionQuality>;
   cropAndScaleStrategy: Optional<CropAndScaleStrategy>;
   reusePixelmap: Optional<PixelMap>; // not exposed to the user
+  purgeableMode: Optional<PurgeableMode>;
 }
 
 struct Component {
@@ -1033,6 +1039,14 @@ interface PixelMap {
 
   @set SetTimestamp(timestamp: i64): void;
   @get GetTimestamp(): i64;
+
+  IsPurgeable(): bool;
+
+  PinPurgeableMemory(): void;
+
+  UnpinPurgeableMemory(): void;
+
+  DisablePurgeable(): void;
 }
 
 union NullablePixelMap {

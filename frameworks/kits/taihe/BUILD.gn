@@ -12,6 +12,7 @@
 # limitations under the License.
 
 import("//build/config/components/ets_frontend/ets2abc_config.gni")
+import("//build/config/components/memory_utils/purgeable_mem_config.gni")
 import("//build/ohos.gni")
 import("//build/ohos/taihe_idl/taihe.gni")
 import("//foundation/multimedia/image_framework/ide/image_decode_config.gni")
@@ -118,6 +119,12 @@ taihe_shared_library("image_taihe") {
   }
 
   defines = []
+  # Keep the same feature condition as image_native / libimage_napi so the Taihe binding
+  # sees the identical PixelMap purgeable entry points and behavior.
+  if (memory_utils_purgeable_ashmem_enable && defined(global_parts_info) &&
+      defined(global_parts_info.resourceschedule_memmgr_override)) {
+    defines += [ "IMAGE_PURGEABLE_PIXELMAP" ]
+  }
   if (has_dav1d) {
     external_deps += [ "dav1d:dav1d_ohos" ]
     defines += [ "AVIF_DECODE_ENABLE" ]
