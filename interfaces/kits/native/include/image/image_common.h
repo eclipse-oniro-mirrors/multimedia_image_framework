@@ -333,29 +333,6 @@ typedef enum {
 } IMAGE_ALLOCATOR_MODE;
 
 /**
- * @brief Enumerates purgeable modes used when creating a PixelMap.
- *
- * @since 26.1.0
- */
-typedef enum {
-    /**
-     * Do not request purgeable memory.
-     *
-     * @since 26.1.0
-     */
-    IMAGE_PURGEABLE_MODE_NONE = 0,
-    /**
-     * Request discard-and-rebuild memory. Association failure returns a PixelMap not associated with purgeable memory
-     * without failing decoding.
-     * Successful association supplies one initial pin reference to the caller.
-     * For association conditions and fallback behavior, see {@link OH_DecodingOptions_SetPurgeableMode}.
-     *
-     * @since 26.1.0
-     */
-    IMAGE_PURGEABLE_MODE_REBUILD = 1,
-} IMAGE_PURGEABLE_MODE;
-
-/**
  * @brief Define the metadata type.
  *
  * @since 13

@@ -135,6 +135,28 @@ typedef enum {
 } OH_ImageSource_SVGResourceLimitLevel;
 
 /**
+ * @brief Enumerates the purgeable memory modes requested when decoding creates a PixelMap object.
+ *
+ * @since 26.1.0
+ */
+typedef enum {
+    /**
+     * Do not request association with purgeable memory.
+     *
+     * @since 26.1.0
+     */
+    OH_IMAGESOURCE_PURGEABLE_MODE_NONE = 0,
+    /**
+     * Request association with purgeable memory whose contents can be rebuilt after reclamation.
+     * Association failure does not affect successful decoding; an ordinary PixelMap object is still returned.
+     * Successful association provides the caller with one memory residency reference.
+     *
+     * @since 26.1.0
+     */
+    OH_IMAGESOURCE_PURGEABLE_MODE_REBUILD = 1,
+} OH_ImageSource_PurgeableMode;
+
+/**
  * @brief Defines image allocator type for pixelmap
  *
  * @since 16
@@ -449,59 +471,30 @@ Image_ErrorCode OH_DecodingOptions_GetDesiredColorSpace(OH_DecodingOptions *opti
 Image_ErrorCode OH_DecodingOptions_SetDesiredColorSpace(OH_DecodingOptions *options, int32_t colorSpace);
 
 /**
- * @brief Gets the requested purgeable mode stored in the decoding options.
+ * @brief Gets the purgeable memory mode requested when decoding creates a PixelMap.
  *
- * The default is {@link IMAGE_PURGEABLE_MODE_NONE}.
- * This value does not report whether a decoded PixelMap was associated.
- * Use {@link OH_PixelmapNative_IsPurgeable} to query the decoded PixelMap.
- *
- * @param options Input pointer to valid, unreleased decoding options. Must not be NULL.
- *        This function does not take ownership of or release the options.
- * @param mode Output pointer to a caller-provided writable IMAGE_PURGEABLE_MODE variable. Must not be NULL.
- *        Use the output only when IMAGE_SUCCESS is returned.
- * @return Function result code:
- *         {@link IMAGE_SUCCESS} on success.
- *         <br>{@link IMAGE_INVALID_PARAMETER} Invalid parameter.
+ * @param options Decoding options.
+ * @param mode Purgeable memory mode set in the decoding options.
+ * @return <ul>
+ *         <li>{@link IMAGE_SUCCESS}: The operation is successful.</li>
+ *         <li>{@link IMAGE_SOURCE_INVALID_PARAMETER}: Invalid parameter. options or mode is null.</li>
+ *         </ul>
  * @since 26.1.0
  */
-Image_ErrorCode OH_DecodingOptions_GetPurgeableMode(OH_DecodingOptions *options, IMAGE_PURGEABLE_MODE *mode);
+Image_ErrorCode OH_DecodingOptions_GetPurgeableMode(OH_DecodingOptions *options, OH_ImageSource_PurgeableMode *mode);
 
 /**
- * @brief Sets the purgeable mode requested for subsequent PixelMap decoding.
+ * @brief Sets the purgeable memory mode requested when decoding creates a PixelMap.
  *
- * This function only updates decoding options; it does not associate an existing PixelMap.
- * For {@link IMAGE_PURGEABLE_MODE_REBUILD}, the following association conditions apply.
- *
- * Association is attempted only when decoding creates a new PixelMap without requesting an existing PixelMap
- * as its output. PixelMaps decoded from an ImageSource created for incremental decoding are not associated,
- * even after all input data has been supplied. The decoded pixels must use shared memory or a DMA buffer.
- * This option does not change how the decoder selects the pixel memory type.
- *
- * The framework must be able to copy and retain the complete encoded input, such as the PNG or JPEG data
- * before decoding, in memory for rebuilding. Association is rejected if the encoded input size in bytes exceeds
- * 50% of the pixel buffer's actual allocation size. This allocation is the memory allocated for pixels,
- * including alignment padding; it is not the size of the PixelMap object.
- *
- * Setting this option does not guarantee association. If these conditions are not met, purgeable support is
- * disabled, backup creation fails, or memory association fails, a successful decode still returns an ordinary
- * PixelMap. Use {@link OH_PixelmapNative_IsPurgeable} to check the actual result.
- * {@link IMAGE_SUCCESS} from this setter only means that the option was stored.
- * Only {@link IMAGE_PURGEABLE_MODE_NONE} and {@link IMAGE_PURGEABLE_MODE_REBUILD} are accepted.
- * Any other value returns {@link IMAGE_INVALID_PARAMETER} without changing the stored mode.
- *
- * Successful association supplies one initial pin reference for the caller's first use; release it with one
- * Unpin call after that use. The built-in rebuilder retains the encoded input and decoding options, not later
- * pixel edits. To preserve later edits, disable purgeable memory before releasing the pin protecting that content.
- *
- * @param options Input pointer to valid, unreleased decoding options. Must not be NULL.
- *        This function does not take ownership of or release the options.
- * @param mode Input mode. Must be a value defined in {@link IMAGE_PURGEABLE_MODE}.
- * @return Function result code:
- *         {@link IMAGE_SUCCESS} on success.
- *         <br>{@link IMAGE_INVALID_PARAMETER} Invalid parameter.
+ * @param options Decoding options.
+ * @param mode Desired purgeable memory mode.
+ * @return <ul>
+ *         <li>{@link IMAGE_SUCCESS}: The operation is successful.</li>
+ *         <li>{@link IMAGE_SOURCE_INVALID_PARAMETER}: Invalid parameter. options is null or mode is unsupported.</li>
+ *         </ul>
  * @since 26.1.0
  */
-Image_ErrorCode OH_DecodingOptions_SetPurgeableMode(OH_DecodingOptions *options, IMAGE_PURGEABLE_MODE mode);
+Image_ErrorCode OH_DecodingOptions_SetPurgeableMode(OH_DecodingOptions *options, OH_ImageSource_PurgeableMode mode);
 
 /**
  * @brief delete DecodingOptions pointer.
