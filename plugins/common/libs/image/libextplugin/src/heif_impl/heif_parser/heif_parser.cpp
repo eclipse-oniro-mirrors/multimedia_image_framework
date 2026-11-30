@@ -39,6 +39,8 @@ const static uint32_t HEIF_MAX_SAMPLE_SIZE = 20 * 1024 * 1024;
 const static uint32_t FRAME_INDEX_DELTA = 1;
 const static uint32_t MS_PER_SECOND = 1000;
 const static uint32_t MAX_TOP_LEVEL_BOXES = 1000;
+// Keep primary size traversal within the decoder's identity-image recursion limit.
+const static uint32_t MAX_PRIMARY_IDEN_DEPTH = 300;
 
 static bool HasOverflowed(uint32_t num1, uint32_t num2)
 {
@@ -649,6 +651,7 @@ void HeifParser::ExtractPrimaryIdenImageSize()
     auto image = primaryImage_;
     std::set<heif_item_id> visited;
     while (image && GetItemType(image->GetItemId()) == "iden") {
+        CHECK_ERROR_RETURN_LOG(visited.size() >= MAX_PRIMARY_IDEN_DEPTH, "primary iden depth exceeds limit");
         CHECK_ERROR_RETURN_LOG(!visited.insert(image->GetItemId()).second, "cyclic primary iden reference");
         std::shared_ptr<HeifImage> sourceImage;
         GetIdenImage(image->GetItemId(), sourceImage);

@@ -2293,5 +2293,73 @@ HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest003, TestSize.Level3)
         EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalHeight(), SMALL_DECLARED_SIZE);
     }
 }
+
+/**
+ * @tc.name: AssembleImagesIdenSpsSizeTest004
+ * @tc.desc: Bound primary size traversal by the decoder's identity-image recursion limit
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest004, TestSize.Level3)
+{
+    constexpr size_t maxIdenDepth = 300;
+    for (size_t depth : {maxIdenDepth, maxIdenDepth + 1}) {
+        std::vector<heif_item_id> itemIds;
+        for (size_t index = 0; index <= depth; ++index) {
+            itemIds.push_back(static_cast<heif_item_id>(index + 1));
+        }
+        HeifParser parser;
+        PrepareIdenSpsParser(parser, itemIds, SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
+        ASSERT_EQ(parser.AssembleImages(), heif_error_ok);
+        uint32_t expectedWidth = depth <= maxIdenDepth ? MOVIE_SPS_WIDTH : SMALL_DECLARED_SIZE;
+        uint32_t expectedHeight = depth <= maxIdenDepth ? MOVIE_SPS_HEIGHT : SMALL_DECLARED_SIZE;
+        EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalWidth(), expectedWidth);
+        EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalHeight(), expectedHeight);
+        EXPECT_EQ(parser.GetImage(itemIds.back())->GetOriginalWidth(), expectedWidth);
+        EXPECT_EQ(parser.GetImage(itemIds.back())->GetOriginalHeight(), expectedHeight);
+    }
+}
+
+/**
+ * @tc.name: AssembleImagesIdenSpsSizeTest005
+ * @tc.desc: Correct a mismatch in either dimension and preserve an already larger image
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest005, TestSize.Level3)
+{
+    for (const auto &size : std::vector<std::pair<uint32_t, uint32_t>>{
+        {SMALL_DECLARED_SIZE, MOVIE_SPS_HEIGHT}, {MOVIE_SPS_WIDTH, SMALL_DECLARED_SIZE},
+        {MOVIE_SPS_WIDTH + 1, MOVIE_SPS_HEIGHT + 1}}) {
+        HeifParser parser;
+        PrepareIdenSpsParser(parser, {INDEX_1, INDEX_2}, size.first, size.second);
+        ASSERT_EQ(parser.AssembleImages(), heif_error_ok);
+        EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalWidth(), std::max(size.first, MOVIE_SPS_WIDTH));
+        EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalHeight(), std::max(size.second, MOVIE_SPS_HEIGHT));
+    }
+}
+
+/**
+ * @tc.name: AssembleImagesIdenSpsSizeTest006
+ * @tc.desc: Leave dimensions unchanged without usable SPS or when the reference targets a grid
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest006, TestSize.Level3)
+{
+    HeifParser parser;
+    PrepareIdenSpsParser(parser, {INDEX_1, INDEX_2}, SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
+    auto hvcc = parser.GetProperty<HeifHvccBox>(INDEX_2);
+    hvcc->nalArrays_.clear();
+    ASSERT_EQ(parser.AssembleImages(), heif_error_ok);
+    EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalWidth(), SMALL_DECLARED_SIZE);
+    EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalHeight(), SMALL_DECLARED_SIZE);
+
+    HeifParser gridParser;
+    PrepareIdenSpsParser(gridParser, {INDEX_1, INDEX_2}, SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
+    gridParser.infeBoxes_[INDEX_2] = std::make_shared<HeifInfeBox>(INDEX_2, "grid", false);
+    ASSERT_EQ(gridParser.AssembleImages(), heif_error_ok);
+    EXPECT_EQ(gridParser.GetPrimaryImage()->GetOriginalWidth(), SMALL_DECLARED_SIZE);
+    EXPECT_EQ(gridParser.GetPrimaryImage()->GetOriginalHeight(), SMALL_DECLARED_SIZE);
+    EXPECT_EQ(gridParser.GetImage(INDEX_2)->GetOriginalWidth(), SMALL_DECLARED_SIZE);
+    EXPECT_EQ(gridParser.GetImage(INDEX_2)->GetOriginalHeight(), SMALL_DECLARED_SIZE);
+}
 }
 }
