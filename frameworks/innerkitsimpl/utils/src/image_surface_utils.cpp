@@ -77,6 +77,11 @@ bool AcquireSurfaceLastFlushedBuffer(uint64_t surfaceId, SurfaceLastFlushedBuffe
     GSError ret = producer->AcquireLastFlushedBuffer(buffer, fence, matrix, TRANSFORM_MATRIX_SIZE, false);
     if (ret != GSERROR_OK || buffer == nullptr) {
         IMAGE_LOGE("AcquireLastFlushedBuffer failed, ret = %{public}d", ret);
+        // Across processes the queue records the acquire before the reply is read, so a read error after the
+        // buffer arrived leaves it held. If nothing was recorded, the sequence does not match and nothing changes.
+        if (buffer != nullptr) {
+            producer->ReleaseLastFlushedBuffer(buffer->GetSeqNum());
+        }
         return false;
     }
     // Give up when the wait times out, so a frame that is still being drawn is never copied.
@@ -85,13 +90,10 @@ bool AcquireSurfaceLastFlushedBuffer(uint64_t surfaceId, SurfaceLastFlushedBuffe
         producer->ReleaseLastFlushedBuffer(buffer->GetSeqNum());
         return false;
     }
-    GraphicTransformType transform = GraphicTransformType::GRAPHIC_ROTATE_NONE;
-    if (producer->GetTransform(transform) != GSERROR_OK) {
-        transform = GraphicTransformType::GRAPHIC_ROTATE_NONE;
-    }
     lastFlushed.producer = producer;
     lastFlushed.buffer = buffer;
-    lastFlushed.transform = transform;
+    // The transform the queue had when this frame was flushed, so a later rotation does not apply to it.
+    lastFlushed.transform = buffer->GetSurfaceBufferTransform();
     // Move the lock in before replacing surfaceMutex, so an old lock is never left pointing at a freed mutex.
     lastFlushed.lock = std::move(lock);
     lastFlushed.surfaceMutex = surfaceMutex;

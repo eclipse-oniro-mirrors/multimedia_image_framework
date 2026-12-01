@@ -138,8 +138,8 @@ HWTEST_F(ImageSurfaceUtilsTest, AcquireSurfaceLastFlushedBufferTest002, TestSize
 
 /**
  * @tc.name: AcquireSurfaceLastFlushedBufferTest003
- * @tc.desc: Acquire returns the flushed buffer and the surface transform, holds the buffer until released,
- *           and can acquire again after release
+ * @tc.desc: Acquire returns the flushed buffer and the transform it was flushed with, not one set later,
+ *           holds the buffer until released, and can acquire again after release
  * @tc.type: FUNC
  */
 HWTEST_F(ImageSurfaceUtilsTest, AcquireSurfaceLastFlushedBufferTest003, TestSize.Level1)
@@ -149,6 +149,8 @@ HWTEST_F(ImageSurfaceUtilsTest, AcquireSurfaceLastFlushedBufferTest003, TestSize
     ASSERT_EQ(testSurface.producer->SetTransform(GraphicTransformType::GRAPHIC_ROTATE_90), GSERROR_OK);
     sptr<SurfaceBuffer> flushed = FlushOneBuffer(testSurface.producer);
     ASSERT_NE(flushed, nullptr);
+    // A rotation set after the flush must not apply to the frame already flushed.
+    ASSERT_EQ(testSurface.producer->SetTransform(GraphicTransformType::GRAPHIC_ROTATE_180), GSERROR_OK);
 
     SurfaceLastFlushedBuffer lastFlushed;
     ASSERT_TRUE(AcquireSurfaceLastFlushedBuffer(testSurface.surfaceId, lastFlushed));
