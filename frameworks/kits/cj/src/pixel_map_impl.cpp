@@ -14,6 +14,8 @@
  */
 #include "pixel_map_impl.h"
 
+#include <cmath>
+
 #include "image_format_convert.h"
 #include "image_log.h"
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
@@ -29,6 +31,9 @@
 
 namespace {
 constexpr uint32_t NUM_2 = 2;
+// The internal conversion-failure code is BASE_MEDIA_ERR_OFFSET + 182, whereas the public API
+// contract defines it as BASE_MEDIA_ERR_OFFSET + 178. Use the public contract value.
+constexpr uint32_t ERR_MEDIA_FORMAT_CONVERT_FAILED = static_cast<uint32_t>(OHOS::Media::BASE_MEDIA_ERR_OFFSET) + 178;
 }
 
 enum class FormatType : int8_t { UNKNOWN, YUV, RGB, ASTC };
@@ -190,15 +195,24 @@ uint32_t PixelMapImpl::ApplyScale(float xAxis, float yAxis, AntiAliasingOption& 
 {
     if (real_ == nullptr) {
         IMAGE_LOGE("[PixelMapImpl] real_ is nullptr!");
-        return ERR_IMAGE_GET_IMAGE_DATA_FAILED;
+        return ERR_IMAGE_PIXELMAP_RELEASED;
     }
     if (!GetPixelMapImplEditable()) {
-        IMAGE_LOGE("[PixelMapImpl] ApplyScale pixelmap is not editable");
-        return ERR_RESOURCE_UNAVAILABLE;
+        IMAGE_LOGE("[PixelMapImpl] ApplyScale pixelmap has crossed threads");
+        return ERR_IMAGE_PIXELMAP_CROSS_THREAD;
+    }
+    if (!std::isfinite(xAxis) || !std::isfinite(yAxis)) {
+        IMAGE_LOGE("[PixelMapImpl] ApplyScale invalid scale ratio");
+        return ERR_IMAGE_INVALID_PARAM;
     }
     uint32_t status = real_->Scale(xAxis, yAxis, option);
     if (status == ERR_IMAGE_INVALID_PARAMETER) {
         return ERR_IMAGE_INVALID_PARAM;
+    } else if (status == ERR_IMAGE_MALLOC_ABNORMAL) {
+        return ERR_MEDIA_MEMORY_ALLOC_FAILED;
+    } else if (status == ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY) {
+        IMAGE_LOGE("[PixelMapImpl] ApplyScale pixelmap is locked");
+        return ERR_MEDIA_UNSUPPORT_OPERATION;
     } else if (status == ERR_IMAGE_READ_PIXELMAP_FAILED) {
         return ERR_IMAGE_READ_PIXELMAP_FAILED;
     } else if (status != SUCCESS) {
@@ -568,6 +582,10 @@ uint32_t PixelMapImpl::ConvertPixelMapFormat(PixelFormat& destFormat)
         IMAGE_LOGE("dstFormat is not support or invalid");
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    if (TypeFormat(destFormat) == FormatType::ASTC) {
+        IMAGE_LOGE("dstFormat is an unsupported target pixel format");
+        return ERR_MEDIA_FORMAT_UNSUPPORT;
+    }
     FormatType srcFormatType = FormatType::UNKNOWN;
     if (real_->GetPixelFormat() == PixelFormat::ASTC_4x4) {
         srcFormatType = FormatType::ASTC;
@@ -585,6 +603,8 @@ uint32_t PixelMapImpl::ConvertPixelMapFormat(PixelFormat& destFormat)
     }
     if (result == SUCCESS) {
         ImageUtils::FlushSurfaceBuffer(const_cast<PixelMap*>(real_.get()));
+    } else if (result == IMAGE_RESULT_FORMAT_CONVERT_FAILED) {
+        result = ERR_MEDIA_FORMAT_CONVERT_FAILED;
     }
     return result;
 }

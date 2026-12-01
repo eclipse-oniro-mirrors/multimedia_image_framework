@@ -704,7 +704,7 @@ FFI_EXPORT uint32_t FfiImagePixelMapImplApplyScale(int64_t id, float x, float y,
     auto instance = FFIData::GetData<PixelMapImpl>(id);
     if (instance == nullptr) {
         IMAGE_LOGE("[PixelMap] instance is nullptr");
-        return ERR_IMAGE_INIT_ABNORMAL;
+        return ERR_IMAGE_PIXELMAP_RELEASED;
     }
     AntiAliasingOption option = ParseAntiAliasingOption(antiAliasing);
     return instance->ApplyScale(x, y, option);
