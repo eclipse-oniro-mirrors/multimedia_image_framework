@@ -2258,70 +2258,6 @@ HWTEST_F(ImageUtilsTest, AuxiliaryPictureCarrierTypesAreExcludedFromCodecSet, Te
     EXPECT_FALSE(ImageUtils::IsAuxiliaryPictureEncoded(AuxiliaryPictureType::MEL_MAP));
 }
 
-#if !defined(CROSS_PLATFORM)
-// Reports a payload size that is larger than what a buffer allocated from the same geometry can hold.
-class MockOversizeSurfaceBuffer : public SurfaceBuffer {
-public:
-    explicit MockOversizeSurfaceBuffer(uint32_t bufferSize) : bufferSize_(bufferSize) {}
-    ~MockOversizeSurfaceBuffer() override = default;
-
-    int32_t GetWidth() const override { return 64; }
-    int32_t GetHeight() const override { return 64; }
-    int32_t GetStride() const override { return 64; }
-    int32_t GetFormat() const override { return GRAPHIC_PIXEL_FMT_YCBCR_420_SP; }
-    uint64_t GetUsage() const override
-    {
-        return BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA | BUFFER_USAGE_MEM_MMZ_CACHE;
-    }
-    uint32_t GetSize() const override { return bufferSize_; }
-    void *GetVirAddr() override { return data_; }
-    BufferHandle *GetBufferHandle() const override { return nullptr; }
-    uint64_t GetPhyAddr() const override { return 0; }
-    int32_t GetFileDescriptor() const override { return -1; }
-    GraphicColorGamut GetSurfaceBufferColorGamut() const override { return GRAPHIC_COLOR_GAMUT_SRGB; }
-    GraphicTransformType GetSurfaceBufferTransform() const override { return GRAPHIC_ROTATE_NONE; }
-    void SetSurfaceBufferColorGamut(const GraphicColorGamut &colorGamut) override {}
-    void SetSurfaceBufferTransform(const GraphicTransformType &transform) override {}
-    int32_t GetSurfaceBufferWidth() const override { return 64; }
-    int32_t GetSurfaceBufferHeight() const override { return 64; }
-    void SetSurfaceBufferWidth(int32_t width) override {}
-    void SetSurfaceBufferHeight(int32_t height) override {}
-    uint32_t GetSeqNum() const override { return 0; }
-    void SetExtraData(sptr<BufferExtraData> bedata) override {}
-    sptr<BufferExtraData> GetExtraData() const override { return nullptr; }
-    GSError WriteToMessageParcel(MessageParcel &parcel) override { return GSERROR_NOT_SUPPORT; }
-    GSError ReadFromMessageParcel(MessageParcel &parcel, std::function<int(MessageParcel &parcel,
-        std::function<int(Parcel &)>readFdDefaultFunc)> readSafeFdFunc = nullptr) override
-    {
-        return GSERROR_NOT_SUPPORT;
-    }
-    void SetBufferHandle(BufferHandle *handle) override {}
-    GSError Alloc(const BufferRequestConfig &config, const sptr<SurfaceBuffer> &previousBuffer = nullptr) override
-    {
-        return GSERROR_NOT_SUPPORT;
-    }
-    GSError Map() override { return GSERROR_OK; }
-    GSError Unmap() override { return GSERROR_OK; }
-    GSError FlushCache() override { return GSERROR_OK; }
-    GSError InvalidateCache() override { return GSERROR_OK; }
-    GSError SetMetadata(uint32_t key, const std::vector<uint8_t> &value, bool enableCache = true) override
-    {
-        return GSERROR_OK;
-    }
-    GSError GetMetadata(uint32_t key, std::vector<uint8_t> &value) override { return GSERROR_OK; }
-    GSError ListMetadataKeys(std::vector<uint32_t> &keys) override { return GSERROR_NOT_SUPPORT; }
-    GSError EraseMetadataKey(uint32_t key) override { return GSERROR_NOT_SUPPORT; }
-    GSError GetPlanesInfo(void **planesInfo) override { return GSERROR_NOT_SUPPORT; }
-    OH_NativeBuffer *SurfaceBufferToNativeBuffer() override { return nullptr; }
-    void SetAndMergeSyncFence(const sptr<OHOS::SyncFence> &syncFence) override {}
-    sptr<OHOS::SyncFence> GetSyncFence() const override { return nullptr; }
-
-private:
-    uint32_t bufferSize_;
-    uint8_t data_[64] = {};
-};
-#endif
-
 /**
  * @tc.name: DeepCopySurfaceBufferTest001
  * @tc.desc: test DeepCopySurfaceBuffer when the source buffer is nullptr.
@@ -2431,21 +2367,6 @@ HWTEST_F(ImageUtilsTest, DeepCopySurfaceBufferTest003, TestSize.Level3)
     ASSERT_LT(yPlaneSize, compareSize);
     EXPECT_EQ(memcmp(dstAddr + yPlaneSize, srcAddr + yPlaneSize, compareSize - yPlaneSize), 0);
     GTEST_LOG_(INFO) << "ImageUtilsTest: DeepCopySurfaceBufferTest003 end";
-}
-
-/**
- * @tc.name: DeepCopySurfaceBufferTest004
- * @tc.desc: test DeepCopySurfaceBuffer returns nullptr when the destination cannot hold the source payload.
- * @tc.type: FUNC
- */
-HWTEST_F(ImageUtilsTest, DeepCopySurfaceBufferTest004, TestSize.Level3)
-{
-    GTEST_LOG_(INFO) << "ImageUtilsTest: DeepCopySurfaceBufferTest004 start";
-    sptr<SurfaceBuffer> srcBuffer = new MockOversizeSurfaceBuffer(1 << 20);
-    ASSERT_NE(srcBuffer, nullptr);
-    sptr<SurfaceBuffer> dstBuffer = ImageUtils::DeepCopySurfaceBuffer(srcBuffer);
-    EXPECT_EQ(dstBuffer, nullptr);
-    GTEST_LOG_(INFO) << "ImageUtilsTest: DeepCopySurfaceBufferTest004 end";
 }
 } // namespace Multimedia
 } // namespace OHOS

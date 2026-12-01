@@ -460,22 +460,13 @@ std::unique_ptr<Picture> Picture::CreatePictureByHdrAndSdrPixelMap(std::shared_p
     return dstPicture;
 }
 
-// The maintenance data is auxiliary data, so a failed copy only skips the maintenance data instead of failing
-// the whole Picture deep copy.
-static void DeepCopyMaintenanceData(const std::shared_ptr<Picture> &srcPicture, Picture &dstPicture)
+static bool DeepCopyMaintenanceData(const std::shared_ptr<Picture> &srcPicture, Picture &dstPicture)
 {
     sptr<SurfaceBuffer> srcData = srcPicture->GetMaintenanceData();
-    if (srcData == nullptr) {
-        return;
-    }
+    CHECK_ERROR_RETURN_RET(srcData == nullptr, true);
     sptr<SurfaceBuffer> dstData = ImageUtils::DeepCopySurfaceBuffer(srcData);
-    if (dstData == nullptr) {
-        IMAGE_LOGW("Deep copy maintenance data failed, skip the maintenance data.");
-        return;
-    }
-    if (!dstPicture.SetMaintenanceData(dstData)) {
-        IMAGE_LOGW("Set maintenance data failed, skip the maintenance data.");
-    }
+    CHECK_ERROR_RETURN_RET_LOG(dstData == nullptr, false, "Failed to deep copy maintenance data.");
+    return dstPicture.SetMaintenanceData(dstData);
 }
 
 static std::shared_ptr<PixelMap> DeepCopyPixelMap(const std::shared_ptr<PixelMap> &srcPixelMap)
@@ -646,9 +637,8 @@ std::unique_ptr<Picture> Picture::DeepCopy(std::shared_ptr<Picture> srcPicture,
     CHECK_ERROR_RETURN_RET(DeepCopyMetadatas(srcPicture, dstPicture, srcMetadatas, dstMetadatas) != SUCCESS, nullptr);
     // The maintenance data is an opaque SurfaceBuffer, it is copied into a new SurfaceBuffer so that the copied
     // Picture does not share the buffer with the source Picture.
-    if (deepCopyMaintenanceData) {
-        DeepCopyMaintenanceData(srcPicture, *dstPicture);
-    }
+    CHECK_ERROR_RETURN_RET_LOG(deepCopyMaintenanceData && !DeepCopyMaintenanceData(srcPicture, *dstPicture),
+        nullptr, "Failed to deep copy maintenance data.");
 
     FixHdrMetadataWithSrcPicture(srcPicture, dstPicture);
     DumpPictureIfDumpEnabled(*dstPicture.get(), "_after_deepcopy");

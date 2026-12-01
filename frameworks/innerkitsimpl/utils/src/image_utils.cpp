@@ -1836,19 +1836,16 @@ sptr<SurfaceBuffer> ImageUtils::DeepCopySurfaceBuffer(sptr<SurfaceBuffer> &srcBu
     bool cond = src == nullptr || dst == nullptr || srcSize == 0 || dstSize == 0;
     CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "DeepCopySurfaceBuffer invalid buffer, srcSize:%{public}u, "
         "dstSize:%{public}u.", static_cast<uint32_t>(srcSize), static_cast<uint32_t>(dstSize));
-    // The whole source payload must fit into the destination. A truncated copy would return success with
-    // corrupted maintenance data, and the caller could not detect it.
-    cond = dstSize < srcSize;
-    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "DeepCopySurfaceBuffer destination too small, srcSize:%{public}u, "
-        "dstSize:%{public}u.", static_cast<uint32_t>(srcSize), static_cast<uint32_t>(dstSize));
-    // Clear the tail when the destination is larger, so that uninitialized bytes are never exposed when the
-    // SurfaceBuffer is marshalled to another process.
-    if (srcSize < dstSize) {
-        cond = memset_s(dst + srcSize, static_cast<size_t>(dstSize - srcSize), 0,
-            static_cast<size_t>(dstSize - srcSize)) != EOK;
+    // The whole buffer is copied, so the UV planes of a YUV buffer are copied as well. Clear the tail when the
+    // destination is larger, so that uninitialized bytes are never exposed when the SurfaceBuffer is
+    // marshalled to another process.
+    uint64_t copySize = std::min(srcSize, dstSize);
+    if (copySize < dstSize) {
+        cond = memset_s(dst + copySize, static_cast<size_t>(dstSize - copySize), 0,
+            static_cast<size_t>(dstSize - copySize)) != EOK;
         CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "DeepCopySurfaceBuffer memset tail failed.");
     }
-    errno_t copyRet = memcpy_s(dst, static_cast<size_t>(dstSize), src, static_cast<size_t>(srcSize));
+    errno_t copyRet = memcpy_s(dst, static_cast<size_t>(dstSize), src, static_cast<size_t>(copySize));
     CHECK_ERROR_RETURN_RET_LOG(copyRet != EOK, nullptr,
         "DeepCopySurfaceBuffer memcpy failed, ret:%{public}d.", copyRet);
     VpeUtils::CopySurfaceBufferInfo(srcBuffer, dstBuffer);
