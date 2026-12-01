@@ -2208,7 +2208,8 @@ HWTEST_F(HeifParserTest, ExtractImagePropertiesSpsSizeTest001, TestSize.Level3)
     GTEST_LOG_(INFO) << "HeifParserTest: ExtractImagePropertiesSpsSizeTest001 end";
 }
 
-static void PrepareIdenSpsParser(HeifParser &parser, const std::vector<heif_item_id> &itemIds,
+static std::shared_ptr<HeifHvccBox> PrepareIdenSpsParser(HeifParser &parser,
+    const std::vector<heif_item_id> &itemIds,
     uint32_t declaredWidth, uint32_t declaredHeight)
 {
     parser.pitmBox_ = std::make_shared<HeifPtimBox>();
@@ -2230,6 +2231,7 @@ static void PrepareIdenSpsParser(HeifParser &parser, const std::vector<heif_item
     auto hvcc = std::make_shared<HeifHvccBox>();
     hvcc->AppendNalData(spsData);
     parser.AddProperty(itemIds.back(), hvcc, true);
+    return hvcc;
 }
 
 /**
@@ -2264,10 +2266,9 @@ HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest001, TestSize.Level3)
 HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest002, TestSize.Level3)
 {
     HeifParser parser;
-    PrepareIdenSpsParser(parser, {INDEX_1, INDEX_2}, MOVIE_SPS_WIDTH, MOVIE_SPS_HEIGHT);
+    auto hvcc = PrepareIdenSpsParser(parser, {INDEX_1, INDEX_2}, MOVIE_SPS_WIDTH, MOVIE_SPS_HEIGHT);
     parser.infeBoxes_[INDEX_3] = std::make_shared<HeifInfeBox>(INDEX_3, "hvc1", false);
     parser.AddIspeProperty(INDEX_3, SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
-    auto hvcc = parser.GetProperty<HeifHvccBox>(INDEX_2);
     parser.AddProperty(INDEX_3, hvcc, true);
     ASSERT_EQ(parser.AssembleImages(), heif_error_ok);
     EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalWidth(), MOVIE_SPS_WIDTH);
@@ -2345,8 +2346,7 @@ HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest005, TestSize.Level3)
 HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest006, TestSize.Level3)
 {
     HeifParser parser;
-    PrepareIdenSpsParser(parser, {INDEX_1, INDEX_2}, SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
-    auto hvcc = parser.GetProperty<HeifHvccBox>(INDEX_2);
+    auto hvcc = PrepareIdenSpsParser(parser, {INDEX_1, INDEX_2}, SMALL_DECLARED_SIZE, SMALL_DECLARED_SIZE);
     hvcc->nalArrays_.clear();
     ASSERT_EQ(parser.AssembleImages(), heif_error_ok);
     EXPECT_EQ(parser.GetPrimaryImage()->GetOriginalWidth(), SMALL_DECLARED_SIZE);
