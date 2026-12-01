@@ -481,8 +481,10 @@ static std::shared_ptr<PixelMap> DeepCopyPixelMap(const std::shared_ptr<PixelMap
         sptr<SurfaceBuffer> sourceSurfaceBuffer(reinterpret_cast<SurfaceBuffer*>(srcPixelMap->GetFd()));
         sptr<SurfaceBuffer> dstSurfaceBuffer(reinterpret_cast<SurfaceBuffer*>(tmpPixelMap->GetFd()));
         VpeUtils::CopySurfaceBufferInfo(sourceSurfaceBuffer, dstSurfaceBuffer);
-        // The clone has already described the destination YUV layout from its own buffer planes. Do not
-        // overwrite it with the source layout, the two layouts may differ (e.g. different strides).
+        PixelFormat format = SbFormat2PixelFormat(sourceSurfaceBuffer->GetFormat());
+        if (IsYuvFormat(format)) {
+            ImageUtils::SetYuvDataInfo(tmpPixelMap, sourceSurfaceBuffer);
+        }
     }
     std::shared_ptr<PixelMap> dstPixelMap = std::move(tmpPixelMap);
 #ifdef IMAGE_COLORSPACE_FLAG
