@@ -35,6 +35,7 @@
 #include "vpe_utils.h"
 #include "napi_message_sequence.h"
 #include "pixel_map_from_surface.h"
+#include "image_surface_utils.h"
 #include "transaction/rs_interfaces.h"
 #include "color_utils.h"
 #else
@@ -3343,53 +3344,36 @@ static bool ParseSurfaceId(const std::string &surfaceId, uint64_t &surfaceIdInt)
     return true;
 }
 
-static bool GetSurfaceSize(uint64_t surfaceId, Rect &region, bool hasInputRegion = false)
+// Lets RS copy the last flushed buffer of the surface. An empty region is set to the buffer size.
+// Returns false when no buffer can be taken.
+static bool CreatePixelMapFromLastFlushedBuffer(uint64_t surfaceId, Rect &region, bool transformEnabled,
+    std::shared_ptr<Media::PixelMap> &pixelMap)
 {
-    if (hasInputRegion && (region.width <= 0 || region.height <= 0)) {
-        IMAGE_LOGE("[GetSurfaceSize] Invalid region");
+    SurfaceLastFlushedBuffer lastFlushed;
+    if (!AcquireSurfaceLastFlushedBuffer(surfaceId, lastFlushed)) {
         return false;
     }
-    if (region.width > 0 && region.height > 0) {
-        return true;
+    if (region.width <= 0 || region.height <= 0) {
+        region.width = lastFlushed.buffer->GetWidth();
+        region.height = lastFlushed.buffer->GetHeight();
     }
-
-    sptr<Surface> surface = SurfaceUtils::GetInstance()->GetSurface(surfaceId);
-    if (surface == nullptr) {
-        IMAGE_LOGE("[GetSurfaceSize] Can't find surface for surfaceId %{public}" PRIu64, surfaceId);
-        return false;
-    }
-    sptr<SyncFence> fence = SyncFence::InvalidFence();
-    // 4 * 4 idetity matrix
-    float matrix[16] = {
-        1, 0, 0, 0,
-        0, 1, 0, 0,
-        0, 0, 1, 0,
-        0, 0, 0, 1
-    };
-    sptr<SurfaceBuffer> surfaceBuffer = nullptr;
-    GSError ret = surface->GetLastFlushedBuffer(surfaceBuffer, fence, matrix);
-    if (ret != OHOS::GSERROR_OK || surfaceBuffer == nullptr) {
-        IMAGE_LOGE("[GetSurfaceSize] GetLastFlushedBuffer failed, ret = %{public}d", ret);
-        return false;
-    }
-    region.width = surfaceBuffer->GetWidth();
-    region.height = surfaceBuffer->GetHeight();
+    OHOS::Rect rect = { .x = region.left, .y = region.top, .w = region.width, .h = region.height };
+    pixelMap = Rosen::RSInterfaces::GetInstance().CreatePixelMapFromSurfaceBuffer(lastFlushed.buffer, rect,
+        lastFlushed.transform, transformEnabled);
+    ReleaseSurfaceLastFlushedBuffer(lastFlushed);
     return true;
 }
 
-static std::shared_ptr<Media::PixelMap> CreateSurfacePixelMap(uint64_t surfaceId, const Rect &region,
+// sizeFound is false when region is empty and no buffer can be taken to size it.
+static std::shared_ptr<Media::PixelMap> CreateSurfacePixelMap(uint64_t surfaceId, Rect &region, bool &sizeFound,
     bool transformEnabled = false, bool useTransformOption = false)
 {
-    auto &rsClient = Rosen::RSInterfaces::GetInstance();
-    OHOS::Rect r = {
-        .x = region.left,
-        .y = region.top,
-        .w = region.width,
-        .h = region.height,
-    };
-    std::shared_ptr<Media::PixelMap> pixelMap = useTransformOption ?
-        rsClient.CreatePixelMapFromSurfaceId(surfaceId, r, transformEnabled) :
-        rsClient.CreatePixelMapFromSurfaceId(surfaceId, r);
+    bool useBufferSize = region.width <= 0 || region.height <= 0;
+    std::shared_ptr<Media::PixelMap> pixelMap = nullptr;
+    sizeFound = CreatePixelMapFromLastFlushedBuffer(surfaceId, region, transformEnabled, pixelMap) || !useBufferSize;
+    if (!sizeFound) {
+        return nullptr;
+    }
     if (pixelMap != nullptr && useTransformOption) {
         ImageUtils::DumpPixelMapIfDumpEnabled(*pixelMap, "CreatePixelMapFromSurfaceWithTransformation");
     }
@@ -3417,11 +3401,13 @@ STATIC_EXEC_FUNC(CreatePixelMapFromSurface)
         context->status = context->argc == NUM_2 ? ERR_IMAGE_INVALID_PARAMETER : COMMON_ERR_INVALID_PARAMETER;
         return;
     }
-    if (!GetSurfaceSize(surfaceId, context->area.region, context->argc == NUM_2)) {
-        context->status = context->argc == NUM_2 ? ERR_IMAGE_INVALID_PARAMETER : COMMON_ERR_INVALID_PARAMETER;
+    if (context->argc == NUM_2 && (context->area.region.width <= 0 || context->area.region.height <= 0)) {
+        IMAGE_LOGE("CreatePixelMapFromSurface: Invalid region");
+        context->status = ERR_IMAGE_INVALID_PARAMETER;
         return;
     }
-    context->rPixelMap = CreateSurfacePixelMap(surfaceId, context->area.region);
+    bool sizeFound = false;
+    context->rPixelMap = CreateSurfacePixelMap(surfaceId, context->area.region, sizeFound);
 
     if (IMG_NOT_NULL(context->rPixelMap)) {
         context->status = SUCCESS;
@@ -3446,11 +3432,13 @@ STATIC_EXEC_FUNC(CreatePixelMapFromSurfaceWithTransformation)
         context->status = ERR_IMAGE_INVALID_PARAM;
         return;
     }
-    if (!GetSurfaceSize(surfaceId, context->area.region)) {
+    bool sizeFound = false;
+    context->rPixelMap = CreateSurfacePixelMap(surfaceId, context->area.region, sizeFound,
+        context->transformEnabled, true);
+    if (!sizeFound) {
         context->status = ERR_IMAGE_GET_IMAGE_DATA_FAILED;
         return;
     }
-    context->rPixelMap = CreateSurfacePixelMap(surfaceId, context->area.region, context->transformEnabled, true);
 
     if (IMG_NOT_NULL(context->rPixelMap)) {
         context->status = SUCCESS;

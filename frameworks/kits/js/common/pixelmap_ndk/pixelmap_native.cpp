@@ -32,9 +32,9 @@
 #include "image_utils.h"
 #include "image_pixel_map_napi_kits.h"
 #include "pixel_map_from_surface.h"
+#include "image_surface_utils.h"
 #include "image_format_convert.h"
 #include "surface_buffer.h"
-#include "sync_fence.h"
 #include "transaction/rs_interfaces.h"
 
 #include "vpe_utils.h"
@@ -664,31 +664,23 @@ Image_ErrorCode OH_PixelmapNative_CreateEmptyPixelmapUsingAllocator(
     return IMAGE_SUCCESS;
 }
 
-static bool GetSurfaceSize(uint64_t surfaceId, OHOS::Media::Rect &region)
+// Lets RS copy the last flushed buffer of the surface. An empty region is set to the buffer size.
+// Returns false when no buffer can be taken.
+static bool CreatePixelMapFromLastFlushedBuffer(uint64_t surfaceId, OHOS::Media::Rect &region, bool transformEnabled,
+    std::shared_ptr<PixelMap> &pixelMap)
 {
-    if (region.width <= 0 || region.height <= 0) {
-        sptr<Surface> surface = SurfaceUtils::GetInstance()->GetSurface(surfaceId);
-        if (surface == nullptr) {
-            IMAGE_LOGE("GetSurfaceSize: GetSurface failed");
-            return false;
-        }
-        sptr<SyncFence> fence = SyncFence::InvalidFence();
-        // 4 * 4 idetity matrix
-        float matrix[16] = {
-            1, 0, 0, 0,
-            0, 1, 0, 0,
-            0, 0, 1, 0,
-            0, 0, 0, 1
-        };
-        sptr<SurfaceBuffer> surfaceBuffer = nullptr;
-        GSError ret = surface->GetLastFlushedBuffer(surfaceBuffer, fence, matrix);
-        if (ret != GSERROR_OK || surfaceBuffer == nullptr) {
-            IMAGE_LOGE("GetSurfaceSize: GetLastFlushedBuffer failed, ret = %{public}d", ret);
-            return false;
-        }
-        region.width = surfaceBuffer->GetWidth();
-        region.height = surfaceBuffer->GetHeight();
+    SurfaceLastFlushedBuffer lastFlushed;
+    if (!AcquireSurfaceLastFlushedBuffer(surfaceId, lastFlushed)) {
+        return false;
     }
+    if (region.width <= 0 || region.height <= 0) {
+        region.width = lastFlushed.buffer->GetWidth();
+        region.height = lastFlushed.buffer->GetHeight();
+    }
+    OHOS::Rect rect = { .x = region.left, .y = region.top, .w = region.width, .h = region.height };
+    pixelMap = Rosen::RSInterfaces::GetInstance().CreatePixelMapFromSurfaceBuffer(lastFlushed.buffer, rect,
+        lastFlushed.transform, transformEnabled);
+    ReleaseSurfaceLastFlushedBuffer(lastFlushed);
     return true;
 }
 
@@ -700,19 +692,12 @@ static Image_ErrorCode CreatePixelMapFromSurface(const std::string &surfaceId, O
     if (res.ec != std::errc()) {
         return IMAGE_INVALID_PARAMETER;
     }
-    if (!GetSurfaceSize(surfaceIdInt, region)) {
+    bool useBufferSize = region.width <= 0 || region.height <= 0;
+    std::shared_ptr<PixelMap> pixelMapFromSurface = nullptr;
+    if (!CreatePixelMapFromLastFlushedBuffer(surfaceIdInt, region, transformEnabled, pixelMapFromSurface) &&
+        useBufferSize) {
         return IMAGE_GET_IMAGE_DATA_FAILED;
     }
-
-    auto &rsClient = Rosen::RSInterfaces::GetInstance();
-    OHOS::Rect r = {
-        .x = region.left,
-        .y = region.top,
-        .w = region.width,
-        .h = region.height,
-    };
-    std::shared_ptr<PixelMap> pixelMapFromSurface = rsClient.CreatePixelMapFromSurfaceId(surfaceIdInt, r,
-        transformEnabled);
 #ifndef EXT_PIXEL
     if (pixelMapFromSurface == nullptr) {
         pixelMapFromSurface = CreatePixelMapFromSurfaceId(surfaceIdInt, region);

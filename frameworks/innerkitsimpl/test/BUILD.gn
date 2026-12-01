@@ -470,6 +470,7 @@ ohos_unittest("imageutilstest") {
     "$image_subsystem/frameworks/innerkitsimpl/test/unittest/image_utils_test.cpp",
     "$image_subsystem/frameworks/innerkitsimpl/test/unittest/image_func_timer_test.cpp",
     "$image_subsystem/frameworks/innerkitsimpl/test/unittest/image_handle_test.cpp",
+    "$image_subsystem/frameworks/innerkitsimpl/test/unittest/image_surface_utils_test.cpp",
     "$image_subsystem/frameworks/innerkitsimpl/test/unittest/pixel_yuv_ext_utils_test.cpp",
     "$image_subsystem/frameworks/innerkitsimpl/test/unittest/vpe_utils_test.cpp",
   ]
@@ -486,6 +487,7 @@ ohos_unittest("imageutilstest") {
     "ffmpeg:libohosffmpeg",
     "graphic_2d:color_manager",
     "graphic_surface:surface",
+    "graphic_surface:sync_fence",
 
     #"hilog:libhilog",
     "hitrace:hitrace_meter",

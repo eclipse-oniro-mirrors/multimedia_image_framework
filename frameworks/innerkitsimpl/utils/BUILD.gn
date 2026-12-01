@@ -147,6 +147,7 @@ if (use_clang_ios) {
         "src/image_func_timer.cpp",
         "src/image_fwk_ext_manager.cpp",
         "src/hispeed_image_manager.cpp",
+        "src/image_surface_utils.cpp",
       ]
       external_deps += [
         "access_token:libaccesstoken_sdk",
@@ -160,6 +161,7 @@ if (use_clang_ios) {
         "ffrt:libffrt",
         "graphic_2d:color_manager",
         "graphic_surface:surface",
+        "graphic_surface:sync_fence",
         "hilog:libhilog",
         "hisysevent:libhisysevent",
         "hitrace:hitrace_meter",
