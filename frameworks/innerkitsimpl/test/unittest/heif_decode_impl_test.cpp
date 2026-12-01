@@ -304,6 +304,29 @@ HWTEST_F(HeifDecodeImplTest, HeifDecoderImpl_HwDecodeGridsTest001, TestSize.Leve
 }
 
 /**
+ * @tc.name: HeifDecoderImpl_IsGridCountMatchedTest001
+ * @tc.desc: Verify that the grid count check uses the full 64-bit cols * rows result.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifDecodeImplTest, HeifDecoderImpl_IsGridCountMatchedTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifDecodeImplTest: HeifDecoderImpl_IsGridCountMatchedTest001 start";
+#ifdef HEIF_HW_DECODE_ENABLE
+    GridInfo gridInfo;
+    gridInfo.cols = 2;
+    gridInfo.rows = 3;
+    EXPECT_TRUE(HeifDecoderImpl::IsGridCountMatched(gridInfo, 6));
+    EXPECT_FALSE(HeifDecoderImpl::IsGridCountMatched(gridInfo, 5));
+
+    // 512 * 8388609 = 2^32 + 512, must not be truncated to 512 on 32-bit arithmetic.
+    gridInfo.cols = 512;
+    gridInfo.rows = 8388609;
+    EXPECT_FALSE(HeifDecoderImpl::IsGridCountMatched(gridInfo, 512));
+#endif
+    GTEST_LOG_(INFO) << "HeifDecodeImplTest: HeifDecoderImpl_IsGridCountMatchedTest001 end";
+}
+
+/**
  * @tc.name: HeifDecoderImpl_HwDecodeSingleImageTest001
  * @tc.desc: Verify that HwDecodeSingleImage call init when the conditions before decoding are not met.
  * @tc.type: FUNC

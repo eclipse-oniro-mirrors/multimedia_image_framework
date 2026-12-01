@@ -218,6 +218,10 @@ private:
 
     void ExtractImageProperties(std::shared_ptr<HeifImage> &image);
 
+    void ExtractHvccImageProperties(std::shared_ptr<HeifImage> &image);
+
+    void ExtractPrimaryIdenImageSize();
+
     void ExtractMovieImageProperties(std::shared_ptr<HeifImage> &image);
 
     void ExtractDerivedImageProperties();

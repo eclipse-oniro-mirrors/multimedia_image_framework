@@ -702,21 +702,28 @@ bool HeifDecoderImpl::HwDecodeImage(std::shared_ptr<HeifImage> &image, GridInfo 
     return res;
 }
 
-void HeifDecoderImpl::DoRegionDecodeForUnpacked(std::vector<std::shared_ptr<HeifImage>> tileImages,
+bool HeifDecoderImpl::DoRegionDecodeForUnpacked(std::vector<std::shared_ptr<HeifImage>> tileImages,
     uint32_t decodeIndex, std::vector<std::vector<uint8_t>> &unPackedInput, std::shared_ptr<HeifImage> &tileImage)
 {
     for (uint32_t indexRow = 0; indexRow < regionInfo_.rowCount; indexRow++) {
         for (uint32_t indexCol = 0; indexCol < regionInfo_.colCount; indexCol++) {
-            tileImage = tileImages[indexRow * gridInfo_.cols + decodeIndex + indexCol];
+            size_t tileIndex = static_cast<size_t>(indexRow) * gridInfo_.cols + decodeIndex + indexCol;
+            if (tileIndex >= tileImages.size() || tileImages[tileIndex] == nullptr) {
+                IMAGE_LOGE("region decode tile index %{public}zu out of range, tile count %{public}zu",
+                    tileIndex, tileImages.size());
+                return false;
+            }
+            tileImage = tileImages[tileIndex];
             parser_->GetItemData(tileImage->GetItemId(),
                 &unPackedInput[indexCol + indexRow * regionInfo_.colCount + 1], heif_no_header);
             ProcessChunkHead(unPackedInput[indexCol + indexRow * regionInfo_.colCount + 1].data(),
                 unPackedInput[indexCol + indexRow * regionInfo_.colCount + 1].size());
         }
     }
+    return true;
 }
 
-void HeifDecoderImpl::HwRegionDecodeForUnPacked(std::vector<std::shared_ptr<HeifImage>> tileImages,
+bool HeifDecoderImpl::HwRegionDecodeForUnPacked(std::vector<std::shared_ptr<HeifImage>> tileImages,
     std::vector<std::vector<uint8_t>> &unPackedInput, size_t gridCount)
 {
     unPackedInput.resize(regionInfo_.colCount * regionInfo_.rowCount + 1);
@@ -730,12 +737,14 @@ void HeifDecoderImpl::HwRegionDecodeForUnPacked(std::vector<std::shared_ptr<Heif
             ProcessChunkHead(unPackedInput[index].data(), unPackedInput[index].size());
         }
         if (index == decodeIndex) {
-            DoRegionDecodeForUnpacked(tileImages, decodeIndex, unPackedInput, tileImage);
+            CHECK_ERROR_RETURN_RET(!DoRegionDecodeForUnpacked(tileImages, decodeIndex, unPackedInput, tileImage),
+                false);
         }
     }
+    return true;
 }
 
-void HeifDecoderImpl::HwPrepareUnPackedInput(std::vector<std::shared_ptr<HeifImage>> tileImages,
+bool HeifDecoderImpl::HwPrepareUnPackedInput(std::vector<std::shared_ptr<HeifImage>> tileImages,
     std::vector<std::vector<uint8_t>> &unPackedInput, size_t gridCount)
 {
     unPackedInput.resize(gridCount + 1);
@@ -749,16 +758,16 @@ void HeifDecoderImpl::HwPrepareUnPackedInput(std::vector<std::shared_ptr<HeifIma
         parser_->GetItemData(tileImage->GetItemId(), &unPackedInput[index + 1], heif_no_header);
         ProcessChunkHead(unPackedInput[index + 1].data(), unPackedInput[index + 1].size());
     }
+    return true;
 }
 
-void HeifDecoderImpl::PrepareInput(std::vector<std::shared_ptr<HeifImage>> tileImages,
+bool HeifDecoderImpl::PrepareInput(std::vector<std::shared_ptr<HeifImage>> tileImages,
     std::vector<std::vector<uint8_t>> &inputs, size_t gridCount)
 {
     if (IsRegionDecode()) {
-        HwRegionDecodeForUnPacked(tileImages, inputs, gridCount);
-    } else {
-        HwPrepareUnPackedInput(tileImages, inputs, gridCount);
+        return HwRegionDecodeForUnPacked(tileImages, inputs, gridCount);
     }
+    return HwPrepareUnPackedInput(tileImages, inputs, gridCount);
 }
 
 void HeifDecoderImpl::SetHwDecodeInfo(GridInfo &gridInfo,
@@ -786,6 +795,14 @@ void HeifDecoderImpl::SetHwDecodeInfo(GridInfo &gridInfo,
     };
 }
 
+bool HeifDecoderImpl::IsGridCountMatched(const GridInfo &gridInfo, size_t gridCount)
+{
+    size_t expectedGridCount = 0;
+    bool overflow = __builtin_mul_overflow(static_cast<size_t>(gridInfo.cols),
+        static_cast<size_t>(gridInfo.rows), &expectedGridCount);
+    return !overflow && gridCount == expectedGridCount;
+}
+
 bool HeifDecoderImpl::HwDecodeGrids(std::shared_ptr<HeifImage> &image,
     GridInfo &gridInfo, sptr<SurfaceBuffer> &hwBuffer)
 {
@@ -797,10 +814,11 @@ bool HeifDecoderImpl::HwDecodeGrids(std::shared_ptr<HeifImage> &image,
     cond = tileImages.empty();
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "grid image has no tile image");
     size_t gridCount = tileImages.size();
-    cond = gridCount != (gridInfo.cols * gridInfo.rows);
+    cond = !IsGridCountMatched(gridInfo, gridCount);
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "grid count not equal actual decode quantity");
     std::vector<std::vector<uint8_t>> inputs;
-    PrepareInput(tileImages, inputs, gridCount);
+    cond = !PrepareInput(tileImages, inputs, gridCount);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "prepare grid input failed");
     GridInfo tempGridInfo = gridInfo;
     std::vector<sptr<Ashmem>> hwInputs;
     if (!copyToAshmem(inputs, hwInputs)) {
@@ -930,12 +948,18 @@ bool HeifDecoderImpl::SwDecodeImage(std::shared_ptr<HeifImage> &image, HevcSoftD
     return res;
 }
 
-void HeifDecoderImpl::DoSwRegionDecode(std::vector<std::shared_ptr<HeifImage>> tileImages,
+bool HeifDecoderImpl::DoSwRegionDecode(std::vector<std::shared_ptr<HeifImage>> tileImages,
     std::vector<std::vector<uint8_t>> &inputs, std::shared_ptr<HeifImage> &tileImage, uint32_t decodeIndex)
 {
     for (uint32_t indexRow = 0; indexRow < regionInfo_.rowCount; indexRow++) {
         for (uint32_t indexCol = 0; indexCol < regionInfo_.colCount; indexCol++) {
-            tileImage = tileImages[indexRow * gridInfo_.cols + decodeIndex + indexCol];
+            size_t tileIndex = static_cast<size_t>(indexRow) * gridInfo_.cols + decodeIndex + indexCol;
+            if (tileIndex >= tileImages.size() || tileImages[tileIndex] == nullptr) {
+                IMAGE_LOGE("region decode tile index %{public}zu out of range, tile count %{public}zu",
+                    tileIndex, tileImages.size());
+                return false;
+            }
+            tileImage = tileImages[tileIndex];
             parser_->GetItemData(tileImage->GetItemId(),
                 &inputs[indexCol + indexRow * regionInfo_.colCount], indexCol + indexRow *
                 regionInfo_.colCount == 0 ? heif_header_data : heif_no_header);
@@ -943,9 +967,10 @@ void HeifDecoderImpl::DoSwRegionDecode(std::vector<std::shared_ptr<HeifImage>> t
                 inputs[indexCol + indexRow * regionInfo_.colCount].size());
         }
     }
+    return true;
 }
 
-void HeifDecoderImpl::SwRegionDecode(std::vector<std::shared_ptr<HeifImage>> tileImages,
+bool HeifDecoderImpl::SwRegionDecode(std::vector<std::shared_ptr<HeifImage>> tileImages,
     std::vector<std::vector<uint8_t>> &inputs, size_t numGrid)
 {
     inputs.resize(regionInfo_.colCount * regionInfo_.rowCount);
@@ -955,9 +980,10 @@ void HeifDecoderImpl::SwRegionDecode(std::vector<std::shared_ptr<HeifImage>> til
     for (uint32_t index = 0; index < numGrid; ++index) {
         std::shared_ptr<HeifImage> &tileImage = tileImages[index];
         if (index == decodeIndex) {
-            DoSwRegionDecode(tileImages, inputs, tileImage, decodeIndex);
+            CHECK_ERROR_RETURN_RET(!DoSwRegionDecode(tileImages, inputs, tileImage, decodeIndex), false);
         }
     }
+    return true;
 }
 
 bool HeifDecoderImpl::SwDecodeGrids(std::shared_ptr<HeifImage> &image, HevcSoftDecodeParam &param)
@@ -972,14 +998,13 @@ bool HeifDecoderImpl::SwDecodeGrids(std::shared_ptr<HeifImage> &image, HevcSoftD
     cond = tileImages.empty();
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "grid image has no tile image");
     size_t numGrid = tileImages.size();
-    size_t expectedGridCount = 0;
-    cond = __builtin_mul_overflow(param.gridInfo.cols, param.gridInfo.rows, &expectedGridCount) ||
-        numGrid != expectedGridCount;
+    cond = !IsGridCountMatched(param.gridInfo, numGrid);
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "grid count not equal actual decode quantity");
     size_t inputsize = 0;
     std::vector<std::vector<uint8_t>> inputs;
     if (IsRegionDecode()) {
-        SwRegionDecode(tileImages, inputs, numGrid);
+        cond = !SwRegionDecode(tileImages, inputs, numGrid);
+        CHECK_ERROR_RETURN_RET_LOG(cond, false, "prepare sw grid input failed");
     } else {
         inputs.resize(numGrid);
         for (size_t index = 0; index < numGrid; ++index) {
