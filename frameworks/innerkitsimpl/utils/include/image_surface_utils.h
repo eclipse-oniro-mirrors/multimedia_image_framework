@@ -32,7 +32,7 @@ namespace Media {
 struct SurfaceLastFlushedBuffer {
     sptr<IBufferProducer> producer;
     sptr<SurfaceBuffer> buffer;
-    // Transform of the surface when the buffer was flushed.
+    // Transform of the surface when the buffer was acquired.
     GraphicTransformType transform = GraphicTransformType::GRAPHIC_ROTATE_NONE;
     // Declared before lock: members are destroyed in reverse order, so lock is unlocked before the mutex goes.
     std::shared_ptr<std::mutex> surfaceMutex;

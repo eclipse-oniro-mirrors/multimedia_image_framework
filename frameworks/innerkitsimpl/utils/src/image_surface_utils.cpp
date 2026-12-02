@@ -90,10 +90,16 @@ bool AcquireSurfaceLastFlushedBuffer(uint64_t surfaceId, SurfaceLastFlushedBuffe
         producer->ReleaseLastFlushedBuffer(buffer->GetSeqNum());
         return false;
     }
+    // Read the queue's current transform, as RS did before. The buffer's own transform is not used: across
+    // processes it carries the transform of the request config, not the one set when the frame was flushed.
+    GraphicTransformType transform = GraphicTransformType::GRAPHIC_ROTATE_NONE;
+    if (producer->GetTransform(transform) != GSERROR_OK) {
+        IMAGE_LOGE("GetTransform failed, surfaceId %{public}" PRIu64, surfaceId);
+        transform = GraphicTransformType::GRAPHIC_ROTATE_NONE;
+    }
     lastFlushed.producer = producer;
     lastFlushed.buffer = buffer;
-    // The transform the queue had when this frame was flushed, so a later rotation does not apply to it.
-    lastFlushed.transform = buffer->GetSurfaceBufferTransform();
+    lastFlushed.transform = transform;
     // Move the lock in before replacing surfaceMutex, so an old lock is never left pointing at a freed mutex.
     lastFlushed.lock = std::move(lock);
     lastFlushed.surfaceMutex = surfaceMutex;
