@@ -460,6 +460,15 @@ std::unique_ptr<Picture> Picture::CreatePictureByHdrAndSdrPixelMap(std::shared_p
     return dstPicture;
 }
 
+static bool DeepCopyMaintenanceData(const std::shared_ptr<Picture> &srcPicture, Picture &dstPicture)
+{
+    sptr<SurfaceBuffer> srcData = srcPicture->GetMaintenanceData();
+    CHECK_ERROR_RETURN_RET(srcData == nullptr, true);
+    sptr<SurfaceBuffer> dstData = ImageUtils::DeepCopySurfaceBuffer(srcData);
+    CHECK_ERROR_RETURN_RET_LOG(dstData == nullptr, false, "Failed to deep copy maintenance data.");
+    return dstPicture.SetMaintenanceData(dstData);
+}
+
 static std::shared_ptr<PixelMap> DeepCopyPixelMap(const std::shared_ptr<PixelMap> &srcPixelMap)
 {
     CHECK_ERROR_RETURN_RET_LOG(srcPixelMap == nullptr, nullptr, "DeepCopyPixelMap srcPixelMap is nullptr.");
@@ -580,10 +589,20 @@ static void FixHdrMetadataWithSrcPicture(std::shared_ptr<Picture> &srcPicture, s
     VpeUtils::CopySurfaceBufferInfo(srcGainmapSptr, gainmapSptr);
 }
  
+// Keeps the previous interface behavior: the maintenance data is not copied.
 std::unique_ptr<Picture> Picture::DeepCopy(std::shared_ptr<Picture> srcPicture,
     std::vector<AuxiliaryPictureType> &srcAuxiliaryPictures, std::vector<MetadataType> &srcMetadatas,
     std::vector<AuxiliaryPictureType> &dstAuxiliaryPictures, std::vector<MetadataType> &dstMetadatas,
     AuxiliaryPictureType mainPixelMapKey)
+{
+    return DeepCopy(srcPicture, srcAuxiliaryPictures, srcMetadatas, dstAuxiliaryPictures, dstMetadatas,
+        mainPixelMapKey, false);
+}
+
+std::unique_ptr<Picture> Picture::DeepCopy(std::shared_ptr<Picture> srcPicture,
+    std::vector<AuxiliaryPictureType> &srcAuxiliaryPictures, std::vector<MetadataType> &srcMetadatas,
+    std::vector<AuxiliaryPictureType> &dstAuxiliaryPictures, std::vector<MetadataType> &dstMetadatas,
+    AuxiliaryPictureType mainPixelMapKey, bool deepCopyMaintenanceData)
 {
     ImageFuncTimer imageFuncTimer(__func__);
     if (srcPicture == nullptr || srcAuxiliaryPictures.size() != dstAuxiliaryPictures.size()
@@ -618,6 +637,10 @@ std::unique_ptr<Picture> Picture::DeepCopy(std::shared_ptr<Picture> srcPicture,
         DeepCopyAuxiliaryPictures(srcPicture, dstPicture, srcAuxiliaryPictures, dstAuxiliaryPictures) != SUCCESS,
         nullptr);
     CHECK_ERROR_RETURN_RET(DeepCopyMetadatas(srcPicture, dstPicture, srcMetadatas, dstMetadatas) != SUCCESS, nullptr);
+    // The maintenance data is an opaque SurfaceBuffer, it is copied into a new SurfaceBuffer so that the copied
+    // Picture does not share the buffer with the source Picture.
+    CHECK_ERROR_RETURN_RET_LOG(deepCopyMaintenanceData && !DeepCopyMaintenanceData(srcPicture, *dstPicture),
+        nullptr, "Failed to deep copy maintenance data.");
 
     FixHdrMetadataWithSrcPicture(srcPicture, dstPicture);
     DumpPictureIfDumpEnabled(*dstPicture.get(), "_after_deepcopy");

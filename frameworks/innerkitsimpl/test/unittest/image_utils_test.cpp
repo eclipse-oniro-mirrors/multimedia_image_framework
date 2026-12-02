@@ -15,6 +15,7 @@
 #define private public
 #define protected public
 #include <gtest/gtest.h>
+#include <cstring>
 #include <fcntl.h>
 #include <fstream>
 #include <limits>
@@ -2254,6 +2255,117 @@ HWTEST_F(ImageUtilsTest, AuxiliaryPictureCarrierTypesAreExcludedFromCodecSet, Te
     EXPECT_EQ(codecTypes.count(AuxiliaryPictureType::MEL_MAP), 0);
     EXPECT_FALSE(ImageUtils::IsAuxiliaryPictureEncoded(AuxiliaryPictureType::OXY_MAP));
     EXPECT_FALSE(ImageUtils::IsAuxiliaryPictureEncoded(AuxiliaryPictureType::MEL_MAP));
+}
+
+/**
+ * @tc.name: DeepCopySurfaceBufferTest001
+ * @tc.desc: test DeepCopySurfaceBuffer when the source buffer is nullptr.
+ * @tc.type: FUNC
+ */
+HWTEST_F(ImageUtilsTest, DeepCopySurfaceBufferTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "ImageUtilsTest: DeepCopySurfaceBufferTest001 start";
+    sptr<SurfaceBuffer> srcBuffer = nullptr;
+    sptr<SurfaceBuffer> dstBuffer = ImageUtils::DeepCopySurfaceBuffer(srcBuffer);
+    EXPECT_EQ(dstBuffer, nullptr);
+    GTEST_LOG_(INFO) << "ImageUtilsTest: DeepCopySurfaceBufferTest001 end";
+}
+
+/**
+ * @tc.name: DeepCopySurfaceBufferTest002
+ * @tc.desc: test DeepCopySurfaceBuffer copies the content into an independent buffer with the same geometry.
+ * @tc.type: FUNC
+ */
+HWTEST_F(ImageUtilsTest, DeepCopySurfaceBufferTest002, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "ImageUtilsTest: DeepCopySurfaceBufferTest002 start";
+    sptr<SurfaceBuffer> srcBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(srcBuffer, nullptr);
+    BufferRequestConfig cfg = {
+        .width = NUM_4,
+        .height = NUM_4,
+        .strideAlignment = 0x8,
+        .format = GRAPHIC_PIXEL_FMT_RGBA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE,
+        .timeout = 0,
+        .colorGamut = GraphicColorGamut::GRAPHIC_COLOR_GAMUT_SRGB,
+        .transform = GraphicTransformType::GRAPHIC_ROTATE_NONE,
+    };
+    ASSERT_EQ(srcBuffer->Alloc(cfg), GSERROR_OK);
+    uint32_t bufferSize = srcBuffer->GetSize();
+    ASSERT_NE(bufferSize, 0u);
+    uint8_t *srcAddr = static_cast<uint8_t*>(srcBuffer->GetVirAddr());
+    ASSERT_NE(srcAddr, nullptr);
+    for (uint32_t i = 0; i < bufferSize; i++) {
+        srcAddr[i] = static_cast<uint8_t>(i & 0xFF);
+    }
+
+    sptr<SurfaceBuffer> dstBuffer = ImageUtils::DeepCopySurfaceBuffer(srcBuffer);
+    ASSERT_NE(dstBuffer, nullptr);
+    EXPECT_NE(dstBuffer.GetRefPtr(), srcBuffer.GetRefPtr());
+    EXPECT_EQ(dstBuffer->GetWidth(), srcBuffer->GetWidth());
+    EXPECT_EQ(dstBuffer->GetHeight(), srcBuffer->GetHeight());
+    EXPECT_EQ(dstBuffer->GetFormat(), srcBuffer->GetFormat());
+    int32_t srcStride = srcBuffer->GetStride();
+    int32_t dstStride = dstBuffer->GetStride();
+    int32_t height = srcBuffer->GetHeight();
+    ASSERT_GE(dstStride, srcStride);
+    ASSERT_LE(static_cast<uint64_t>(dstStride) * static_cast<uint64_t>(height), dstBuffer->GetSize());
+    uint8_t *dstAddr = static_cast<uint8_t*>(dstBuffer->GetVirAddr());
+    ASSERT_NE(dstAddr, nullptr);
+    bool contentSame = true;
+    for (int32_t row = 0; row < height && contentSame; row++) {
+        contentSame = memcmp(dstAddr + static_cast<uint64_t>(row) * dstStride,
+            srcAddr + static_cast<uint64_t>(row) * srcStride, static_cast<size_t>(srcStride)) == 0;
+    }
+    EXPECT_TRUE(contentSame);
+    GTEST_LOG_(INFO) << "ImageUtilsTest: DeepCopySurfaceBufferTest002 end";
+}
+
+/**
+ * @tc.name: DeepCopySurfaceBufferTest003
+ * @tc.desc: test DeepCopySurfaceBuffer copies the UV planes of a YUV buffer, not only the Y plane.
+ * @tc.type: FUNC
+ */
+HWTEST_F(ImageUtilsTest, DeepCopySurfaceBufferTest003, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "ImageUtilsTest: DeepCopySurfaceBufferTest003 start";
+    constexpr int32_t yuvSize = 64;
+    sptr<SurfaceBuffer> srcBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(srcBuffer, nullptr);
+    BufferRequestConfig cfg = {
+        .width = yuvSize,
+        .height = yuvSize,
+        .strideAlignment = 0x8,
+        .format = GRAPHIC_PIXEL_FMT_YCBCR_420_SP,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA |
+            BUFFER_USAGE_MEM_MMZ_CACHE,
+        .timeout = 0,
+        .colorGamut = GraphicColorGamut::GRAPHIC_COLOR_GAMUT_SRGB,
+        .transform = GraphicTransformType::GRAPHIC_ROTATE_NONE,
+    };
+    ASSERT_EQ(srcBuffer->Alloc(cfg), GSERROR_OK);
+    uint32_t bufferSize = srcBuffer->GetSize();
+    ASSERT_NE(bufferSize, 0u);
+    uint8_t *srcAddr = static_cast<uint8_t*>(srcBuffer->GetVirAddr());
+    ASSERT_NE(srcAddr, nullptr);
+    for (uint32_t i = 0; i < bufferSize; i++) {
+        srcAddr[i] = static_cast<uint8_t>((i % 251) + 1);
+    }
+
+    sptr<SurfaceBuffer> dstBuffer = ImageUtils::DeepCopySurfaceBuffer(srcBuffer);
+    ASSERT_NE(dstBuffer, nullptr);
+    EXPECT_EQ(dstBuffer->GetStride(), srcBuffer->GetStride());
+    uint8_t *dstAddr = static_cast<uint8_t*>(dstBuffer->GetVirAddr());
+    ASSERT_NE(dstAddr, nullptr);
+    uint32_t dstSize = dstBuffer->GetSize();
+    uint32_t compareSize = bufferSize < dstSize ? bufferSize : dstSize;
+    EXPECT_EQ(memcmp(dstAddr, srcAddr, compareSize), 0);
+    uint32_t yPlaneSize = static_cast<uint32_t>(srcBuffer->GetStride()) *
+        static_cast<uint32_t>(srcBuffer->GetHeight());
+    ASSERT_LT(yPlaneSize, compareSize);
+    EXPECT_EQ(memcmp(dstAddr + yPlaneSize, srcAddr + yPlaneSize, compareSize - yPlaneSize), 0);
+    GTEST_LOG_(INFO) << "ImageUtilsTest: DeepCopySurfaceBufferTest003 end";
 }
 } // namespace Multimedia
 } // namespace OHOS

@@ -1130,6 +1130,90 @@ HWTEST_F(PictureExtTest, GetMaintenanceDataTest001, TestSize.Level1)
 }
 
 /**
+ * @tc.name: DeepCopyMaintenanceDataTest001
+ * @tc.desc: DeepCopy does not carry the maintenance data by default, and copies its content into an
+ *           independent SurfaceBuffer when deepCopyMaintenanceData is true.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PictureExtTest, DeepCopyMaintenanceDataTest001, TestSize.Level1)
+{
+    std::shared_ptr<Picture> picture = CreatePictureByPixelMap("image/jpeg", IMAGE_JPEG_SRC);
+    ASSERT_NE(picture, nullptr);
+    sptr<SurfaceBuffer> maintenanceBuffer = SurfaceBuffer::Create();
+    ASSERT_NE(maintenanceBuffer, nullptr);
+    BufferRequestConfig requestConfig = {
+        .width = SIZE_WIDTH,
+        .height = SIZE_HEIGHT,
+        .strideAlignment = STRIDE_ALIGNMENT,
+        .format = GraphicPixelFormat::GRAPHIC_PIXEL_FMT_BGRA_8888,
+        .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA | BUFFER_USAGE_MEM_MMZ_CACHE,
+        .timeout = 0,
+    };
+    ASSERT_EQ(maintenanceBuffer->Alloc(requestConfig), GSERROR_OK);
+    uint8_t dataBlob[] = "maintenance";
+    uint32_t dataSize = sizeof(dataBlob);
+    ASSERT_GT(maintenanceBuffer->GetSize(), dataSize);
+    ASSERT_EQ(memcpy_s(maintenanceBuffer->GetVirAddr(), dataSize, dataBlob, dataSize), EOK);
+    ASSERT_EQ(picture->SetMaintenanceData(maintenanceBuffer), true);
+
+    std::vector<AuxiliaryPictureType> srcAuxTypes;
+    std::vector<AuxiliaryPictureType> dstAuxTypes;
+    std::vector<MetadataType> srcMetas;
+    std::vector<MetadataType> dstMetas;
+
+    std::unique_ptr<Picture> copyWithoutData = Picture::DeepCopy(picture, srcAuxTypes, srcMetas,
+        dstAuxTypes, dstMetas, AuxiliaryPictureType::NONE);
+    ASSERT_NE(copyWithoutData, nullptr);
+    sptr<SurfaceBuffer> noMaintenanceData = copyWithoutData->GetMaintenanceData();
+    EXPECT_EQ(noMaintenanceData, nullptr);
+
+    std::unique_ptr<Picture> copyWithData = Picture::DeepCopy(picture, srcAuxTypes, srcMetas,
+        dstAuxTypes, dstMetas, AuxiliaryPictureType::NONE, true);
+    ASSERT_NE(copyWithData, nullptr);
+    sptr<SurfaceBuffer> copiedData = copyWithData->GetMaintenanceData();
+    ASSERT_NE(copiedData, nullptr);
+    EXPECT_NE(copiedData.GetRefPtr(), maintenanceBuffer.GetRefPtr());
+    EXPECT_EQ(copiedData->GetWidth(), maintenanceBuffer->GetWidth());
+    EXPECT_EQ(copiedData->GetHeight(), maintenanceBuffer->GetHeight());
+    EXPECT_EQ(copiedData->GetFormat(), maintenanceBuffer->GetFormat());
+    EXPECT_EQ(memcmp(copiedData->GetVirAddr(), dataBlob, dataSize), 0);
+}
+
+/**
+ * @tc.name: DeepCopyYuvDmaPictureTest001
+ * @tc.desc: Verify that DeepCopy keeps the DMA allocator of an 8-bit YUV main pixel.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PictureExtTest, DeepCopyYuvDmaPictureTest001, TestSize.Level3)
+{
+    constexpr int32_t yuvWidth = 64;
+    constexpr int32_t yuvHeight = 64;
+    InitializationOptions opts;
+    opts.size = {yuvWidth, yuvHeight};
+    opts.pixelFormat = PixelFormat::NV12;
+    opts.allocatorType = AllocatorType::DMA_ALLOC;
+    opts.editable = true;
+    std::shared_ptr<PixelMap> pixelMap = PixelMap::Create(opts);
+    ASSERT_NE(pixelMap, nullptr);
+    ASSERT_EQ(pixelMap->GetAllocatorType(), AllocatorType::DMA_ALLOC);
+
+    std::unique_ptr<Picture> picture = Picture::Create(pixelMap);
+    ASSERT_NE(picture, nullptr);
+    std::shared_ptr<Picture> srcPicture = std::move(picture);
+
+    std::vector<AuxiliaryPictureType> srcAuxTypes;
+    std::vector<AuxiliaryPictureType> dstAuxTypes;
+    std::vector<MetadataType> srcMetas;
+    std::vector<MetadataType> dstMetas;
+    std::unique_ptr<Picture> dstPicture = Picture::DeepCopy(srcPicture, srcAuxTypes, srcMetas,
+        dstAuxTypes, dstMetas, AuxiliaryPictureType::NONE);
+    ASSERT_NE(dstPicture, nullptr);
+    std::shared_ptr<PixelMap> dstMainPixel = dstPicture->GetMainPixel();
+    ASSERT_NE(dstMainPixel, nullptr);
+    EXPECT_EQ(dstMainPixel->GetAllocatorType(), AllocatorType::DMA_ALLOC);
+}
+
+/**
  * @tc.name: CreatePictureWrongTest001
  * @tc.desc: Test CreatePicture using a picture which has a wrong auxiliary picture.
  * @tc.type: FUNC
