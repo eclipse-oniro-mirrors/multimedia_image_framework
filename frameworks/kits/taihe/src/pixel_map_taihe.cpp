@@ -18,6 +18,7 @@
 #include <climits>
 #include <cstdint>
 #include "ani_color_space_object_convertor.h"
+#include "image_error_convert.h"
 #include "image_format_convert.h"
 #include "image_log.h"
 #include "image_taihe_utils.h"
@@ -2065,6 +2066,86 @@ void PixelMapImpl::Release()
         IMAGE_LOGD("[%{public}s] Releasing PixelMap with ID: %{public}d", __func__, nativePixelMap_->GetUniqueId());
         nativePixelMap_.reset();
     }
+}
+
+namespace {
+enum class PurgeableOperation { PIN, UNPIN, DISABLE };
+
+// Shared entry of Pin/Unpin/Disable. Reports the same BusinessError codes as the NAPI binding:
+// unsupported (ordinary or disabled PixelMap, feature off, rebuild reentry) -> 7600201,
+// otherwise 7600307 for Pin/Disable and 7600308 for Unpin. Disable succeeds on ordinary PixelMaps.
+void ExecutePurgeableOperation(std::shared_ptr<OHOS::Media::PixelMap> const& nativePixelMap, PurgeableOperation operation)
+{
+    if (nativePixelMap == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_PIXELMAP_RELEASED, "The PixelMap has been released.");
+        return;
+    }
+#ifdef IMAGE_PURGEABLE_PIXELMAP
+    bool unsupported = false;
+    bool success = false;
+    int32_t failedCode = Media::ERR_IMAGE_PURGEABLE_PIN_FAILED;
+    switch (operation) {
+        case PurgeableOperation::DISABLE:
+            success = nativePixelMap->DisablePurgeable(unsupported);
+            break;
+        case PurgeableOperation::PIN:
+            success = nativePixelMap->PinPurgeableMemory(unsupported);
+            break;
+        case PurgeableOperation::UNPIN:
+        default:
+            success = nativePixelMap->UnpinPurgeableMemory(unsupported);
+            failedCode = Media::ERR_IMAGE_PURGEABLE_UNPIN_FAILED;
+            break;
+    }
+    if (!success) {
+        int32_t errCode = unsupported ? Media::ERR_MEDIA_UNSUPPORT_OPERATION : failedCode;
+        IMAGE_LOGE("[%{public}s] Purgeable operation failed, operation:%{public}d, unsupported:%{public}d", __func__,
+            static_cast<int32_t>(operation), static_cast<int32_t>(unsupported));
+        ImageTaiheUtils::ThrowExceptionError(errCode, Media::ImageErrorConvert::GetPurgeableErrorMessage(errCode));
+    }
+#else
+    if (operation != PurgeableOperation::DISABLE) {
+        IMAGE_LOGE("[%{public}s] Purgeable PixelMap feature is disabled, operation:%{public}d", __func__,
+            static_cast<int32_t>(operation));
+        ImageTaiheUtils::ThrowExceptionError(Media::ERR_MEDIA_UNSUPPORT_OPERATION,
+            Media::ImageErrorConvert::GetPurgeableErrorMessage(Media::ERR_MEDIA_UNSUPPORT_OPERATION));
+    }
+#endif
+}
+} // namespace
+
+bool PixelMapImpl::IsPurgeable()
+{
+    if (nativePixelMap_ == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_PIXELMAP_RELEASED, "The PixelMap has been released.");
+        return false;
+    }
+    bool associated = false;
+#ifdef IMAGE_PURGEABLE_PIXELMAP
+    if (!nativePixelMap_->GetPurgeableStatus(associated)) {
+        IMAGE_LOGE("[%{public}s] Failed to query purgeable status of PixelMap %{public}u", __func__,
+            nativePixelMap_->GetUniqueId());
+        ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_PURGEABLE_QUERY_FAILED,
+            Media::ImageErrorConvert::GetPurgeableErrorMessage(Media::ERR_IMAGE_PURGEABLE_QUERY_FAILED));
+        return false;
+    }
+#endif
+    return associated;
+}
+
+void PixelMapImpl::PinPurgeableMemory()
+{
+    ExecutePurgeableOperation(nativePixelMap_, PurgeableOperation::PIN);
+}
+
+void PixelMapImpl::UnpinPurgeableMemory()
+{
+    ExecutePurgeableOperation(nativePixelMap_, PurgeableOperation::UNPIN);
+}
+
+void PixelMapImpl::DisablePurgeable()
+{
+    ExecutePurgeableOperation(nativePixelMap_, PurgeableOperation::DISABLE);
 }
 
 } // namespace ANI::Image

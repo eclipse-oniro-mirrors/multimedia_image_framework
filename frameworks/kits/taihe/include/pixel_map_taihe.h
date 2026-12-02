@@ -146,6 +146,10 @@ public:
     int32_t GetCaptureId();
     void SetTimestamp(int64_t timestamp);
     int64_t GetTimestamp();
+    bool IsPurgeable();
+    void PinPurgeableMemory();
+    void UnpinPurgeableMemory();
+    void DisablePurgeable();
 
 private:
     std::shared_ptr<OHOS::Media::PixelMap> nativePixelMap_ = nullptr;

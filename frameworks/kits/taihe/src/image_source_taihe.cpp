@@ -476,6 +476,23 @@ static void ParseReusePixelMap(DecodingOptions const& options, OHOS::Media::Deco
     }
 }
 
+static bool ParsePurgeableMode(DecodingOptions const& options, OHOS::Media::DecodeOptions &dst, std::string &errMsg)
+{
+    if (!options.purgeableMode.has_value()) {
+        return true;
+    }
+    int32_t purgeableMode = options.purgeableMode->get_value();
+    if (purgeableMode != static_cast<int32_t>(OHOS::Media::PurgeableMode::NONE) &&
+        purgeableMode != static_cast<int32_t>(OHOS::Media::PurgeableMode::REBUILD)) {
+        IMAGE_LOGE("Invalid purgeableMode %{public}d", purgeableMode);
+        errMsg = "DecodeOptions mismatch";
+        return false;
+    }
+    dst.purgeableMode = static_cast<OHOS::Media::PurgeableMode>(purgeableMode);
+    IMAGE_LOGD("purgeableMode: %{public}d", purgeableMode);
+    return true;
+}
+
 static bool ParseDecodeOptions2(DecodingOptions const& options, OHOS::Media::DecodeOptions &dst, std::string &errMsg)
 {
     if (!ParsePixelFormat(options.desiredPixelFormat, dst.desiredPixelFormat, "desiredPixelFormat", errMsg) ||
@@ -510,7 +527,7 @@ static bool ParseDecodeOptions2(DecodingOptions const& options, OHOS::Media::Dec
     dst.resolutionQuality = ParseResolutionQuality(options);
     ParseCropAndScaleStrategy(options, dst);
     ParseReusePixelMap(options, dst);
-    return true;
+    return ParsePurgeableMode(options, dst, errMsg);
 }
 
 static bool ParseDecodeOptions(DecodingOptions const& options, OHOS::Media::DecodeOptions &dst, uint32_t &index,
