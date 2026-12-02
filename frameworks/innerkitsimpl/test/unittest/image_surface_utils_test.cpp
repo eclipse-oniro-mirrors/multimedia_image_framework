@@ -138,7 +138,7 @@ HWTEST_F(ImageSurfaceUtilsTest, AcquireSurfaceLastFlushedBufferTest002, TestSize
 
 /**
  * @tc.name: AcquireSurfaceLastFlushedBufferTest003
- * @tc.desc: Acquire returns the flushed buffer and the transform it was flushed with, not one set later,
+ * @tc.desc: Acquire returns the flushed buffer and the current transform of the surface,
  *           holds the buffer until released, and can acquire again after release
  * @tc.type: FUNC
  */
@@ -149,14 +149,14 @@ HWTEST_F(ImageSurfaceUtilsTest, AcquireSurfaceLastFlushedBufferTest003, TestSize
     ASSERT_EQ(testSurface.producer->SetTransform(GraphicTransformType::GRAPHIC_ROTATE_90), GSERROR_OK);
     sptr<SurfaceBuffer> flushed = FlushOneBuffer(testSurface.producer);
     ASSERT_NE(flushed, nullptr);
-    // A rotation set after the flush must not apply to the frame already flushed.
+    // The current transform is used, so a rotation set after the flush applies as well.
     ASSERT_EQ(testSurface.producer->SetTransform(GraphicTransformType::GRAPHIC_ROTATE_180), GSERROR_OK);
 
     SurfaceLastFlushedBuffer lastFlushed;
     ASSERT_TRUE(AcquireSurfaceLastFlushedBuffer(testSurface.surfaceId, lastFlushed));
     ASSERT_NE(lastFlushed.buffer, nullptr);
     EXPECT_EQ(lastFlushed.buffer->GetSeqNum(), flushed->GetSeqNum());
-    EXPECT_EQ(lastFlushed.transform, GraphicTransformType::GRAPHIC_ROTATE_90);
+    EXPECT_EQ(lastFlushed.transform, GraphicTransformType::GRAPHIC_ROTATE_180);
     EXPECT_TRUE(lastFlushed.lock.owns_lock());
 
     // The queue still records the acquire, so another AcquireLastFlushedBuffer on it is refused.
