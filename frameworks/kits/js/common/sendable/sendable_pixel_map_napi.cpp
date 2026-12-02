@@ -30,6 +30,7 @@
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
 #include <charconv>
 #include "pixel_map_from_surface.h"
+#include "image_surface_utils.h"
 #include "transaction/rs_interfaces.h"
 #else
 static int g_uniqueTid = 0;
@@ -1076,6 +1077,26 @@ static bool ParseSurfaceId(const std::string &surfaceId, uint64_t &surfaceIdInt)
     return true;
 }
 
+// Lets RS copy the last flushed buffer of the surface. An empty region is set to the buffer size.
+// Returns false when no buffer can be taken.
+static bool CreatePixelMapFromLastFlushedBuffer(uint64_t surfaceId, Rect &region, bool transformEnabled,
+    std::shared_ptr<Media::PixelMap> &pixelMap)
+{
+    SurfaceLastFlushedBuffer lastFlushed;
+    if (!AcquireSurfaceLastFlushedBuffer(surfaceId, lastFlushed)) {
+        return false;
+    }
+    if (region.width <= 0 || region.height <= 0) {
+        region.width = lastFlushed.buffer->GetWidth();
+        region.height = lastFlushed.buffer->GetHeight();
+    }
+    OHOS::Rect rect = { .x = region.left, .y = region.top, .w = region.width, .h = region.height };
+    pixelMap = Rosen::RSInterfaces::GetInstance().CreatePixelMapFromSurfaceBuffer(lastFlushed.buffer, rect,
+        lastFlushed.transform, transformEnabled);
+    ReleaseSurfaceLastFlushedBuffer(lastFlushed);
+    return true;
+}
+
 STATIC_EXEC_FUNC(CreateSendablePixelMapFromSurface)
 {
     auto context = static_cast<SendablePixelMapAsyncContext*>(data);
@@ -1083,19 +1104,19 @@ STATIC_EXEC_FUNC(CreateSendablePixelMapFromSurface)
         context->surfaceId.c_str(), context->area.region.left, context->area.region.top,
         context->area.region.height, context->area.region.width);
 
-    auto &rsClient = Rosen::RSInterfaces::GetInstance();
-    OHOS::Rect r = {
-        .x = context->area.region.left,
-        .y = context->area.region.top,
-        .w = context->area.region.width,
-        .h = context->area.region.height,
-    };
     uint64_t surfaceId = 0;
     if (!ParseSurfaceId(context->surfaceId, surfaceId)) {
         context->status = ERR_IMAGE_INVALID_PARAMETER;
         return;
     }
-    std::shared_ptr<Media::PixelMap> pixelMap = rsClient.CreatePixelMapFromSurfaceId(surfaceId, r);
+    // This API always copies the given region and never falls back to the whole buffer.
+    if (context->area.region.width <= 0 || context->area.region.height <= 0) {
+        IMAGE_LOGE("CreateSendablePixelMapFromSurface: Invalid region");
+        context->status = ERR_IMAGE_INVALID_PARAMETER;
+        return;
+    }
+    std::shared_ptr<Media::PixelMap> pixelMap = nullptr;
+    CreatePixelMapFromLastFlushedBuffer(surfaceId, context->area.region, false, pixelMap);
 #ifndef EXT_PIXEL
     if (pixelMap == nullptr) {
         pixelMap = CreatePixelMapFromSurfaceId(surfaceId, context->area.region);

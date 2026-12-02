@@ -22,7 +22,7 @@
 #include <charconv>
 
 #include "pixel_map_from_surface.h"
-#include "sync_fence.h"
+#include "image_surface_utils.h"
 #include "transaction/rs_interfaces.h"
 #endif
 #include "image_utils.h"
@@ -374,35 +374,23 @@ uint32_t PixelMapImpl::ApplyColorSpace(std::shared_ptr<OHOS::ColorManager::Color
 }
 
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
-static bool GetSurfaceSize(size_t argc, Rect& region, std::string fd)
+// Lets RS copy the last flushed buffer of the surface. An empty region is set to the buffer size.
+// Returns false when no buffer can be taken.
+static bool CreatePixelMapFromLastFlushedBuffer(uint64_t surfaceId, Rect &region, bool transformEnabled,
+    std::shared_ptr<PixelMap> &pixelMap)
 {
-    if (argc == NUM_2 && (region.width <= 0 || region.height <= 0)) {
-        IMAGE_LOGE("GetSurfaceSize invalid parameter argc = %{public}zu", argc);
+    SurfaceLastFlushedBuffer lastFlushed;
+    if (!AcquireSurfaceLastFlushedBuffer(surfaceId, lastFlushed)) {
         return false;
     }
     if (region.width <= 0 || region.height <= 0) {
-        uint64_t numberFd = 0;
-        auto res = std::from_chars(fd.c_str(), fd.c_str() + fd.size(), numberFd);
-        if (res.ec != std::errc() || res.ptr != fd.c_str() + fd.size()) {
-            IMAGE_LOGE("GetSurfaceSize invalid fd");
-            return false;
-        }
-        sptr<Surface> surface = SurfaceUtils::GetInstance()->GetSurface(numberFd);
-        if (surface == nullptr) {
-            return false;
-        }
-        sptr<SyncFence> fence = SyncFence::InvalidFence();
-        // a 4 * 4 idetity matrix
-        float matrix[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-        sptr<SurfaceBuffer> surfaceBuffer = nullptr;
-        GSError ret = surface->GetLastFlushedBuffer(surfaceBuffer, fence, matrix);
-        if (ret != OHOS::GSERROR_OK || surfaceBuffer == nullptr) {
-            IMAGE_LOGE("GetLastFlushedBuffer fail, ret = %{public}d", ret);
-            return false;
-        }
-        region.width = surfaceBuffer->GetWidth();
-        region.height = surfaceBuffer->GetHeight();
+        region.width = lastFlushed.buffer->GetWidth();
+        region.height = lastFlushed.buffer->GetHeight();
     }
+    OHOS::Rect rect = { .x = region.left, .y = region.top, .w = region.width, .h = region.height };
+    pixelMap = Rosen::RSInterfaces::GetInstance().CreatePixelMapFromSurfaceBuffer(lastFlushed.buffer, rect,
+        lastFlushed.transform, transformEnabled);
+    ReleaseSurfaceLastFlushedBuffer(lastFlushed);
     return true;
 }
 #endif
@@ -422,33 +410,28 @@ std::shared_ptr<PixelMap> PixelMapImpl::CreatePixelMapFromSurface(
     IMAGE_LOGD("CreatePixelMapFromSurface IN");
     IMAGE_LOGD("CreatePixelMapFromSurface id:%{public}s,area:%{public}d,%{public}d,%{public}d,%{public}d", surfaceId,
         region.left, region.top, region.height, region.width);
-    if (!GetSurfaceSize(argc, region, surfaceId)) {
+    if (argc == NUM_2 && (region.width <= 0 || region.height <= 0)) {
+        IMAGE_LOGE("CreatePixelMapFromSurface invalid region, argc = %{public}zu", argc);
         return nullptr;
     }
-    auto& rsClient = Rosen::RSInterfaces::GetInstance();
-    OHOS::Rect r = {
-        .x = region.left,
-        .y = region.top,
-        .w = region.width,
-        .h = region.height,
-    };
     uint64_t newSurfaceId = 0;
     std::string surfaceIdStr(surfaceId);
     auto res = std::from_chars(surfaceIdStr.data(), surfaceIdStr.data() + surfaceIdStr.size(), newSurfaceId);
     if (res.ec != std::errc() || res.ptr != surfaceIdStr.data() + surfaceIdStr.size()) {
         IMAGE_LOGE("CreatePixelMapFromSurface invalid surfaceId");
-        errCode = ERR_IMAGE_PIXELMAP_CREATE_FAILED;
+        // Without a region the size comes from the surface, and a bad id there keeps the parameter error.
+        if (region.width > 0 && region.height > 0) {
+            errCode = ERR_IMAGE_PIXELMAP_CREATE_FAILED;
+        }
         return nullptr;
     }
-    std::shared_ptr<PixelMap> pixelMap = rsClient.CreatePixelMapFromSurfaceId(newSurfaceId, r);
+    bool useBufferSize = region.width <= 0 || region.height <= 0;
+    std::shared_ptr<PixelMap> pixelMap = nullptr;
+    if (!CreatePixelMapFromLastFlushedBuffer(newSurfaceId, region, false, pixelMap) && useBufferSize) {
+        return nullptr;
+    }
 #ifndef EXT_PIXEL
     if (pixelMap == nullptr) {
-        res = std::from_chars(surfaceIdStr.data(), surfaceIdStr.data() + surfaceIdStr.size(), newSurfaceId);
-        if (res.ec != std::errc() || res.ptr != surfaceIdStr.data() + surfaceIdStr.size()) {
-            IMAGE_LOGE("CreatePixelMapFromSurface invalid surfaceId");
-            errCode = ERR_IMAGE_PIXELMAP_CREATE_FAILED;
-            return nullptr;
-        }
         pixelMap = CreatePixelMapFromSurfaceId(newSurfaceId, region);
     }
 #endif
