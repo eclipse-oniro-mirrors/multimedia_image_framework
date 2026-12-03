@@ -116,6 +116,9 @@ image_native_ios_sources = [
 
   # gif
   "//foundation/multimedia/image_framework/plugins/common/libs/image/libgifplugin/src/gif_encoder.cpp",
+  "//foundation/multimedia/image_framework/plugins/common/libs/image/libgifplugin/src/gif_container_writer.cpp",
+  "//foundation/multimedia/image_framework/plugins/common/libs/image/libgifplugin/src/gif_lzw_encoder.cpp",
+  "//foundation/multimedia/image_framework/plugins/common/libs/image/libgifplugin/src/gif_quantizer.cpp",
 
   # jpeg
   "//foundation/multimedia/image_framework/plugins/common/libs/image/libjpegplugin/src/icc_profile_info.cpp",
