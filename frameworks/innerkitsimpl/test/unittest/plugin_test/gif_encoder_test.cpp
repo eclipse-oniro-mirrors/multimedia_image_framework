@@ -152,10 +152,7 @@ std::vector<GifFrameDescription> ReadGifFrames(const std::vector<uint8_t> &data)
         if (block == 0x3B) {
             return frames;
         }
-        if (block == 0x21 && offset < data.size()) {
-            if (!ReadGifControl(data, offset, control, delay)) {
-                return {};
-            }
+        if (block == 0x21 && offset < data.size() && ReadGifControl(data, offset, control, delay)) {
             continue;
         }
         GifFrameDescription frame {};
@@ -190,7 +187,8 @@ std::unique_ptr<PixelMap> MakeGifPixels(int32_t width, int32_t height, const std
         for (int32_t x = 0; x < width; x++) {
             uint32_t color = colors[static_cast<size_t>(y) * width + x];
             uint8_t *pixel = pixels + static_cast<size_t>(y) * pixelMap->GetRowStride() + x * GIF_RGBA_BYTES;
-            pixel[format == PixelFormat::BGRA_8888 ? GIF_BLUE_OFFSET : 0] = static_cast<uint8_t>(color >> GIF_RED_SHIFT);
+            pixel[format == PixelFormat::BGRA_8888 ? GIF_BLUE_OFFSET : 0] =
+                static_cast<uint8_t>(color >> GIF_RED_SHIFT);
             pixel[1] = static_cast<uint8_t>(color >> GIF_GREEN_SHIFT);
             pixel[format == PixelFormat::BGRA_8888 ? 0 : GIF_BLUE_OFFSET] = static_cast<uint8_t>(color);
             pixel[GIF_ALPHA_OFFSET] = static_cast<uint8_t>(color >> GIF_ALPHA_SHIFT);

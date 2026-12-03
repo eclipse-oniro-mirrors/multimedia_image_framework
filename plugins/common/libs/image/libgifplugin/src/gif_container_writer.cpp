@@ -105,7 +105,8 @@ uint32_t GifContainerWriter::WriteExtensions(const GifSessionOptions &options)
     const uint8_t header[] = {EXTENSION_INTRODUCER, APPLICATION_EXTENSION_LABEL, GIF_APPLICATION_ID_SIZE};
     for (size_t i = 0; i < options.applicationExtensions.size(); ++i) {
         const auto &extension = options.applicationExtensions[i];
-        bool written = Write(header, sizeof(header)) && Write(extension.identifier.data(), extension.identifier.size()) &&
+        bool written = Write(header, sizeof(header)) &&
+            Write(extension.identifier.data(), extension.identifier.size()) &&
             WriteSubBlocks(extension.data.data(), extension.data.size());
         CHECK_ERROR_RETURN_RET(!written, ERR_IMAGE_ENCODE_FAILED);
     }
@@ -133,7 +134,8 @@ uint32_t GifContainerWriter::WriteFrame(const GifEncodedFrame &frame)
         (frame.palette == nullptr || frame.paletteSize != (1U << frame.colorBits)), ERR_IMAGE_ENCODE_FAILED);
     const uint8_t control[] = {EXTENSION_INTRODUCER, GRAPHIC_CONTROL_LABEL, 4,
         static_cast<uint8_t>((frame.disposal << DISPOSAL_METHOD_SHIFT_BIT) | (frame.hasTransparency ? 1 : 0)),
-        static_cast<uint8_t>(frame.delay), static_cast<uint8_t>(frame.delay >> BITS_IN_BYTE), frame.transparentIndex, 0};
+        static_cast<uint8_t>(frame.delay), static_cast<uint8_t>(frame.delay >> BITS_IN_BYTE),
+        frame.transparentIndex, 0};
     const uint8_t image[] = {IMAGE_SEPARATOR,
         static_cast<uint8_t>(frame.rect.left), static_cast<uint8_t>(frame.rect.left >> BITS_IN_BYTE),
         static_cast<uint8_t>(frame.rect.top), static_cast<uint8_t>(frame.rect.top >> BITS_IN_BYTE),

@@ -38,9 +38,10 @@ const int COLOR_OF_GIF = 256;
 const int COLOR_MAP_SIZE = 256;
 const int COLOR_ARRAY_SIZE = 32768;
 constexpr uint32_t PALETTE_HASH_MIX_SHIFT = 16;
+constexpr uint32_t PALETTE_HASH_INDEX_SHIFT = 23;
 static uint32_t PaletteHash(uint32_t rgb)
 {
-    return ((rgb ^ (rgb >> PALETTE_HASH_MIX_SHIFT)) * 0x9E3779B1U) >> 23;
+    return ((rgb ^ (rgb >> PALETTE_HASH_MIX_SHIFT)) * 0x9E3779B1U) >> PALETTE_HASH_INDEX_SHIFT;
 }
 
 static uint8_t PaletteBits(uint16_t count)

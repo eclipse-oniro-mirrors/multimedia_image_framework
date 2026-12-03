@@ -41,10 +41,11 @@ constexpr uint32_t MAX_QUALITY = 100;
 constexpr size_t LZW_FRAME_OVERHEAD = 4096;
 constexpr size_t LZW_BYTES_PER_PIXEL_BOUND = 2;
 constexpr uint32_t PALETTE_HASH_MIX_SHIFT = 16;
+constexpr uint32_t PALETTE_HASH_INDEX_SHIFT = 23;
 
 static uint32_t PaletteHash(uint32_t rgb)
 {
-    return ((rgb ^ (rgb >> PALETTE_HASH_MIX_SHIFT)) * 0x9E3779B1U) >> 23;
+    return ((rgb ^ (rgb >> PALETTE_HASH_MIX_SHIFT)) * 0x9E3779B1U) >> PALETTE_HASH_INDEX_SHIFT;
 }
 
 static uint32_t PaletteRgb(const ColorType &color)
@@ -436,7 +437,8 @@ bool GifEncoder::ReadPixels(Media::PixelMap &pixelMap)
     bool direct = format == PixelFormat::RGBA_8888 || format == PixelFormat::BGRA_8888;
     int32_t stride = pixelMap.GetRowStride();
     if (direct) {
-        uint64_t required = stride > 0 ? static_cast<uint64_t>(height - 1) * stride + width * GIF_RGBA_BYTES : UINT64_MAX;
+        uint64_t required = stride > 0 ?
+            static_cast<uint64_t>(height - 1) * stride + width * GIF_RGBA_BYTES : UINT64_MAX;
         CHECK_ERROR_RETURN_RET(stride < width * GIF_RGBA_BYTES || required > pixelMap.GetCapacity(), false);
     }
     const uint8_t *source = pixelMap.GetPixels();
