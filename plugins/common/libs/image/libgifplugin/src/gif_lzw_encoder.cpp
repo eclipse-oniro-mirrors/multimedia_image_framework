@@ -32,17 +32,18 @@ constexpr int LZ_BITS = 12;
 constexpr int LZ_MAX_CODE = 4095;
 constexpr int FLUSH_OUTPUT = 4096;
 constexpr int FIRST_CODE = 4097;
+constexpr uint8_t MIN_LZW_CODE_BITS = 2;
 }
 
 uint32_t GifLzwEncoder::Reset(uint8_t colorBits)
 {
-    CHECK_ERROR_RETURN_RET(colorBits < 1 || colorBits > 8, ERR_IMAGE_ENCODE_FAILED);
+    CHECK_ERROR_RETURN_RET(colorBits < 1 || colorBits > BITS_IN_BYTE, ERR_IMAGE_ENCODE_FAILED);
     colorBits_ = colorBits;
     lastCode_ = FIRST_CODE;
-    clearCode_ = 1 << std::max<uint8_t>(2, colorBits_);
+    clearCode_ = 1 << (std::max(MIN_LZW_CODE_BITS, colorBits_));
     eofCode_ = clearCode_ + 1;
     runningCode_ = eofCode_ + 1;
-    runningBits_ = std::max<uint8_t>(2, colorBits_) + 1;
+    runningBits_ = std::max(MIN_LZW_CODE_BITS, colorBits_) + 1;
     maxCode_ = 1 << runningBits_;
     crntShiftState_ = 0;
     crntShiftDWord_ = 0;
@@ -83,7 +84,7 @@ uint32_t GifLzwEncoder::EncodeFrame(const uint8_t *pixels, uint16_t width, uint1
         (stride != 0 && stride < width), ERR_IMAGE_ENCODE_FAILED);
     CHECK_ERROR_RETURN_RET(Reset(colorBits) != SUCCESS, ERR_IMAGE_ENCODE_FAILED);
     const uint8_t *pTmp = pixels;
-    uint8_t bitsPerPixel = std::max<uint8_t>(2, colorBits_);
+    uint8_t bitsPerPixel = std::max(MIN_LZW_CODE_BITS, colorBits_);
     CHECK_ERROR_RETURN_RET_LOG(!output.Append(&bitsPerPixel, 1, limit), ERR_IMAGE_ENCODE_FAILED,
         "Write bits per pixel failed.");
     CHECK_ERROR_RETURN_RET_LOG(WriteCode(clearCode_, output, limit) != SUCCESS, ERR_IMAGE_ENCODE_FAILED,
@@ -140,7 +141,7 @@ uint32_t GifLzwEncoder::Encode(const uint8_t *buffer, int length, GifByteBuffer 
             CHECK_ERROR_RETURN_RET_LOG(WriteCode(clearCode_, output, limit), ERR_IMAGE_ENCODE_FAILED,
                 "Failed to write.");
             runningCode_ = eofCode_ + 1;
-            runningBits_ = std::max<uint8_t>(2, colorBits_) + 1;
+            runningBits_ = std::max(MIN_LZW_CODE_BITS, colorBits_) + 1;
             maxCode_ = 1 << runningBits_;
             if (memset_s(dictionary_, sizeof(dictionary_), 0xFF,
                 sizeof(dictionary_)) != EOK) {

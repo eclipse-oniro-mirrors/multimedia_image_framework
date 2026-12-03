@@ -73,9 +73,9 @@ private:
     uint16_t canvasWidth_ = 0;
     uint16_t canvasHeight_ = 0;
     uint16_t colorLimit_ = 256;
-    std::array<ColorType, 256> globalPalette_ {};
-    std::array<uint32_t, 512> globalColorKeys_ {};
-    std::array<uint8_t, 512> globalColorIndices_ {};
+    std::array<ColorType, GIF_PALETTE_SIZE> globalPalette_ {};
+    std::array<uint32_t, GIF_COLOR_HASH_SIZE> globalColorKeys_ {};
+    std::array<uint8_t, GIF_COLOR_HASH_SIZE> globalColorIndices_ {};
     uint16_t globalColorCount_ = 0;
     uint8_t globalColorBits_ = 1;
     uint8_t globalBackgroundIndex_ = 0;

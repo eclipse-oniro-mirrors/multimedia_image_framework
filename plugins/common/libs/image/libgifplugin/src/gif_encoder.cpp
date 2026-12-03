@@ -34,15 +34,23 @@ constexpr uint32_t DEFAULT_DELAY_TIME = 100;
 constexpr uint32_t DEFAULT_DISPOSAL_TYPE = 1;
 constexpr size_t MAX_EXTENSION_BYTES = 1024 * 1024;
 constexpr int COLOR_MAP_SIZE = 256;
+constexpr uint8_t UTF8_CONTINUATION_BITS = 6;
+constexpr size_t APPLICATION_EXTENSION_OVERHEAD = 14;
+constexpr size_t APPLICATION_NAME_SIZE = 8;
+constexpr uint32_t MAX_QUALITY = 100;
+constexpr size_t LZW_FRAME_OVERHEAD = 4096;
+constexpr size_t LZW_BYTES_PER_PIXEL_BOUND = 2;
+constexpr uint32_t PALETTE_HASH_MIX_SHIFT = 16;
 
 static uint32_t PaletteHash(uint32_t rgb)
 {
-    return ((rgb ^ (rgb >> 16)) * 0x9E3779B1U) >> 23;
+    return ((rgb ^ (rgb >> PALETTE_HASH_MIX_SHIFT)) * 0x9E3779B1U) >> 23;
 }
 
 static uint32_t PaletteRgb(const ColorType &color)
 {
-    return (static_cast<uint32_t>(color.red) << 16) | (static_cast<uint32_t>(color.green) << 8) | color.blue;
+    return (static_cast<uint32_t>(color.red) << GIF_RED_SHIFT) |
+        (static_cast<uint32_t>(color.green) << GIF_GREEN_SHIFT) | color.blue;
 }
 
 static bool IsUtf8Packet(const std::string &packet)
@@ -57,11 +65,11 @@ static bool IsUtf8Packet(const std::string &packet)
             (value >= 0xE0 && value <= 0xEF ? 2 : (value >= 0xF0 && value <= 0xF4 ? 3 : 0));
         CHECK_ERROR_RETURN_RET(length == 0 || length > packet.size() - i, false);
         uint32_t minimum = length == 1 ? 0x80 : (length == 2 ? 0x800 : 0x10000);
-        value &= (1U << (6 - length)) - 1;
+        value &= (1U << (UTF8_CONTINUATION_BITS - length)) - 1;
         for (uint32_t j = 0; j < length; j++) {
             uint8_t next = static_cast<uint8_t>(packet[i++]);
             CHECK_ERROR_RETURN_RET((next & 0xC0) != 0x80, false);
-            value = (value << 6) | (next & 0x3F);
+            value = (value << UTF8_CONTINUATION_BITS) | (next & 0x3F);
         }
         CHECK_ERROR_RETURN_RET(value < minimum || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF), false);
     }
@@ -98,7 +106,8 @@ public:
         CHECK_ERROR_RETURN_RET(frame.data.capacity() > SIZE_MAX - charge, ERR_IMAGE_ENCODE_FAILED);
         charge += frame.data.capacity();
         CHECK_ERROR_RETURN_RET(charge > limit_ || bufferedBytes_ > limit_ - charge, ERR_IMAGE_ENCODE_FAILED);
-        std::unique_ptr<FrameNode> node(new (std::nothrow) FrameNode());
+        auto *storage = new (std::nothrow) FrameNode();
+        std::unique_ptr<FrameNode> node(storage);
         CHECK_ERROR_RETURN_RET(node == nullptr, ERR_IMAGE_ENCODE_FAILED);
         node->frame = std::move(frame);
         node->charge = charge;
@@ -160,10 +169,9 @@ public:
 
 std::unique_ptr<GifEncoder::FrameOutput> GifEncoder::CreateFrameOutput(const GifSessionOptions &options)
 {
-    if (options.streaming) {
-        return std::unique_ptr<FrameOutput>(new (std::nothrow) StreamingFrameOutput());
-    }
-    return std::unique_ptr<FrameOutput>(new (std::nothrow) BufferedFrameOutput(options.maxBufferedBytes));
+    FrameOutput *output = options.streaming ? static_cast<FrameOutput *>(new (std::nothrow) StreamingFrameOutput()) :
+        static_cast<FrameOutput *>(new (std::nothrow) BufferedFrameOutput(options.maxBufferedBytes));
+    return std::unique_ptr<FrameOutput>(output);
 }
 
 GifEncoder::GifEncoder()
@@ -178,7 +186,7 @@ bool GifEncoder::IsOptionsValid(const GifEncodeOptions &options) const
         (options.streaming && options.canvasWidth == 0) ||
         (options.dither != GifDitherMode::NONE && options.dither != GifDitherMode::ORDERED) ||
         options.comment.size() > MAX_EXTENSION_BYTES || options.xmp.size() > MAX_EXTENSION_BYTES ||
-        options.applicationExtensions.size() > MAX_EXTENSION_BYTES / 14;
+        options.applicationExtensions.size() > MAX_EXTENSION_BYTES / APPLICATION_EXTENSION_OVERHEAD;
     CHECK_ERROR_RETURN_RET(invalid, false);
     size_t bytes = options.comment.size();
     CHECK_ERROR_RETURN_RET(options.xmp.size() > MAX_EXTENSION_BYTES - bytes, false);
@@ -186,9 +194,9 @@ bool GifEncoder::IsOptionsValid(const GifEncodeOptions &options) const
     for (const auto &extension : options.applicationExtensions) {
         CHECK_ERROR_RETURN_RET(extension.data.size() > MAX_EXTENSION_BYTES - bytes, false);
         bytes += extension.data.size();
-        CHECK_ERROR_RETURN_RET(MAX_EXTENSION_BYTES - bytes < 14, false);
-        bytes += 14;
-        for (size_t i = 0; i < 8; i++) {
+        CHECK_ERROR_RETURN_RET(MAX_EXTENSION_BYTES - bytes < APPLICATION_EXTENSION_OVERHEAD, false);
+        bytes += APPLICATION_EXTENSION_OVERHEAD;
+        for (size_t i = 0; i < APPLICATION_NAME_SIZE; i++) {
             CHECK_ERROR_RETURN_RET(extension.identifier[i] < 0x20 || extension.identifier[i] > 0x7E, false);
         }
         bool reserved = memcmp(extension.identifier.data(), "NETSCAPE2.0", 11) == 0 ||
@@ -210,7 +218,7 @@ uint32_t GifEncoder::SetGifOptions(const GifEncodeOptions &options)
 
 uint32_t GifEncoder::StartEncode(OutputDataStream &outputStream, PlEncodeOptions &option)
 {
-    CHECK_ERROR_RETURN_RET(option.quality > 100, ERR_IMAGE_ENCODE_FAILED);
+    CHECK_ERROR_RETURN_RET(option.quality > MAX_QUALITY, ERR_IMAGE_ENCODE_FAILED);
     GifFrameOptions updated;
     CHECK_ERROR_RETURN_RET(!updated.Assign(option), ERR_IMAGE_ENCODE_FAILED);
     auto output = CreateFrameOutput(gifOpts_);
@@ -229,7 +237,8 @@ uint32_t GifEncoder::StartEncode(OutputDataStream &outputStream, PlEncodeOptions
     globalColorKeys_.fill(UINT32_MAX);
     previousComparable_ = false;
     previousWidth_ = previousHeight_ = 0;
-    colorLimit_ = static_cast<uint16_t>(2 + static_cast<uint32_t>(option.quality) * 254 / 100);
+    colorLimit_ = static_cast<uint16_t>(GIF_MIN_COLOR_COUNT +
+        static_cast<uint32_t>(option.quality) * (GIF_PALETTE_SIZE - GIF_MIN_COLOR_COUNT) / MAX_QUALITY);
     return SUCCESS;
 }
 
@@ -427,19 +436,19 @@ bool GifEncoder::ReadPixels(Media::PixelMap &pixelMap)
     bool direct = format == PixelFormat::RGBA_8888 || format == PixelFormat::BGRA_8888;
     int32_t stride = pixelMap.GetRowStride();
     if (direct) {
-        uint64_t required = stride > 0 ? static_cast<uint64_t>(height - 1) * stride + width * 4 : UINT64_MAX;
-        CHECK_ERROR_RETURN_RET(stride < width * 4 || required > pixelMap.GetCapacity(), false);
+        uint64_t required = stride > 0 ? static_cast<uint64_t>(height - 1) * stride + width * GIF_RGBA_BYTES : UINT64_MAX;
+        CHECK_ERROR_RETURN_RET(stride < width * GIF_RGBA_BYTES || required > pixelMap.GetCapacity(), false);
     }
     const uint8_t *source = pixelMap.GetPixels();
     for (int32_t y = 0; y < height; y++) {
         for (int32_t x = 0; x < width; x++) {
             uint32_t &color = framePixels_[static_cast<size_t>(y) * width + x];
             if (direct) {
-                const uint8_t *pixel = source + static_cast<size_t>(y) * stride + x * 4;
-                uint32_t red = pixel[format == PixelFormat::RGBA_8888 ? 0 : 2];
-                uint32_t blue = pixel[format == PixelFormat::RGBA_8888 ? 2 : 0];
-                color = (static_cast<uint32_t>(pixel[3]) << 24) | (red << 16) |
-                    (static_cast<uint32_t>(pixel[1]) << 8) | blue;
+                const uint8_t *pixel = source + static_cast<size_t>(y) * stride + x * GIF_RGBA_BYTES;
+                uint32_t red = pixel[format == PixelFormat::RGBA_8888 ? 0 : GIF_BLUE_OFFSET];
+                uint32_t blue = pixel[format == PixelFormat::RGBA_8888 ? GIF_BLUE_OFFSET : 0];
+                color = (static_cast<uint32_t>(pixel[GIF_ALPHA_OFFSET]) << GIF_ALPHA_SHIFT) | (red << GIF_RED_SHIFT) |
+                    (static_cast<uint32_t>(pixel[1]) << GIF_GREEN_SHIFT) | blue;
             } else {
                 CHECK_ERROR_RETURN_RET(!pixelMap.GetARGB32Color(x, y, color), false);
             }
@@ -475,8 +484,8 @@ uint32_t GifEncoder::EncodeFrame(Media::PixelMap &pixelMap, int index)
         std::copy_n(palette.colors.data(), frame.paletteSize, frame.palette.get());
     }
     size_t area = static_cast<size_t>(frame.rect.width) * frame.rect.height;
-    CHECK_ERROR_RETURN_RET(area > (SIZE_MAX - 4096) / 2, ERR_IMAGE_ENCODE_FAILED);
-    size_t limit = area * 2 + 4096;
+    CHECK_ERROR_RETURN_RET(area > (SIZE_MAX - LZW_FRAME_OVERHEAD) / LZW_BYTES_PER_PIXEL_BOUND, ERR_IMAGE_ENCODE_FAILED);
+    size_t limit = area * LZW_BYTES_PER_PIXEL_BOUND + LZW_FRAME_OVERHEAD;
     if (gifOpts_.maxFrameBytes != 0) {
         limit = std::min(limit, gifOpts_.maxFrameBytes);
     }

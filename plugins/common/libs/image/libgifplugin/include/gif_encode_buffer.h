@@ -114,7 +114,9 @@ private:
         if (count > std::numeric_limits<size_t>::max() / sizeof(T)) {
             return false;
         }
-        std::unique_ptr<T[]> replacement(new (std::nothrow) T[count]);
+        // make_unique uses throwing new, which cannot report failure with -fno-exceptions.
+        auto *storage = new (std::nothrow) T[count];
+        std::unique_ptr<T[]> replacement(storage);
         if (replacement == nullptr) {
             return false;
         }

@@ -27,6 +27,17 @@ namespace ImagePlugin {
 
 const int NUM_OF_RGB = 3;
 const int DICTIONARY_SIZE = 8192;
+constexpr size_t GIF_PALETTE_SIZE = 256;
+constexpr size_t GIF_COLOR_HASH_SIZE = 512;
+constexpr size_t GIF_APPLICATION_ID_SIZE = 11;
+constexpr uint8_t GIF_MAX_COLOR_BITS = 8;
+constexpr uint8_t GIF_MIN_COLOR_COUNT = 2;
+constexpr uint8_t GIF_RED_SHIFT = 16;
+constexpr uint8_t GIF_GREEN_SHIFT = 8;
+constexpr uint8_t GIF_ALPHA_SHIFT = 24;
+constexpr uint8_t GIF_RGBA_BYTES = 4;
+constexpr uint8_t GIF_BLUE_OFFSET = 2;
+constexpr uint8_t GIF_ALPHA_OFFSET = 3;
 
 typedef struct ColorType {
     uint8_t red;
@@ -54,7 +65,7 @@ typedef struct ColorSubdivMap {
 enum class GifDitherMode { NONE, ORDERED };
 
 struct GifApplicationExtension {
-    std::array<uint8_t, 11> identifier {};
+    std::array<uint8_t, GIF_APPLICATION_ID_SIZE> identifier {};
     std::vector<uint8_t> data;
 };
 
@@ -91,7 +102,7 @@ struct GifFrameRect {
 };
 
 struct GifFramePalette {
-    std::array<ColorType, 256> colors {};
+    std::array<ColorType, GIF_PALETTE_SIZE> colors {};
     uint16_t colorCount = 0;
     uint8_t colorBits = 8;
     uint8_t transparentIndex = 0;
@@ -114,7 +125,7 @@ struct GifEncodedFrame {
 
 // Validated, owned option snapshots. No std::string/vector allocation occurs during copying.
 struct GifApplicationData {
-    std::array<uint8_t, 11> identifier {};
+    std::array<uint8_t, GIF_APPLICATION_ID_SIZE> identifier {};
     GifByteBuffer data;
 };
 

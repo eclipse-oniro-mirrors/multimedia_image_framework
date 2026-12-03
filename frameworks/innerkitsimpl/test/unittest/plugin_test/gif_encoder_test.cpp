@@ -32,12 +32,12 @@ constexpr int32_t HEIGHT = 10;
 constexpr int32_t LARGE_WIDTH = 100;
 constexpr int32_t LARGE_HEIGHT = 100;
 constexpr uint32_t SMALL_BUFFER_SIZE = 10;
-constexpr uint16_t TEST_WIDTH_10x10 = 10;
-constexpr uint16_t TEST_HEIGHT_10x10 = 10;
-constexpr uint16_t TEST_WIDTH_50x50 = 50;
-constexpr uint16_t TEST_HEIGHT_50x50 = 50;
-constexpr uint16_t TEST_WIDTH_20x20 = 20;
-constexpr uint16_t TEST_HEIGHT_20x20 = 20;
+constexpr uint16_t TEST_WIDTH_10X10 = 10;
+constexpr uint16_t TEST_HEIGHT_10X10 = 10;
+constexpr uint16_t TEST_WIDTH_50X50 = 50;
+constexpr uint16_t TEST_HEIGHT_50X50 = 50;
+constexpr uint16_t TEST_WIDTH_20X20 = 20;
+constexpr uint16_t TEST_HEIGHT_20X20 = 20;
 constexpr int32_t ENCODE_BUFFER_10 = 10;
 constexpr int32_t ENCODE_BUFFER_5 = 5;
 constexpr int32_t ENCODE_BUFFER_3 = 3;
@@ -58,6 +58,17 @@ public:
 };
 
 namespace {
+constexpr size_t GIF_FILE_HEADER_SIZE = 13;
+constexpr size_t GIF_SCREEN_FLAGS_OFFSET = 10;
+constexpr size_t GIF_IMAGE_FIELDS_SIZE = 9;
+constexpr size_t GIF_IMAGE_FLAGS_OFFSET = 8;
+constexpr size_t GIF_CONTROL_BLOCK_SIZE = 4;
+constexpr size_t GIF_CONTROL_FIELDS_SIZE = 6;
+constexpr size_t GIF_WORD_SIZE = 2;
+constexpr size_t GIF_HEIGHT_OFFSET = 6;
+constexpr size_t GIF_WIDTH_OFFSET = 4;
+constexpr size_t GIF_TEST_BUFFER_MARGIN = 1024;
+
 struct GifFrameDescription {
     uint16_t left;
     uint16_t top;
@@ -72,7 +83,7 @@ struct GifFrameDescription {
 
 uint16_t ReadGifWord(const std::vector<uint8_t> &data, size_t offset)
 {
-    return data[offset] | (static_cast<uint16_t>(data[offset + 1]) << 8);
+    return data[offset] | (static_cast<uint16_t>(data[offset + 1]) << GIF_GREEN_SHIFT);
 }
 
 bool SkipGifSubBlocks(const std::vector<uint8_t> &data, size_t &offset)
@@ -90,15 +101,49 @@ bool SkipGifSubBlocks(const std::vector<uint8_t> &data, size_t &offset)
     return false;
 }
 
+bool ReadGifControl(const std::vector<uint8_t> &data, size_t &offset, uint8_t &control, uint16_t &delay)
+{
+    uint8_t label = data[offset++];
+    if (label == 0xF9 && data.size() - offset >= GIF_CONTROL_FIELDS_SIZE && data[offset] == GIF_CONTROL_BLOCK_SIZE) {
+        control = data[offset + 1];
+        delay = ReadGifWord(data, offset + GIF_WORD_SIZE);
+    }
+    return SkipGifSubBlocks(data, offset);
+}
+
+bool ReadGifImage(const std::vector<uint8_t> &data, size_t &offset, GifFrameDescription &frame)
+{
+    if (data.size() - offset < GIF_IMAGE_FIELDS_SIZE) {
+        return false;
+    }
+    uint8_t packed = data[offset + GIF_IMAGE_FLAGS_OFFSET];
+    frame.left = ReadGifWord(data, offset);
+    frame.top = ReadGifWord(data, offset + GIF_WORD_SIZE);
+    frame.width = ReadGifWord(data, offset + GIF_WIDTH_OFFSET);
+    frame.height = ReadGifWord(data, offset + GIF_HEIGHT_OFFSET);
+    frame.colorBits = static_cast<uint8_t>((((packed & 0x80) != 0 ? packed :
+        data[GIF_SCREEN_FLAGS_OFFSET]) & 0x07) + 1);
+    frame.imageFlags = packed;
+    offset += GIF_IMAGE_FIELDS_SIZE;
+    if ((packed & 0x80) != 0) {
+        offset += static_cast<size_t>(NUM_OF_RGB) << frame.colorBits;
+    }
+    if (offset >= data.size()) {
+        return false;
+    }
+    frame.codeBits = data[offset++];
+    return SkipGifSubBlocks(data, offset);
+}
+
 std::vector<GifFrameDescription> ReadGifFrames(const std::vector<uint8_t> &data)
 {
     std::vector<GifFrameDescription> frames;
-    if (data.size() < 13) {
+    if (data.size() < GIF_FILE_HEADER_SIZE) {
         return frames;
     }
-    size_t offset = 13;
-    if ((data[10] & 0x80) != 0) {
-        offset += 3U << ((data[10] & 7) + 1);
+    size_t offset = GIF_FILE_HEADER_SIZE;
+    if ((data[GIF_SCREEN_FLAGS_OFFSET] & 0x80) != 0) {
+        offset += static_cast<size_t>(NUM_OF_RGB) << ((data[GIF_SCREEN_FLAGS_OFFSET] & 0x07) + 1);
     }
     uint8_t control = 0;
     uint16_t delay = 0;
@@ -108,33 +153,15 @@ std::vector<GifFrameDescription> ReadGifFrames(const std::vector<uint8_t> &data)
             return frames;
         }
         if (block == 0x21 && offset < data.size()) {
-            uint8_t label = data[offset++];
-            if (label == 0xF9 && data.size() - offset >= 6 && data[offset] == 4) {
-                control = data[offset + 1];
-                delay = ReadGifWord(data, offset + 2);
-            }
-            if (!SkipGifSubBlocks(data, offset)) {
+            if (!ReadGifControl(data, offset, control, delay)) {
                 return {};
             }
             continue;
         }
-        if (block != 0x2C || data.size() - offset < 9) {
-            return {};
-        }
-        uint8_t packed = data[offset + 8];
-        GifFrameDescription frame {ReadGifWord(data, offset), ReadGifWord(data, offset + 2),
-            ReadGifWord(data, offset + 4), ReadGifWord(data, offset + 6),
-            static_cast<uint8_t>(((packed & 0x80) != 0 ? packed : data[10]) & 7), 0, control, delay, packed};
-        frame.colorBits++;
-        offset += 9;
-        if ((packed & 0x80) != 0) {
-            offset += 3U << frame.colorBits;
-        }
-        if (offset >= data.size()) {
-            return {};
-        }
-        frame.codeBits = data[offset++];
-        if (!SkipGifSubBlocks(data, offset)) {
+        GifFrameDescription frame {};
+        frame.control = control;
+        frame.delay = delay;
+        if (block != 0x2C || !ReadGifImage(data, offset, frame)) {
             return {};
         }
         frames.push_back(frame);
@@ -162,11 +189,11 @@ std::unique_ptr<PixelMap> MakeGifPixels(int32_t width, int32_t height, const std
     for (int32_t y = 0; y < height; y++) {
         for (int32_t x = 0; x < width; x++) {
             uint32_t color = colors[static_cast<size_t>(y) * width + x];
-            uint8_t *pixel = pixels + static_cast<size_t>(y) * pixelMap->GetRowStride() + x * 4;
-            pixel[format == PixelFormat::BGRA_8888 ? 2 : 0] = static_cast<uint8_t>(color >> 16);
-            pixel[1] = static_cast<uint8_t>(color >> 8);
-            pixel[format == PixelFormat::BGRA_8888 ? 0 : 2] = static_cast<uint8_t>(color);
-            pixel[3] = static_cast<uint8_t>(color >> 24);
+            uint8_t *pixel = pixels + static_cast<size_t>(y) * pixelMap->GetRowStride() + x * GIF_RGBA_BYTES;
+            pixel[format == PixelFormat::BGRA_8888 ? GIF_BLUE_OFFSET : 0] = static_cast<uint8_t>(color >> GIF_RED_SHIFT);
+            pixel[1] = static_cast<uint8_t>(color >> GIF_GREEN_SHIFT);
+            pixel[format == PixelFormat::BGRA_8888 ? 0 : GIF_BLUE_OFFSET] = static_cast<uint8_t>(color);
+            pixel[GIF_ALPHA_OFFSET] = static_cast<uint8_t>(color >> GIF_ALPHA_SHIFT);
         }
     }
     return pixelMap;
@@ -175,9 +202,9 @@ std::unique_ptr<PixelMap> MakeGifPixels(int32_t width, int32_t height, const std
 std::vector<uint8_t> EncodeGif(const std::vector<PixelMap *> &pixels, PlEncodeOptions options = {},
     const GifEncodeOptions &gifOptions = {})
 {
-    size_t capacity = 1024;
+    size_t capacity = GIF_TEST_BUFFER_MARGIN;
     for (auto pixelMap : pixels) {
-        capacity += pixelMap->GetByteCount() + 1024;
+        capacity += pixelMap->GetByteCount() + GIF_TEST_BUFFER_MARGIN;
     }
     std::vector<uint8_t> output(capacity);
     BufferPackerStream stream(output.data(), output.size());
@@ -217,8 +244,8 @@ void CheckGifPixels(const std::vector<uint8_t> &data, uint32_t frame,
             uint32_t color = 0;
             ASSERT_TRUE(pixelMap->GetARGB32Color(x, y, color));
             uint32_t wanted = expected[static_cast<size_t>(y) * width + x];
-            if ((wanted >> 24) == 0) {
-                ASSERT_EQ(color >> 24, 0U);
+            if ((wanted >> GIF_ALPHA_SHIFT) == 0) {
+                ASSERT_EQ(color >> GIF_ALPHA_SHIFT, 0U);
             } else {
                 ASSERT_EQ(color, wanted | 0xFF000000U) << "frame=" << frame << " x=" << x << " y=" << y;
             }
@@ -474,12 +501,12 @@ HWTEST_F(GifEncoderTest, LZWEncodeFailureTest001, TestSize.Level3)
     GifLzwEncoder lzw;
 
 
-    std::unique_ptr<uint8_t[]> outputBuffer = std::make_unique<uint8_t[]>(TEST_WIDTH_10x10 * TEST_HEIGHT_10x10);
+    std::unique_ptr<uint8_t[]> outputBuffer = std::make_unique<uint8_t[]>(TEST_WIDTH_10X10 * TEST_HEIGHT_10X10);
 
     ASSERT_EQ(lzw.Reset(8), SUCCESS);
     GifByteBuffer compressed;
 
-    uint32_t ret = lzw.EncodeFrame(outputBuffer.get(), TEST_WIDTH_10x10, TEST_HEIGHT_10x10,
+    uint32_t ret = lzw.EncodeFrame(outputBuffer.get(), TEST_WIDTH_10X10, TEST_HEIGHT_10X10,
         0, 8, false, compressed, ENCODE_BUFFER_10);
     ASSERT_EQ(ret, ERR_IMAGE_ENCODE_FAILED);
     GTEST_LOG_(INFO) << "GifEncoderTest: LZWEncodeFailureTest001 end";
@@ -496,15 +523,15 @@ HWTEST_F(GifEncoderTest, LZWWriteOutEofCodeFailureTest001, TestSize.Level3)
     GifLzwEncoder lzw;
 
 
-    std::unique_ptr<uint8_t[]> outputBuffer = std::make_unique<uint8_t[]>(TEST_WIDTH_50x50 * TEST_HEIGHT_50x50);
+    std::unique_ptr<uint8_t[]> outputBuffer = std::make_unique<uint8_t[]>(TEST_WIDTH_50X50 * TEST_HEIGHT_50X50);
 
-    for (int i = 0; i < TEST_WIDTH_50x50 * TEST_HEIGHT_50x50; i++) {
+    for (int i = 0; i < TEST_WIDTH_50X50 * TEST_HEIGHT_50X50; i++) {
         outputBuffer[i] = static_cast<uint8_t>(i % 256);
     }
 
     ASSERT_EQ(lzw.Reset(8), SUCCESS);
     GifByteBuffer compressed;
-    uint32_t ret = lzw.EncodeFrame(outputBuffer.get(), TEST_WIDTH_50x50, TEST_HEIGHT_50x50,
+    uint32_t ret = lzw.EncodeFrame(outputBuffer.get(), TEST_WIDTH_50X50, TEST_HEIGHT_50X50,
         0, 8, false, compressed, ENCODE_BUFFER_5);
     ASSERT_EQ(ret, ERR_IMAGE_ENCODE_FAILED);
     GTEST_LOG_(INFO) << "GifEncoderTest: LZWWriteOutEofCodeFailureTest001 end";
@@ -521,11 +548,11 @@ HWTEST_F(GifEncoderTest, LZWWriteOutFlushCodeFailureTest001, TestSize.Level3)
     GifLzwEncoder lzw;
 
 
-    std::unique_ptr<uint8_t[]> outputBuffer = std::make_unique<uint8_t[]>(TEST_WIDTH_20x20 * TEST_HEIGHT_20x20);
+    std::unique_ptr<uint8_t[]> outputBuffer = std::make_unique<uint8_t[]>(TEST_WIDTH_20X20 * TEST_HEIGHT_20X20);
 
     ASSERT_EQ(lzw.Reset(8), SUCCESS);
     GifByteBuffer compressed;
-    uint32_t ret = lzw.EncodeFrame(outputBuffer.get(), TEST_WIDTH_20x20, TEST_HEIGHT_20x20,
+    uint32_t ret = lzw.EncodeFrame(outputBuffer.get(), TEST_WIDTH_20X20, TEST_HEIGHT_20X20,
         0, 8, false, compressed, ENCODE_BUFFER_3);
     ASSERT_EQ(ret, ERR_IMAGE_ENCODE_FAILED);
     GTEST_LOG_(INFO) << "GifEncoderTest: LZWWriteOutFlushCodeFailureTest001 end";

@@ -37,9 +37,10 @@ const int B_IN_RGB = 2;
 const int COLOR_OF_GIF = 256;
 const int COLOR_MAP_SIZE = 256;
 const int COLOR_ARRAY_SIZE = 32768;
+constexpr uint32_t PALETTE_HASH_MIX_SHIFT = 16;
 static uint32_t PaletteHash(uint32_t rgb)
 {
-    return ((rgb ^ (rgb >> 16)) * 0x9E3779B1U) >> 23;
+    return ((rgb ^ (rgb >> PALETTE_HASH_MIX_SHIFT)) * 0x9E3779B1U) >> 23;
 }
 
 static uint8_t PaletteBits(uint16_t count)
@@ -84,8 +85,8 @@ public:
     }
 
 private:
-    std::array<uint32_t, 512> keys_;
-    std::array<uint8_t, 512> indices_ {};
+    std::array<uint32_t, GIF_COLOR_HASH_SIZE> keys_;
+    std::array<uint8_t, GIF_COLOR_HASH_SIZE> indices_ {};
     uint16_t size_ = 0;
 };
 
@@ -101,7 +102,7 @@ uint16_t InitColorCube(ColorCoordinate *coordinates, size_t pixelCount, const ui
     ExactColorMap exact;
     hasTransparency = false;
     for (size_t i = 0; i < pixelCount; i++) {
-        if ((input[i] >> 24) == 0) {
+        if ((input[i] >> GIF_ALPHA_SHIFT) == 0) {
             hasTransparency = true;
             continue;
         }
@@ -266,13 +267,22 @@ void SubdivColorByPartition(ColorCoordinate *colorCoordinate, ColorSubdivMap *co
     }
 }
 
+void RemapTransparentPixels(const uint32_t *pixels, uint8_t *indices, size_t count, uint8_t transparentIndex)
+{
+    for (size_t i = 0; i < count; i++) {
+        if ((pixels[i] >> GIF_ALPHA_SHIFT) == 0) {
+            indices[i] = transparentIndex;
+        }
+    }
+}
+
 } // namespace
 
 uint32_t GifQuantizer::Quantize(const uint32_t *pixels, uint8_t *indices, uint16_t width, uint16_t height,
     uint16_t colorLimit, GifDitherMode dither, GifFramePalette &result)
 {
     CHECK_ERROR_RETURN_RET(pixels == nullptr || indices == nullptr || width == 0 || height == 0 ||
-        colorLimit < 2 || colorLimit > COLOR_MAP_SIZE, ERR_IMAGE_ENCODE_FAILED);
+        colorLimit < GIF_MIN_COLOR_COUNT || colorLimit > COLOR_MAP_SIZE, ERR_IMAGE_ENCODE_FAILED);
     result = {};
     ColorType *palette = result.colors.data();
     size_t pixelCount = static_cast<size_t>(width) * height;
@@ -287,11 +297,7 @@ uint32_t GifQuantizer::Quantize(const uint32_t *pixels, uint8_t *indices, uint16
         result.transparentIndex = result.hasTransparency ? static_cast<uint8_t>(exactCount) : 0;
         result.colorCount = exactCount + (result.hasTransparency ? 1 : 0);
         if (result.hasTransparency) {
-            for (size_t i = 0; i < pixelCount; i++) {
-                if ((pixels[i] >> 24) == 0) {
-                    indices[i] = result.transparentIndex;
-                }
-            }
+            RemapTransparentPixels(pixels, indices, pixelCount, result.transparentIndex);
         }
         result.colorBits = PaletteBits(result.colorCount);
         return SUCCESS;
@@ -352,7 +358,7 @@ void GifQuantizer::MapPixels(const uint32_t *pixels, uint8_t *indices, uint16_t 
         for (uint16_t x = 0; x < width; x++) {
             size_t position = static_cast<size_t>(y) * width + x;
             uint32_t color = pixels[position];
-            if ((color >> 24) == 0) {
+            if ((color >> GIF_ALPHA_SHIFT) == 0) {
                 indices[position] = result.transparentIndex;
                 continue;
             }
@@ -364,7 +370,8 @@ void GifQuantizer::MapPixels(const uint32_t *pixels, uint8_t *indices, uint16_t 
                 uint32_t dr = static_cast<uint32_t>(std::clamp(static_cast<int>(red) + offset, 0, 255));
                 uint32_t dg = static_cast<uint32_t>(std::clamp(static_cast<int>(green) + offset, 0, 255));
                 uint32_t db = static_cast<uint32_t>(std::clamp(static_cast<int>(blue) + offset, 0, 255));
-                indices[position] = FindNearestColor((dr << 16) | (dg << 8) | db, result.colors.data(),
+                indices[position] = FindNearestColor((dr << GIF_RED_SHIFT) | (dg << GIF_GREEN_SHIFT) | db,
+                    result.colors.data(),
                     result.colorCount - (result.hasTransparency ? 1 : 0));
             } else {
                 uint32_t bucket = ((red >> 3) << RED_COORDINATE) | ((green >> 3) << GREEN_COORDINATE) | (blue >> 3);
@@ -387,7 +394,8 @@ uint32_t GifQuantizer::BuildColorSubdivMap(ColorSubdivMap *colorSubdivMap, uint3
         size_t count = colorSubdivMap[index].colorNum;
         CHECK_ERROR_RETURN_RET(count > COLOR_ARRAY_SIZE, ERR_IMAGE_ENCODE_FAILED);
         if (sortCapacity_ < count) {
-            std::unique_ptr<ColorCoordinate *[]> scratch(new (std::nothrow) ColorCoordinate *[count]);
+            auto *storage = new (std::nothrow) ColorCoordinate *[count];
+            std::unique_ptr<ColorCoordinate *[]> scratch(storage);
             CHECK_ERROR_RETURN_RET(scratch == nullptr, ERR_IMAGE_ENCODE_FAILED);
             sortScratch_ = std::move(scratch);
             sortCapacity_ = count;
