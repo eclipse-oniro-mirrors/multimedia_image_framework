@@ -73,6 +73,7 @@ private:
     static napi_value JsGetCapacity(napi_env env, napi_callback_info info);
     static napi_value JsGetFormat(napi_env env, napi_callback_info info);
     static napi_value JsGetReceivingSurfaceId(napi_env env, napi_callback_info info);
+    static napi_value JsGetReceivingSurfaceIdSync(napi_env env, napi_callback_info info);
     static napi_value JsReadLatestImage(napi_env env, napi_callback_info info);
     static napi_value JsReadNextImage(napi_env env, napi_callback_info info);
     static napi_value JsOn(napi_env env, napi_callback_info info);
@@ -117,6 +118,7 @@ enum class CallType : uint32_t {
     STATIC = 0,
     GETTER = 1,
     ASYNC = 2,
+    SYNC = 3,
 };
 
 struct ImageReceiverCommonArgs {

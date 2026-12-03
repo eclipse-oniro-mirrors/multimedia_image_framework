@@ -145,6 +145,7 @@ napi_value ImageReceiverNapi::Init(napi_env env, napi_value exports)
     IMAGE_FUNCTION_IN();
     napi_property_descriptor props[] = {
         DECLARE_NAPI_FUNCTION("getReceivingSurfaceId", JsGetReceivingSurfaceId),
+        DECLARE_NAPI_FUNCTION("getReceivingSurfaceIdSync", JsGetReceivingSurfaceIdSync),
         DECLARE_NAPI_FUNCTION("readLatestImage", JsReadLatestImage),
         DECLARE_NAPI_FUNCTION("readNextImage", JsReadNextImage),
         DECLARE_NAPI_FUNCTION("on", JsOn),
@@ -444,6 +445,12 @@ static bool PrepareOneArg(ImageReceiverCommonArgs &args, struct ImageReceiverInn
     return true;
 }
 
+static bool PrepareNoArg(ImageReceiverCommonArgs &args, struct ImageReceiverInnerContext &ic)
+{
+    napi_get_undefined(args.env, &ic.result);
+    return true;
+}
+
 static void JSCommonProcessSendEvent(ImageReceiverCommonArgs &args, napi_status status,
                                      ImageReceiverAsyncContext* context, napi_event_priority prio)
 {
@@ -647,6 +654,32 @@ napi_value ImageReceiverNapi::JsGetReceivingSurfaceId(napi_env env, napi_callbac
 
     return JSCommonProcess(args);
 }
+
+napi_value ImageReceiverNapi::JsGetReceivingSurfaceIdSync(napi_env env, napi_callback_info info)
+{
+    IMAGE_FUNCTION_IN();
+    ImageReceiverCommonArgs args = {
+        .env = env, .info = info,
+        .async = CallType::SYNC,
+        .name = "JsGetReceivingSurfaceIdSync",
+        .argc = ARGS0,
+        .queryArgs = PrepareNoArg,
+    };
+
+    args.nonAsyncBack = [](ImageReceiverCommonArgs &args, struct ImageReceiverInnerContext &ic) -> bool {
+        auto native = ic.context->constructor_->imageReceiver_;
+        if (native == nullptr || native->iraContext_ == nullptr) {
+            IMAGE_ERR("Native instance or imageReceiverContext is nullptr");
+            return false;
+        }
+        napi_create_string_utf8(args.env, native->iraContext_->GetReceiverKey().c_str(), NAPI_AUTO_LENGTH,
+            &(ic.result));
+        return true;
+    };
+
+    return JSCommonProcess(args);
+}
+
 static void FailedCallbackRoutine(napi_env env, Context &context, uint32_t errCode)
 {
     napi_value result = nullptr;
