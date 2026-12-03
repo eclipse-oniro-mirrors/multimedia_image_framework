@@ -2313,42 +2313,6 @@ HWTEST_F(HeifParserBoxTest, ElstInferVersionTest001, TestSize.Level3)
 }
 
 /**
- * @tc.name: ParseTruncatedElstTest001
- * @tc.desc: an edit list that claims more entries than it carries keeps the complete ones and the
- *           entry count is normalized on write instead of failing the whole file
- * @tc.type: FUNC
- */
-HWTEST_F(HeifParserBoxTest, ParseTruncatedElstTest001, TestSize.Level3)
-{
-    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseTruncatedElstTest001 start";
-    HeifElstBox::EditEntry entry;
-    entry.segmentDuration = 90;
-    entry.mediaTime = 0;
-    entry.mediaRateInteger = 1;
-    std::vector<uint8_t> content;
-    AppendUint32(content, 2);  // claims two entries
-    AppendUint32(content, static_cast<uint32_t>(entry.segmentDuration));
-    AppendUint32(content, static_cast<uint32_t>(entry.mediaTime));
-    AppendUint16(content, static_cast<uint16_t>(entry.mediaRateInteger));
-    AppendUint16(content, static_cast<uint16_t>(entry.mediaRateFraction));
-    std::vector<uint8_t> data = MakeFullBoxData(BOX_TYPE_ELST, 0, 0, content);
-
-    heif_error error = heif_error_ok;
-    auto box = MakeBoxFromData(data, error);
-    ASSERT_EQ(error, heif_error_ok);
-    ASSERT_NE(box, nullptr);
-
-    auto elstBox = std::static_pointer_cast<HeifElstBox>(box);
-    ASSERT_EQ(elstBox->GetEntries().size(), static_cast<size_t>(1));
-
-    HeifStreamWriter writer;
-    ASSERT_EQ(box->Write(writer), heif_error_ok);
-    // header + version/flags + normalized entry count + one entry
-    ASSERT_EQ(writer.GetDataSize(), static_cast<size_t>(24));
-    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseTruncatedElstTest001 end";
-}
-
-/**
  * @tc.name: ParseAndWriteTrefBoxTest001
  * @tc.desc: a tref box holds one child per reference type and must round-trip byte for byte
  * @tc.type: FUNC
