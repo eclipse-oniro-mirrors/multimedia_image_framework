@@ -40,6 +40,8 @@ constexpr uint32_t RGBA_8888_BYTES = 4;
 constexpr uint32_t RGBA_F16_BYTES = 8;
 constexpr uint32_t STRIDE_PADDING_MODULO = 4;
 constexpr uint32_t MAX_BUFFER_SIZE_MULTIPLIER = 2;
+// Minimum width/height/byte-count so that (value >> 2) stays non-zero when used as a modulo divisor.
+constexpr uint32_t MIN_QUARTER_SIZE = 4;
 
 namespace OHOS {
 namespace Media {
@@ -140,7 +142,7 @@ void FuzzTesGetPixels()
 {
     Media::InitializationOptions opts = GetInitialRandomOpts();
     std::unique_ptr<Media::PixelMap> pixelmap = GetPixelMapFromOpts(opts);
-    if (!pixelmap) {
+    if (!pixelmap || opts.size.width == 0 || opts.size.height == 0) {
         return;
     }
     int32_t pos_x = GetData<uint32_t>() % (opts.size.width + (opts.size.width >> 2)); // 2:adjusting range
@@ -292,10 +294,14 @@ void FuzzTestAboutMap()
 static Rect GetRandomRect(int32_t width = 0, int32_t height = 0)
 {
     Rect rect;
-    rect.left = width == 0 ? GetData<uint32_t>() : (1 + (GetData<uint32_t>() % (width >> 2))); // 2: adjusting size
-    rect.top = height == 0 ? GetData<uint32_t>() : (1 + (GetData<uint32_t>() % (height >> 2))); // 2: adjusting size
-    rect.width = width == 0 ? GetData<uint32_t>() : GetData<uint32_t>() % width;
-    rect.height = height == 0 ? GetData<uint32_t>() : GetData<uint32_t>() % height;
+    int32_t halfWidth = width >> 2;
+    int32_t halfHeight = height >> 2;
+    rect.left = (width == 0 || halfWidth == 0) ?
+        GetData<uint32_t>() : (1 + (GetData<uint32_t>() % halfWidth)); // 2: adjusting size
+    rect.top = (height == 0 || halfHeight == 0) ?
+        GetData<uint32_t>() : (1 + (GetData<uint32_t>() % halfHeight)); // 2: adjusting size
+    rect.width = (width == 0) ? GetData<uint32_t>() : GetData<uint32_t>() % width;
+    rect.height = (height == 0) ? GetData<uint32_t>() : GetData<uint32_t>() % height;
     return rect;
 }
 
@@ -307,11 +313,14 @@ void FuzzTestReadWith5Args(bool isEditable)
     }
     opts.editable = isEditable;
     std::unique_ptr<Media::PixelMap> pixelmap = GetPixelMapFromOpts(opts);
-    if (!pixelmap) {
+    if (!pixelmap || opts.size.width < MIN_QUARTER_SIZE || opts.size.height < MIN_QUARTER_SIZE) {
         return;
     }
     Rect region = GetRandomRect(opts.size.width, opts.size.height);
     int32_t srcSize = pixelmap->GetByteCount();
+    if (srcSize < MIN_QUARTER_SIZE) {
+        return;
+    }
     uint32_t offset = GetData<uint32_t>() % (srcSize >> 2);
     uint32_t regionStride = pixelmap->GetPixelBytes() * region.width;
     uint64_t dstSize = regionStride * region.height;
@@ -323,7 +332,7 @@ void FuzzTestReadSinglePixel()
 {
     Media::InitializationOptions opts = GetInitialRandomOpts();
     std::unique_ptr<Media::PixelMap> pixelmap = GetPixelMapFromOpts(opts);
-    if (!pixelmap) {
+    if (!pixelmap || opts.size.width < MIN_QUARTER_SIZE || opts.size.height < MIN_QUARTER_SIZE) {
         return;
     }
     int32_t x = (GetData<int32_t>() % (opts.size.width >> 2));
@@ -393,11 +402,14 @@ void FuzzTestWritePixelsWith5Args(bool isEditable)
     }
     opts.editable = isEditable;
     std::unique_ptr<Media::PixelMap> pixelmap = GetPixelMapFromOpts(opts);
-    if (!pixelmap) {
+    if (!pixelmap || opts.size.width < MIN_QUARTER_SIZE || opts.size.height < MIN_QUARTER_SIZE) {
         return;
     }
     Rect region = GetRandomRect(opts.size.width, opts.size.height);
     int32_t srcSize = pixelmap->GetByteCount();
+    if (srcSize < MIN_QUARTER_SIZE) {
+        return;
+    }
     uint32_t offset = GetData<uint32_t>() % (srcSize >> 2);
     uint32_t regionStride = pixelmap->GetPixelBytes() * region.width;
     uint64_t dstSize = regionStride * region.height;

@@ -3075,9 +3075,15 @@ uint32_t PixelMap::WritePixels(const uint8_t *source, const uint64_t &bufferSize
         IMAGE_LOGE("write pixels with format get pixel bytes failed, format: %{public}d", srcPixelFormat);
         return ERR_IMAGE_INVALID_PARAMETER;
     }
-    uint32_t stride = static_cast<uint32_t>(imageInfo_.size.width) * static_cast<uint32_t>(pixelBytes);
+    uint64_t stride = static_cast<uint64_t>(imageInfo_.size.width) * static_cast<uint64_t>(pixelBytes);
+    if (imageInfo_.size.width <= 0 || stride > static_cast<uint64_t>(INT32_MAX)) {
+        IMAGE_LOGE("write pixels with format stride overflow, width: %{public}d, pixel bytes: %{public}d",
+            imageInfo_.size.width, pixelBytes);
+        return ERR_IMAGE_INVALID_PARAMETER;
+    }
     Rect region = { 0, 0, imageInfo_.size.width, imageInfo_.size.height };
-    return WritePixelsWithSourceFormat(RWPixelsOptions{source, bufferSize, 0, stride, region, srcPixelFormat});
+    return WritePixelsWithSourceFormat(
+        RWPixelsOptions{source, bufferSize, 0, static_cast<uint32_t>(stride), region, srcPixelFormat});
 }
 
 bool PixelMap::WritePixels(const uint32_t &color)

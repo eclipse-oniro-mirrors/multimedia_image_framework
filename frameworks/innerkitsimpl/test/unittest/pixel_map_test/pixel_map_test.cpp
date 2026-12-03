@@ -8697,6 +8697,27 @@ HWTEST_F(PixelMapTest, WritePixelsWithFormat_YuvTarget_002, TestSize.Level3)
 }
 
 /**
+ * @tc.name: WritePixelsWithFormat_StrideOverflow_001
+ * @tc.desc: Test whole PixelMap write rejects a source stride beyond int32 instead of wrapping it in uint32
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapTest, WritePixelsWithFormat_StrideOverflow_001, TestSize.Level3)
+{
+    // 536870912 * 8 bytes (RGBA_F16) = 2^32, which wraps to 0 in uint32 arithmetic.
+    constexpr int32_t wideWidth = 536870912;
+    PixelMap pixelMap;
+    ImageInfo info;
+    info.size.width = wideWidth;
+    info.size.height = 1;
+    info.pixelFormat = PixelFormat::ALPHA_8;
+    info.colorSpace = ColorSpace::SRGB;
+    info.alphaType = AlphaType::IMAGE_ALPHA_TYPE_PREMUL;
+    ASSERT_EQ(pixelMap.SetImageInfo(info), SUCCESS);
+    uint8_t src[8] = {0};
+    EXPECT_EQ(pixelMap.WritePixels(src, sizeof(src), PixelFormat::RGBA_F16), ERR_IMAGE_INVALID_PARAMETER);
+}
+
+/**
  * @tc.name: WritePixelsWithFormat_NotEditable_001
  * @tc.desc: Test WritePixels with format on non-editable PixelMap
  * @tc.type: FUNC
