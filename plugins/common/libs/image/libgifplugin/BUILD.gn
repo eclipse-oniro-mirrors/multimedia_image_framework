@@ -25,6 +25,9 @@ ohos_shared_library("gifplugin") {
   }
   sources = [
     "${image_subsystem}/plugins/common/libs/image/libgifplugin/src/gif_encoder.cpp",
+    "${image_subsystem}/plugins/common/libs/image/libgifplugin/src/gif_container_writer.cpp",
+    "${image_subsystem}/plugins/common/libs/image/libgifplugin/src/gif_lzw_encoder.cpp",
+    "${image_subsystem}/plugins/common/libs/image/libgifplugin/src/gif_quantizer.cpp",
     "//foundation/multimedia/image_framework/plugins/common/libs/image/libgifplugin/src/plugin_export.cpp",
   ]
 

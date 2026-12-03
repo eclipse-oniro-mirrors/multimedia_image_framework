@@ -14,87 +14,86 @@
  */
 #ifndef GIF_ENCODER_H
 #define GIF_ENCODER_H
-#include <vector>
+
 #include "abs_image_encoder.h"
+#include "gif_container_writer.h"
+#include "gif_lzw_encoder.h"
+#include "gif_quantizer.h"
 #include "plugin_class_base.h"
+
 namespace OHOS {
 namespace ImagePlugin {
 
-const int NUM_OF_RGB = 3;
-const int DICTIONARY_SIZE = 8192;
-
-typedef struct ColorType {
-    uint8_t red;
-    uint8_t green;
-    uint8_t blue;
-} ColorType;
-
-typedef struct ColorCoordinate {
-    uint8_t rgb[NUM_OF_RGB];
-    uint8_t newColorIndex;
-    long pixelNum;
-    struct ColorCoordinate *next;
-} ColorCoordinate;
-
-typedef struct ColorSubdivMap {
-    uint8_t rgbMin[NUM_OF_RGB];
-    uint8_t rgbWidth[NUM_OF_RGB];
-    uint32_t colorNum;
-    long pixelNum;
-    ColorCoordinate *coordinate;
-} ColorSubdivMap;
-
+// One instance represents one sequential session; callers serialize all access.
+// The output stream must outlive FinalizeEncode. GIF options persist across sessions.
 class GifEncoder : public AbsImageEncoder, public OHOS::MultimediaPlugin::PluginClassBase {
 public:
     GifEncoder();
     ~GifEncoder() override;
+    uint32_t SetGifOptions(const GifEncodeOptions &options);
     uint32_t StartEncode(OutputDataStream &outputStream, PlEncodeOptions &option) override;
     uint32_t AddImage(Media::PixelMap &pixelMap) override;
     uint32_t AddPicture(Media::Picture &picture) override;
     uint32_t FinalizeEncode() override;
-    bool Write(const uint8_t* data, size_t data_size);
+    bool Write(const uint8_t *data, size_t size);
 
 private:
     DISALLOW_COPY_AND_MOVE(GifEncoder);
-    uint32_t DoEncode();
-    uint32_t WriteFileInfo();
-    uint32_t WriteFrameInfo(int index);
-    uint32_t processFrame(int index);
-    uint32_t colorQuantize(int index, uint16_t width, uint16_t height,
-                           uint8_t *outputBuffer, ColorType *outputColorMap);
-    uint32_t separateRGBA(int index, uint16_t width, uint16_t height,
-                          uint8_t *redBuffer, uint8_t *greenBuffer, uint8_t *blueBuffer, uint8_t *alphaBuffer);
-    uint32_t doColorQuantize(uint16_t width, uint16_t height,
-                             const uint8_t *redInput, const uint8_t *greenInput,
-                             const uint8_t *blueInput, const uint8_t *alphaInput,
-                             uint8_t *outputBuffer, ColorType *outputColorMap);
-    uint32_t BuildColorSubdivMap(ColorSubdivMap *colorSubdivMap, uint32_t *colorSubdivMapSize);
-    int SortCmpRtn(const void *Entry1, const void *Entry2);
-    void InitDictionary();
-    int IsInDictionary(uint32_t Key);
-    void AddToDictionary(uint32_t Key, int Code);
-    uint32_t LZWEncodeFrame(uint8_t *outputBuffer, uint16_t width, uint16_t height);
-    uint32_t LZWEncode(uint8_t *buffer, int length);
-    uint32_t LZWWriteOut(int Code);
-    uint32_t LZWBufferOutput(int c);
+    enum class EncodeState { IDLE, STARTED, FINISHED, FAILED };
+    using FrameRect = GifFrameRect;
+    using EncodedFrame = GifEncodedFrame;
+    class FrameOutput;
+    class BufferedFrameOutput;
+    class StreamingFrameOutput;
+    static std::unique_ptr<FrameOutput> CreateFrameOutput(const GifSessionOptions &options);
+    GifFileInfo GetFileInfo() const;
+    uint32_t Fail(uint32_t error);
+    void ReleaseSessionBuffers();
+    bool IsImageValid(Media::PixelMap &pixelMap);
+    bool IsOptionsValid(const GifEncodeOptions &options) const;
+    uint8_t GetDisposalType(int index) const;
+    uint16_t GetDelayTime(int index) const;
+    bool UpdateFrameRect(uint16_t width, uint16_t height, uint8_t disposal,
+        const GifFramePalette &palette, FrameRect &rect);
+    bool ReadPixels(Media::PixelMap &pixelMap);
+    bool AllocateWorkspace(size_t pixelCount);
+    uint32_t EncodeFrame(Media::PixelMap &pixelMap, int index);
+    uint32_t SubmitFrame(EncodedFrame &&frame, bool identical);
+    uint32_t FlushPendingFrame();
+    int FindGlobalColor(uint32_t rgb) const;
+    bool SelectGlobalPalette(GifFramePalette &palette, size_t pixelCount);
 
-private:
-    OutputDataStream *outputStream_ {nullptr};
-    std::vector<Media::PixelMap*> pixelMaps_;
-    PlEncodeOptions encodeOpts_;
-    int lastCode_ = 0;
-    int eofCode_ = 0;
-    int runningCode_ = 0;
-    int clearCode_ = 0;
-    int runningBits_ = 0;
-    int maxCode_ = 0;
-    int crntShiftState_ = 0;
-    uint32_t crntShiftDWord_ = 0;
-    uint32_t dictionary_[DICTIONARY_SIZE] = {0};
-    uint8_t outputLZWBuffer_[256] = {0};
+    GifFrameOptions encodeOpts_;
+    GifSessionOptions gifOpts_;
+    GifContainerWriter writer_;
+    GifLzwEncoder lzwEncoder_;
+    GifQuantizer quantizer_;
+    EncodeState state_ = EncodeState::IDLE;
+    uint32_t frameCount_ = 0;
+    uint16_t canvasWidth_ = 0;
+    uint16_t canvasHeight_ = 0;
+    uint16_t colorLimit_ = 256;
+    std::array<ColorType, 256> globalPalette_ {};
+    std::array<uint32_t, 512> globalColorKeys_ {};
+    std::array<uint8_t, 512> globalColorIndices_ {};
+    uint16_t globalColorCount_ = 0;
+    uint8_t globalColorBits_ = 1;
+    uint8_t globalBackgroundIndex_ = 0;
+    // The strategy is selected once per session, outside pixel and LZW hot loops.
+    std::unique_ptr<FrameOutput> frameOutput_;
+    EncodedFrame pendingFrame_;
+    bool hasPendingFrame_ = false;
+    std::unique_ptr<uint32_t[]> framePixels_;
+    size_t pixelCapacity_ = 0;
+    std::unique_ptr<uint8_t[]> indexBuffer_;
+    size_t indexCapacity_ = 0;
+    std::unique_ptr<uint32_t[]> previousFrame_;
+    size_t previousCapacity_ = 0;
+    uint16_t previousWidth_ = 0;
+    uint16_t previousHeight_ = 0;
+    bool previousComparable_ = false;
 };
 
 } // namespace ImagePlugin
 } // namespace OHOS
-
 #endif // GIF_ENCODER_H
