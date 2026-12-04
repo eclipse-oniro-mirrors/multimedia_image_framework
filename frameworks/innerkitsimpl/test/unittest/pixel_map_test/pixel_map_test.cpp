@@ -8703,7 +8703,10 @@ HWTEST_F(PixelMapTest, WritePixelsWithFormat_YuvTarget_002, TestSize.Level3)
  */
 HWTEST_F(PixelMapTest, WritePixelsWithFormat_StrideOverflow_001, TestSize.Level3)
 {
-    // 536870912 * 8 bytes (RGBA_F16) = 2^32, which wraps to 0 in uint32 arithmetic.
+    // 536870912 * 8 bytes (RGBA_F16 source pixel size) = 2^32, which wraps to 0 in uint32 arithmetic.
+    // The target format is intentionally ALPHA_8, which is unsupported for write: without the stride fix the
+    // wrapped stride reaches WritePixelsWithSourceFormat and returns ERR_IMAGE_COLOR_CONVERT, while the fix
+    // rejects the overflow earlier with ERR_IMAGE_INVALID_PARAMETER.
     constexpr int32_t wideWidth = 536870912;
     PixelMap pixelMap;
     ImageInfo info;

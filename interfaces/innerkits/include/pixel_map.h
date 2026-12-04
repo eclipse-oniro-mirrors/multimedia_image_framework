@@ -157,6 +157,14 @@ public:
         const InitializationOptions &opts);
 
     /**
+     * Get the byte size required to create a PixelMap from pixel data.
+     *
+     * @param opts Initialization Options.
+     * @return Required byte size, or -1 if the options are invalid.
+     */
+    NATIVEEXPORT static int64_t GetCreateFromPixelsRequiredByteSize(const InitializationOptions &opts);
+
+    /**
      * Create a PixelMap through pixel data.
      *
      * @param colors The pixel data.
