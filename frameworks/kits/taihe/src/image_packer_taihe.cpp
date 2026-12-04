@@ -20,6 +20,7 @@
 #include "image_source_taihe.h"
 #include "image_taihe_utils.h"
 #include "image_trace.h"
+#include "image_utils.h"
 #include "picture_taihe.h"
 #include "pixel_map_taihe.h"
 #include "media_errors.h"
@@ -297,9 +298,8 @@ static OHOS::Media::PackingOptionsForTiff ParseTiffOptions(optional_view<Packing
     }
     return tiffOptions;
 }
-static OHOS::Media::PackOption ParsePackOptions(PackingOption const& options)
+static bool ParsePackOptions(PackingOption const& options, OHOS::Media::PackOption &packOption)
 {
-    OHOS::Media::PackOption packOption;
     packOption.format = std::string(options.format);
     packOption.quality = ParsePackOptionOfQuality(options);
     packOption.desiredDynamicRange = ParseDynamicRange(options);
@@ -309,11 +309,28 @@ static OHOS::Media::PackOption ParsePackOptions(PackingOption const& options)
     packOption.backgroundColor = options.backgroundColor.value_or(0);
     ParsePackOptionOfSizeLimit(options, packOption);
     packOption.needsPackGPS = options.needsPackGPS.value_or(true);
+    packOption.needsPackXMP = options.needsPackXMP.value_or(false);
+    if (options.auxiliaryPictureQualityMap.has_value()) {
+        const auto& validAuxTypes = OHOS::Media::ImageUtils::GetAllAuxiliaryPictureType();
+        for (const auto& [auxType, quality] : options.auxiliaryPictureQualityMap.value()) {
+            auto innerType = static_cast<OHOS::Media::AuxiliaryPictureType>(static_cast<int32_t>(auxType));
+            if (validAuxTypes.find(innerType) == validAuxTypes.end()) {
+                IMAGE_LOGE("Unknown auxiliary picture type: %{public}d", static_cast<int32_t>(auxType));
+                continue;
+            }
+            if (quality < 0 || quality > SIZE) {
+                IMAGE_LOGE("Invalid auxiliaryPictureQualityMap for type %{public}d, quality %{public}d",
+                    static_cast<int32_t>(auxType), quality);
+                return false;
+            }
+            packOption.auxiliaryPictureQuality[innerType] = static_cast<uint8_t>(quality);
+        }
+    }
     if (OHOS::Media::ImageSystemProperties::IsSystemApp()) {
         packOption.c2paDataSize = options.c2paDataSize.value_or(0);
     }
     packOption.tiffPackingOption = ParseTiffOptions(options.tiffPackingOptions);
-    return packOption;
+    return true;
 }
 
 static std::shared_ptr<OHOS::Media::ImageSource> GetImageSourceFromTaihe(int64_t source)
@@ -488,7 +505,10 @@ static bool ParserPackToFileArguments(int32_t packType, int64_t source, int32_t 
         ImageTaiheUtils::ThrowExceptionError(errorCode, "fd mismatch");
         return false;
     }
-    context->packOption = ParsePackOptions(options);
+    if (!ParsePackOptions(options, context->packOption)) {
+        ImageTaiheUtils::ThrowExceptionError(errorCode, "PackingOptions mismatch");
+        return false;
+    }
     return true;
 }
 
@@ -854,7 +874,10 @@ static bool ParserPackingArguments(int32_t packType, int64_t source, PackingOpti
         }
     }
 #endif
-    context->packOption = ParsePackOptions(options);
+    if (!ParsePackOptions(options, context->packOption)) {
+        ThrowPackingError(context, OHOS::Media::COMMON_ERR_INVALID_PARAMETER, "PackingOptions mismatch");
+        return false;
+    }
     context->resultBufferSize = ParseBufferSize(context, options);
     return true;
 }

@@ -20,6 +20,7 @@
 #include "image_utils.h"
 #include "exif_metadata.h"
 #include "fragment_metadata.h"
+#include "xmp_metadata.h"
 
 namespace OHOS {
 namespace Media {
@@ -244,6 +245,9 @@ AuxiliaryPicture *AuxiliaryPicture::Unmarshalling(Parcel &parcel, PICTURE_ERR &e
             CHECK_ERROR_RETURN_RET(!imagedataPtr, nullptr);
         } else if (type == MetadataType::FRAGMENT) {
             imagedataPtr.reset(FragmentMetadata::Unmarshalling(parcel));
+            CHECK_ERROR_RETURN_RET(!imagedataPtr, nullptr);
+        } else if (type == MetadataType::XMP) {
+            imagedataPtr.reset(XMPMetadata::Unmarshalling(parcel));
             CHECK_ERROR_RETURN_RET(!imagedataPtr, nullptr);
         } else {
             IMAGE_LOGE("Unsupported metadata type.");

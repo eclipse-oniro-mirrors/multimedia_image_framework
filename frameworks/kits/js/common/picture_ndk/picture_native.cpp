@@ -50,11 +50,23 @@ static OHOS::Media::AuxiliaryPictureType AuxTypeNativeToInner(Image_AuxiliaryPic
 
 static Image_MetadataType MetaDataTypeInnerToNative(OHOS::Media::MetadataType metadataType)
 {
+    if (metadataType == OHOS::Media::MetadataType::XMP) {
+        return IMAGE_XMP_METADATA;
+    }
+    if (metadataType == OHOS::Media::MetadataType::RFDATAC) {
+        return IMAGE_RFDATAC_METADATA;
+    }
     return static_cast<Image_MetadataType>(static_cast<int>(metadataType));
 }
 
 static OHOS::Media::MetadataType MetaDataTypeNativeToInner(Image_MetadataType metadataType)
 {
+    if (metadataType == IMAGE_XMP_METADATA) {
+        return OHOS::Media::MetadataType::XMP;
+    }
+    if (metadataType == IMAGE_RFDATAC_METADATA) {
+        return OHOS::Media::MetadataType::RFDATAC;
+    }
     return static_cast<OHOS::Media::MetadataType>(static_cast<int>(metadataType));
 }
 

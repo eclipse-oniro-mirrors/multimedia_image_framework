@@ -181,6 +181,80 @@ bool PixelYuvExtUtils::NV12Rotate(uint8_t *src, PixelSize &size, YUVDataInfo &in
     return true;
 }
 
+// Y8 is a single Y plane without UV. The libyuv NV12 rotate path reads/writes a 1.5x sized
+// buffer (Y + UV) on a Y8 source and overruns it, so Y8 must take a dedicated single
+// plane rotate path instead of NV12ToI420Rotate/I420ToNV12.
+static bool CheckY8PlaneStride(int32_t srcYStride, int32_t dstYStride, int32_t srcW)
+{
+    bool cond = srcW <= 0 || srcYStride < srcW || dstYStride <= 0;
+    CHECK_ERROR_RETURN_RET_LOG(cond, false,
+        "invalid Y8 plane stride, srcW:%{public}d, srcYStride:%{public}d, dstYStride:%{public}d",
+        srcW, srcYStride, dstYStride);
+    return true;
+}
+
+// 90 degrees clockwise: dst(x, y) = src(y, srcH - 1 - x), dst width = srcH
+static void RotateY8Plane90(const uint8_t *srcY, int32_t srcYStride, int32_t srcW, int32_t srcH,
+    uint8_t *dstY, int32_t dstYStride)
+{
+    for (int32_t r = 0; r < srcH; r++) {
+        for (int32_t c = 0; c < srcW; c++) {
+            dstY[c * dstYStride + (srcH - 1 - r)] = srcY[r * srcYStride + c];
+        }
+    }
+}
+
+// 180 degrees: dst(r, c) = src(srcH - 1 - r, srcW - 1 - c)
+static void RotateY8Plane180(const uint8_t *srcY, int32_t srcYStride, int32_t srcW, int32_t srcH,
+    uint8_t *dstY, int32_t dstYStride)
+{
+    for (int32_t r = 0; r < srcH; r++) {
+        const uint8_t *srcRow = srcY + (srcH - 1 - r) * srcYStride;
+        uint8_t *dstRow = dstY + r * dstYStride;
+        for (int32_t c = 0; c < srcW; c++) {
+            dstRow[c] = srcRow[srcW - 1 - c];
+        }
+    }
+}
+
+// 270 degrees clockwise: dst(r', c') = src(srcW - 1 - r', c') with r' = c, c' = r
+static void RotateY8Plane270(const uint8_t *srcY, int32_t srcYStride, int32_t srcW, int32_t srcH,
+    uint8_t *dstY, int32_t dstYStride)
+{
+    for (int32_t r = 0; r < srcH; r++) {
+        for (int32_t c = 0; c < srcW; c++) {
+            dstY[(srcW - 1 - c) * dstYStride + r] = srcY[r * srcYStride + c];
+        }
+    }
+}
+
+static bool RotateY8Plane(const uint8_t *src, YUVDataInfo &info,
+    uint8_t *dst, YUVStrideInfo &dstStrides, OpenSourceLibyuv::RotationMode &rotateNum)
+{
+    int32_t srcW = static_cast<int32_t>(info.imageSize.width);
+    int32_t srcH = static_cast<int32_t>(info.imageSize.height);
+    const uint8_t *srcY = src + info.yOffset;
+    int32_t srcYStride = static_cast<int32_t>(info.yStride);
+    uint8_t *dstY = dst + dstStrides.yOffset;
+    int32_t dstYStride = static_cast<int32_t>(dstStrides.yStride);
+    bool cond = !CheckY8PlaneStride(srcYStride, dstYStride, srcW);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "RotateY8Plane check stride failed");
+    int32_t dstWidth = (rotateNum == OpenSourceLibyuv::RotationMode::kRotate180) ? srcW : srcH;
+    cond = dstYStride < dstWidth;
+    CHECK_ERROR_RETURN_RET_LOG(cond, false,
+        "RotateY8Plane dst stride smaller than dst width, dstYStride:%{public}d, dstWidth:%{public}d",
+        dstYStride, dstWidth);
+
+    if (rotateNum == OpenSourceLibyuv::RotationMode::kRotate90) {
+        RotateY8Plane90(srcY, srcYStride, srcW, srcH, dstY, dstYStride);
+    } else if (rotateNum == OpenSourceLibyuv::RotationMode::kRotate180) {
+        RotateY8Plane180(srcY, srcYStride, srcW, srcH, dstY, dstYStride);
+    } else if (rotateNum == OpenSourceLibyuv::RotationMode::kRotate270) {
+        RotateY8Plane270(srcY, srcYStride, srcW, srcH, dstY, dstYStride);
+    }
+    return true;
+}
+
 static bool NV12P010Rotate(YuvPixels yuvPixels, PixelSize& size, YUVDataInfo& info,
     OpenSourceLibyuv::RotationMode& rotateNum, YUVStrideInfo& dstStrides)
 {
@@ -226,6 +300,12 @@ bool PixelYuvExtUtils::YuvRotate(uint8_t* srcPixels, const PixelFormat& format, 
     int32_t dstWidth = dstSize.width;
     int32_t dstHeight = dstSize.height;
     PixelSize pixelSize = {info.imageSize.width, info.imageSize.height, dstWidth, dstHeight};
+    if (format == PixelFormat::Y8) {
+        IMAGE_LOGD("YuvRotate single-Y plane rotate enter");
+        bool cond = !RotateY8Plane(srcPixels, info, dstPixels, dstStrides, rotateNum);
+        CHECK_ERROR_RETURN_RET_LOG(cond, false, "YuvRotate RotateY8Plane fail");
+        return true;
+    }
     if (format == PixelFormat::YCBCR_P010 || format == PixelFormat::YCRCB_P010) {
         IMAGE_LOGD("YuvRotate P010Rotate enter");
         YuvPixels yuvPixels = {srcPixels, dstPixels, 0, 0};

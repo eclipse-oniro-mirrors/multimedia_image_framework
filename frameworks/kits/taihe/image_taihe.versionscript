@@ -19,6 +19,7 @@
         *ohos_multimedia_image_image_Metadata_i*;
         *ohos_multimedia_image_image_Picture_i*;
         *ohos_multimedia_image_image_PixelMap_i*;
+        *ohos_multimedia_image_image_XMPMetadata_i*;
         *ImageImpl*;
         *ImageSourceTaiheAni*;
         *PictureImpl*;

@@ -24,6 +24,7 @@
 #include "media_errors.h"
 #include "message_parcel.h"
 #include "metadata_taihe.h"
+#include "xmp_metadata_taihe.h"
 
 using namespace ANI::Image;
 
@@ -321,6 +322,47 @@ optional<Metadata> PictureImpl::GetMetadataSync(MetadataType metadataType)
     }
     auto res = make_holder<MetadataImpl, Metadata>(imageMetadata);
     return optional<Metadata>(std::in_place, res);
+}
+
+optional<XMPMetadata> PictureImpl::GetXMPMetadataSync()
+{
+    IMAGE_LOGD("GetXMPMetadata IN");
+    if (nativePicture_ == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError("Empty native picture");
+        return optional<XMPMetadata>(std::nullopt);
+    }
+
+    auto xmpMetadata = nativePicture_->GetXMPMetadata();
+    if (xmpMetadata == nullptr) {
+        return optional<XMPMetadata>(std::nullopt);
+    }
+    auto res = make_holder<XMPMetadataImpl, XMPMetadata>(xmpMetadata);
+    return optional<XMPMetadata>(std::in_place, res);
+}
+
+void PictureImpl::SetXMPMetadataSync(weak::XMPMetadata xmpMetadata)
+{
+    IMAGE_LOGD("SetXMPMetadata IN");
+    if (nativePicture_ == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError("Empty native picture");
+        return;
+    }
+
+    XMPMetadataImpl* xmpImpl = reinterpret_cast<XMPMetadataImpl*>(xmpMetadata->GetImplPtr());
+    if (xmpImpl == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Fail to unwrap XMPMetadataImpl.");
+        return;
+    }
+    std::shared_ptr<OHOS::Media::XMPMetadata> nativeXmp = xmpImpl->GetNativeXMPMetadata();
+    if (nativeXmp == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Invalid args XMPMetadata");
+        return;
+    }
+
+    int32_t status = static_cast<int32_t>(nativePicture_->SetXMPMetadata(nativeXmp));
+    if (status != OHOS::Media::SUCCESS) {
+        ImageTaiheUtils::ThrowExceptionError(OHOS::Media::ERROR, "Set XMPMetadata failed!");
+    }
 }
 
 static OHOS::MessageParcel* UnwarpMessageParcel(uintptr_t sequence)

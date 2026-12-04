@@ -49,6 +49,8 @@ private:
     static napi_value CreateAuxiliaryPicture(napi_env env, napi_callback_info info);
     static napi_value GetMetadata(napi_env env, napi_callback_info info);
     static napi_value SetMetadata(napi_env env, napi_callback_info info);
+    static napi_value GetXMPMetadata(napi_env env, napi_callback_info info);
+    static napi_value SetXMPMetadata(napi_env env, napi_callback_info info);
     static napi_value GetAuxiliaryPictureInfo(napi_env env, napi_callback_info info);
     static napi_value SetAuxiliaryPictureInfo(napi_env env, napi_callback_info info);
     static napi_value GetType(napi_env env, napi_callback_info info);

@@ -165,6 +165,8 @@ GraphicPixelFormat GetRequestBufferFormatWithPixelFormat(const PixelFormat forma
             return GRAPHIC_PIXEL_FMT_RGBA16_FLOAT;
         case PixelFormat::RGB_565:
             return GRAPHIC_PIXEL_FMT_RGB_565;
+        case PixelFormat::Y8:
+            return GRAPHIC_PIXEL_FMT_Y8;
         default:
             return GRAPHIC_PIXEL_FMT_RGBA_8888;
     }

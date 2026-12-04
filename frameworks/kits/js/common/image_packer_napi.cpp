@@ -17,6 +17,7 @@
 
 #include "image_common.h"
 #include "image_log.h"
+#include "image_utils.h"
 #include "image_napi_utils.h"
 #include "image_packer.h"
 #include "image_source.h"
@@ -67,6 +68,7 @@ const int PARAM3 = 3;
 const int PARAM4 = 4;
 const uint8_t BYTE_FULL = 0xFF;
 const int32_t SIZE = 100;
+const int32_t QUALITY_MAX = 100;
 const int32_t TYPE_IMAGE_SOURCE = 1;
 const int32_t TYPE_PIXEL_MAP = 2;
 const int32_t TYPE_PICTURE = 3;
@@ -779,6 +781,127 @@ static bool parsePackOptionOfQuality(napi_env env, napi_value root, PackOption* 
     return true;
 }
 
+static bool getAuxiliaryQualityMapIterator(napi_env env, napi_value map, napi_value &iterator,
+    napi_value &nextFn, uint32_t &entryCount)
+{
+    bool isMap = false;
+    if (napi_is_map(env, map, &isMap) != napi_ok || !isMap) {
+        IMAGE_LOGD("auxiliaryPictureQualityMap is not a Map");
+        return false;
+    }
+    napi_value sizeValue = nullptr;
+    if (napi_get_named_property(env, map, "size", &sizeValue) != napi_ok ||
+        napi_get_value_uint32(env, sizeValue, &entryCount) != napi_ok) {
+        IMAGE_LOGE("Failed to get size from auxiliaryPictureQualityMap");
+        return false;
+    }
+    napi_value entriesFn = nullptr;
+    if (napi_get_named_property(env, map, "entries", &entriesFn) != napi_ok ||
+        napi_call_function(env, map, entriesFn, 0, nullptr, &iterator) != napi_ok) {
+        IMAGE_LOGE("Failed to get iterator from auxiliaryPictureQualityMap");
+        return false;
+    }
+    if (napi_get_named_property(env, iterator, "next", &nextFn) != napi_ok) {
+        IMAGE_LOGE("Failed to get next from auxiliaryPictureQualityMap iterator");
+        return false;
+    }
+    return true;
+}
+
+// Returns false when the iteration is finished or the iterator result is invalid.
+static bool getAuxiliaryQualityMapEntry(napi_env env, napi_value iterator, napi_value nextFn,
+    uint32_t index, napi_value &typeValue, napi_value &qualityValue)
+{
+    napi_value nextResult = nullptr;
+    if (napi_call_function(env, iterator, nextFn, 0, nullptr, &nextResult) != napi_ok) {
+        IMAGE_LOGE("Failed to iterate auxiliaryPictureQualityMap at index %{public}u", index);
+        return false;
+    }
+    napi_value doneValue = nullptr;
+    napi_value entry = nullptr;
+    if (napi_get_named_property(env, nextResult, "done", &doneValue) != napi_ok ||
+        napi_get_named_property(env, nextResult, "value", &entry) != napi_ok) {
+        IMAGE_LOGE("Invalid iterator result in auxiliaryPictureQualityMap at index %{public}u", index);
+        return false;
+    }
+    bool done = false;
+    if (napi_get_value_bool(env, doneValue, &done) != napi_ok) {
+        IMAGE_LOGE("Invalid done flag in auxiliaryPictureQualityMap at index %{public}u", index);
+        return false;
+    }
+    if (done) {
+        IMAGE_LOGD("auxiliaryPictureQualityMap iteration finished early at index %{public}u", index);
+        return false;
+    }
+    if (napi_get_element(env, entry, 0, &typeValue) != napi_ok ||
+        napi_get_element(env, entry, 1, &qualityValue) != napi_ok) {
+        IMAGE_LOGE("Invalid entry in auxiliaryPictureQualityMap at index %{public}u", index);
+        return false;
+    }
+    return true;
+}
+
+// Returns false only when the quality value is present but out of range ([0, 100]),
+// which must fail the whole option parse; other recoverable issues just skip the entry.
+static bool parseAuxiliaryQualityEntry(napi_env env, napi_value typeValue, napi_value qualityValue,
+    uint32_t index, PackOption* opts)
+{
+    uint32_t typeNumber = 0;
+    if (napi_get_value_uint32(env, typeValue, &typeNumber) != napi_ok) {
+        IMAGE_LOGE("Invalid auxiliary picture type key at index %{public}u", index);
+        return true;
+    }
+    auto auxType = static_cast<AuxiliaryPictureType>(typeNumber);
+    const auto& validAuxTypes = ImageUtils::GetAllAuxiliaryPictureType();
+    if (validAuxTypes.find(auxType) == validAuxTypes.end()) {
+        IMAGE_LOGE("Unknown auxiliary picture type: %{public}u", typeNumber);
+        return true;
+    }
+    int32_t quality = 0;
+    if (napi_get_value_int32(env, qualityValue, &quality) != napi_ok) {
+        IMAGE_LOGE("Invalid quality value for type %{public}u", typeNumber);
+        return true;
+    }
+    bool cond = quality < 0 || quality > QUALITY_MAX;
+    CHECK_ERROR_RETURN_RET_LOG(cond, false,
+        "auxiliaryPictureQualityMap for type %{public}u invalid quality %{public}d, must be [0, 100]",
+        typeNumber, quality);
+    opts->auxiliaryPictureQuality[auxType] = static_cast<uint8_t>(quality);
+    return true;
+}
+
+static bool parsePackOptionOfAuxiliaryPictureQuality(napi_env env, napi_value root, PackOption* opts)
+{
+    napi_value auxQualityValue = nullptr;
+    if (!GET_NODE_BY_NAME(root, "auxiliaryPictureQualityMap", auxQualityValue)) {
+        IMAGE_LOGD("No auxiliaryPictureQualityMap in pack option");
+        return true;
+    }
+    napi_valuetype auxQualityType = ImageNapiUtils::getType(env, auxQualityValue);
+    if (auxQualityType == napi_undefined || auxQualityType == napi_null) {
+        IMAGE_LOGD("No auxiliaryPictureQualityMap in pack option");
+        return true;
+    }
+    napi_value iterator = nullptr;
+    napi_value nextFn = nullptr;
+    uint32_t entryCount = 0;
+    if (!getAuxiliaryQualityMapIterator(env, auxQualityValue, iterator, nextFn, entryCount)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < entryCount; i++) {
+        napi_value typeValue = nullptr;
+        napi_value qualityValue = nullptr;
+        if (!getAuxiliaryQualityMapEntry(env, iterator, nextFn, i, typeValue, qualityValue)) {
+            break;
+        }
+        if (!parseAuxiliaryQualityEntry(env, typeValue, qualityValue, i, opts)) {
+            // Quality out of range: report invalid parameter instead of clamping.
+            return false;
+        }
+    }
+    return true;
+}
+
 static void parseSizeLimit(napi_env env, napi_value root, PackOption* opts)
 {
     napi_value sizeLimitValue = nullptr;
@@ -915,11 +1038,15 @@ static bool parsePackOptions(napi_env env, napi_value root, PackOption* opts)
     GET_INT32_BY_NAME(root, "backgroundColor", opts->backgroundColor);
     parseSizeLimit(env, root, opts);
     GET_BOOL_BY_NAME(root, "needsPackGPS", opts->needsPackGPS);
+    GET_BOOL_BY_NAME(root, "needsPackXMP", opts->needsPackXMP);
     if (ImageSystemProperties::IsSystemApp()) {
         GET_UINT32_BY_NAME(root, "c2paDataSize", opts->c2paDataSize);
     }
 
     parseTiffOptions(env, root, opts);
+    if (!parsePackOptionOfAuxiliaryPictureQuality(env, root, opts)) {
+        return false;
+    }
 
     return parsePackOptionOfQuality(env, root, opts);
 }

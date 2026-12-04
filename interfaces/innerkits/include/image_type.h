@@ -79,6 +79,8 @@ namespace Media {
 #define AUXILIARY_TAG_PAN_GAINMAP "PanGain"
 #define AUXILIARY_TAG_THUMBNAIL ""
 #define AUXILIARY_TAG_LHDR_GAINMAP "Lhdr"
+#define AUXILIARY_TAG_DEPTH_IMAGE "DisPaRi"
+#define AUXILIARY_TAG_LINEAR_IMAGE "LnrMap"
 
 #define HEIF_AUXTTYPE_ID_GAINMAP "urn:iso:std:iso:ts:21496:-1"
 #define HEIF_AUXTTYPE_ID_DEPTH_MAP "urn:com:huawei:photo:5:0:0:aux:depthmap"
@@ -92,9 +94,12 @@ namespace Media {
 #define HEIF_METADATA_ID_XTSTYLE "urn:com:huawei:photo:5:1:0:meta:xtstyle"
 #define HEIF_AUXTTYPE_ID_THUMBNAIL "urn:com:huawei:photo:6:1:0:aux:thumbnail"
 #define HEIF_AUXTTYPE_ID_LHDR_GAINMAP "urn:com:huawei:photo:7:0:0:aux:lhdrgainmap"
+#define HEIF_AUXTTYPE_ID_DEPTH_IMAGE "urn:com:huawei:photo:7:1:0:aux:disparitymap"
+#define HEIF_AUXTTYPE_ID_LINEAR_IMAGE "urn:com:huawei:photo:7:1:0:aux:highbitmap"
 #define RFIMAGE_ID "urn:com:huawei:photo:5:1:0:meta:Res-Map"
 
 #define METADATA_TAG_RFDATAB "RfDataB\0"
+#define METADATA_TAG_RFDATAC "RfDataC\0"
 #define METADATA_TAG_RFDATAB_DEPTHP "DepthP\0\0"
 #define METADATA_TAG_RFDATAB_DEPTHEN "DepthEn\0"
 #define METADATA_TAG_XTSTYLE "XtStyle\0"
@@ -122,6 +127,11 @@ constexpr const char *PF_XMP_RIGHTS = "xmpRights";
 constexpr const char *PF_DC = "dc";
 constexpr const char *PF_EXIF = "exif";
 constexpr const char *PF_TIFF = "tiff";
+
+constexpr const char *NS_OHAUX = "https://www.openharmony.cn/ns/imagekit/auxiliary-image/1.0/";
+constexpr const char *PF_OHAUX = "ohAux";
+constexpr const char *XMP_PATH_OHAUX_IMAGE_TYPE = "ohAux:AuxiliaryImageType";
+constexpr const char *XMP_VALUE_OHAUX_TYPE_DISPARITY = "disparity";
 
 enum class AllocatorType : int32_t {
     // keep same with java AllocatorType
@@ -576,6 +586,7 @@ enum class MetadataType : int32_t {
 static const std::map<MetadataType, std::string> BLOB_METADATA_TAG_MAP = {
     {MetadataType::XTSTYLE, METADATA_TAG_XTSTYLE},
     {MetadataType::RFDATAB, METADATA_TAG_RFDATAB},
+    {MetadataType::RFDATAC, METADATA_TAG_RFDATAC},
     {MetadataType::RESMAP, METADATA_TAG_RESMAP},
     {MetadataType::STDATA, METADATA_TAG_STDATA},
     {MetadataType::XDRAW4K, METADATA_TAG_XDRAW4K},

@@ -4174,6 +4174,34 @@ int32_t ExtDecoder::GetGainmapPixelBytes(PixelFormat format)
     return RGBA8888_PIXEL_BYTE_SIZE;
 }
 
+bool ExtDecoder::GetHeifXmpMetadata(std::vector<uint8_t>& xmpData)
+{
+#ifdef HEIF_HW_DECODE_ENABLE
+    if (codec_ == nullptr) {
+        IMAGE_LOGE("GetHeifXmpMetadata: codec_ is nullptr");
+        return false;
+    }
+    auto decoder = reinterpret_cast<HeifDecoderImpl*>(codec_->getHeifContext());
+    CHECK_ERROR_RETURN_RET_LOG(decoder == nullptr, false, "GetHeifXmpMetadata: heif decoder is nullptr");
+    return decoder->GetHeifXmpMetadata(xmpData);
+#endif
+    return false;
+}
+
+bool ExtDecoder::GetHeifAuxiliaryXmpMetadata(Media::AuxiliaryPictureType type, std::vector<uint8_t>& xmpData)
+{
+#ifdef HEIF_HW_DECODE_ENABLE
+    if (codec_ == nullptr) {
+        IMAGE_LOGE("GetHeifAuxiliaryXmpMetadata: codec_ is nullptr");
+        return false;
+    }
+    auto decoder = reinterpret_cast<HeifDecoderImpl*>(codec_->getHeifContext());
+    CHECK_ERROR_RETURN_RET_LOG(decoder == nullptr, false, "GetHeifAuxiliaryXmpMetadata: heif decoder is nullptr");
+    return decoder->GetHeifAuxiliaryXmpMetadata(type, xmpData);
+#endif
+    return false;
+}
+
 bool ExtDecoder::CopyGainmapPlaneRows(const PlaneCopyInfo& src, const PlaneCopyInfo& dst,
     int32_t rowBytes, int32_t rowCount)
 {

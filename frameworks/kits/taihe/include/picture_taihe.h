@@ -47,6 +47,8 @@ public:
     void DropAuxiliaryPicture(AuxiliaryPictureType type);
     void SetMetadataSync(MetadataType metadataType, weak::Metadata metadata);
     optional<Metadata> GetMetadataSync(MetadataType metadataType);
+    optional<XMPMetadata> GetXMPMetadataSync();
+    void SetXMPMetadataSync(weak::XMPMetadata xmpMetadata);
     void Marshalling(uintptr_t sequence);
     void Release();
 

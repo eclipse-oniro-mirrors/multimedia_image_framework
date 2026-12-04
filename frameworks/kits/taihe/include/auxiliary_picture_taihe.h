@@ -41,6 +41,8 @@ public:
     optional<AuxiliaryPictureType> GetType();
     void SetMetadataSync(MetadataType metadataType, weak::Metadata metadata);
     optional<Metadata> GetMetadataSync(MetadataType metadataType);
+    optional<XMPMetadata> GetXMPMetadataSync();
+    void SetXMPMetadataSync(weak::XMPMetadata xmpMetadata);
     optional<AuxiliaryPictureInfo> GetAuxiliaryPictureInfo();
     void SetAuxiliaryPictureInfo(AuxiliaryPictureInfo const& info);
     void Release();

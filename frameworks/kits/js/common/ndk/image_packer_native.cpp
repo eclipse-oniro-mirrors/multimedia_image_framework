@@ -15,6 +15,7 @@
 
 #include "image_packer_native.h"
 
+#include <map>
 #include "common_utils.h"
 #include "image_log.h"
 #include "image_packer.h"
@@ -26,6 +27,7 @@
 #include "image_source_native_impl.h"
 #endif
 #include "media_errors.h"
+#include "picture_native.h"
 #include "pixelmap_native_impl.h"
 #ifndef _WIN32
 #include "securec.h"
@@ -63,6 +65,7 @@ static constexpr int32_t IMAGE_BASE_22 = 22;
 static constexpr int32_t IMAGE_BASE_23 = 23;
 #ifndef CROSS_PLATFORM
 static std::atomic<size_t> g_supportedFormatSize{0};
+static constexpr int32_t QUALITY_MAX = 100;
 struct FreeDeleter {
     size_t count = 0;
     explicit FreeDeleter(size_t n = 0) : count(n) {}
@@ -88,6 +91,7 @@ struct OH_PackingOptions {
     int32_t desiredDynamicRange = IMAGE_PACKER_DYNAMIC_RANGE_SDR;
     bool needsPackProperties = false;
     bool needsPackDfxData = false;
+    bool needsPackXMP = false;
     uint32_t c2paDataSize = 0;
 #ifndef CROSS_PLATFORM
     uint16_t loop;
@@ -95,6 +99,7 @@ struct OH_PackingOptions {
     uint32_t delayTimesSize;
     uint16_t* disposalTypes;
     uint32_t disposalTypesSize;
+    std::map<Image_AuxiliaryPictureType, uint32_t> auxiliaryPictureQuality;
 #endif
 };
 
@@ -172,8 +177,15 @@ static Image_ErrorCode CopyPackingOptions(const OH_PackingOptions *options, Pack
     packOption.quality = options->quality;
     packOption.needsPackProperties = options->needsPackProperties;
     packOption.needsPackDfxData = options->needsPackDfxData;
+    packOption.needsPackXMP = options->needsPackXMP;
     packOption.c2paDataSize = options->c2paDataSize;
     packOption.desiredDynamicRange = ParseDynamicRange(options->desiredDynamicRange);
+#if !defined(CROSS_PLATFORM)
+    for (const auto &item : options->auxiliaryPictureQuality) {
+        packOption.auxiliaryPictureQuality[static_cast<OHOS::Media::AuxiliaryPictureType>(item.first)] =
+            static_cast<uint8_t>(item.second);
+    }
+#endif
     return IMAGE_SUCCESS;
 }
 
@@ -346,6 +358,26 @@ Image_ErrorCode OH_PackingOptions_SetNeedsPackDfxData(OH_PackingOptions *options
 }
 
 MIDK_EXPORT
+Image_ErrorCode OH_PackingOptions_GetNeedsPackXMP(OH_PackingOptions *options, bool *needsPackXMP)
+{
+    if (options == nullptr || needsPackXMP == nullptr) {
+        return IMAGE_PACKER_INVALID_PARAMETER;
+    }
+    *needsPackXMP = options->needsPackXMP;
+    return IMAGE_SUCCESS;
+}
+
+MIDK_EXPORT
+Image_ErrorCode OH_PackingOptions_SetNeedsPackXMP(OH_PackingOptions *options, bool needsPackXMP)
+{
+    if (options == nullptr) {
+        return IMAGE_PACKER_INVALID_PARAMETER;
+    }
+    options->needsPackXMP = needsPackXMP;
+    return IMAGE_SUCCESS;
+}
+
+MIDK_EXPORT
 Image_ErrorCode OH_PackingOptions_GetC2paDataSize(OH_PackingOptions *options, uint32_t *c2paDataSize)
 {
     if (!OHOS::Media::ImageUtils::IsSystemApp()) {
@@ -376,6 +408,52 @@ Image_ErrorCode OH_PackingOptions_SetC2paDataSize(OH_PackingOptions *options, ui
         return IMAGE_PACKER_INVALID_PARAMETER;
     }
     options->c2paDataSize = c2paDataSize;
+    return IMAGE_SUCCESS;
+}
+
+static bool IsAuxiliaryPictureTypeValid(Image_AuxiliaryPictureType auxiliaryPictureType)
+{
+    return auxiliaryPictureType >= AUXILIARY_PICTURE_TYPE_GAINMAP &&
+        auxiliaryPictureType <= OH_IMAGE_NATIVEMODULE_AUXILIARY_PICTURE_TYPE_DISPARITY_MAP;
+}
+
+MIDK_EXPORT
+Image_ErrorCode OH_PackingOptions_SetAuxiliaryPictureQuality(OH_PackingOptions *options,
+    Image_AuxiliaryPictureType auxiliaryPictureType, uint32_t quality)
+{
+    if (options == nullptr) {
+        return IMAGE_PACKER_INVALID_PARAMETER;
+    }
+    if (quality > QUALITY_MAX) {
+        IMAGE_LOGE("SetAuxiliaryPictureQuality failed: quality %{public}u exceeds maximum 100", quality);
+        return IMAGE_PACKER_INVALID_PARAMETER;
+    }
+    if (!IsAuxiliaryPictureTypeValid(auxiliaryPictureType)) {
+        IMAGE_LOGE("SetAuxiliaryPictureQuality failed: invalid auxiliaryPictureType %{public}d",
+            static_cast<int32_t>(auxiliaryPictureType));
+        return IMAGE_PACKER_INVALID_PARAMETER;
+    }
+    options->auxiliaryPictureQuality[auxiliaryPictureType] = quality;
+    return IMAGE_SUCCESS;
+}
+
+MIDK_EXPORT
+Image_ErrorCode OH_PackingOptions_GetAuxiliaryPictureQuality(OH_PackingOptions *options,
+    Image_AuxiliaryPictureType auxiliaryPictureType, uint32_t *quality)
+{
+    if (options == nullptr || quality == nullptr) {
+        return IMAGE_PACKER_INVALID_PARAMETER;
+    }
+    if (!IsAuxiliaryPictureTypeValid(auxiliaryPictureType)) {
+        IMAGE_LOGE("GetAuxiliaryPictureQuality failed: invalid auxiliaryPictureType %{public}d",
+            static_cast<int32_t>(auxiliaryPictureType));
+        return IMAGE_PACKER_INVALID_PARAMETER;
+    }
+    auto iter = options->auxiliaryPictureQuality.find(auxiliaryPictureType);
+    if (iter == options->auxiliaryPictureQuality.end()) {
+        return IMAGE_PACKER_INVALID_PARAMETER;
+    }
+    *quality = iter->second;
     return IMAGE_SUCCESS;
 }
 

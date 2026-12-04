@@ -67,7 +67,8 @@ constexpr int MPF_TAG_SIZE = 4;
 constexpr uint32_t UINT8_BYTE_COUNT = 1;
 constexpr uint32_t UINT16_BYTE_COUNT = 2;
 constexpr uint32_t UINT32_BYTE_COUNT = 4;
-constexpr uint8_t JPEG_IMAGE_NUM = 2;
+constexpr uint8_t JPEG_IMAGE_NUM_TWO = 2;
+constexpr uint8_t JPEG_IMAGE_NUM_THREE = 3;
 constexpr uint32_t MPF_MAX_NUM = 256;
 constexpr uint8_t VIVID_FILE_TYPE_BASE = 1;
 constexpr uint8_t VIVID_FILE_TYPE_GAINMAP = 2;
@@ -84,7 +85,6 @@ constexpr uint8_t ONE_COMPONENT = 1;
 constexpr uint8_t THREE_COMPONENTS = 3;
 constexpr uint8_t VIVID_PRE_INFO_SIZE = 10;
 constexpr uint8_t VIVID_METADATA_PRE_INFO_SIZE = 10;
-constexpr uint32_t HDR_MULTI_PICTURE_APP_LENGTH = 90;
 constexpr uint32_t EXTEND_INFO_MAIN_SIZE = 60;
 constexpr uint32_t ISO_GAINMAP_METADATA_PAYLOAD_MIN_SIZE = 61;
 constexpr uint32_t DENOMINATOR = 1000000;
@@ -178,7 +178,7 @@ static bool GetVividJpegGainMapOffset(const vector<jpeg_marker_struct*>& markerL
         IMAGE_LOGD("vivid base info countryCode=%{public}d,terminalCode=%{public}d,orientedcode=%{public}d",
             itut35CountryCode, terminalProvideCode, terminalProvideOrientedCode);
         uint8_t extendedFrameNumber = ImageUtils::BytesToUint8(data, dataOffset, size);
-        if (extendedFrameNumber < JPEG_IMAGE_NUM) {
+        if (extendedFrameNumber < JPEG_IMAGE_NUM_TWO) {
             continue;
         }
         uint8_t fileType = ImageUtils::BytesToUint8(data, dataOffset, size);
@@ -240,7 +240,7 @@ static vector<uint32_t> ParseMpfOffset(jpeg_marker_struct* marker, uint32_t preO
         return {};
     }
     uint32_t imageNum = jpegMpf->images_.size();
-    if (imageNum < JPEG_IMAGE_NUM || imageNum > MPF_MAX_NUM) {
+    if (imageNum < JPEG_IMAGE_NUM_TWO || imageNum > MPF_MAX_NUM) {
         return {};
     }
     vector<uint32_t> offsetArray(imageNum);
@@ -787,7 +787,7 @@ static bool ParseVividMetadata(uint8_t* data, uint32_t length, HdrMetadata& meta
     IMAGE_LOGD("vivid metadata countryCode=%{public}d,terminalCode=%{public}d,orientedcode=%{public}d",
         itut35CountryCode, terminalProvideCode, terminalProvideOrientedCode);
     uint8_t extendedFrameNumber = ImageUtils::BytesToUint8(data, dataOffset, length);
-    bool cond = extendedFrameNumber < JPEG_IMAGE_NUM;
+    bool cond = extendedFrameNumber < JPEG_IMAGE_NUM_TWO;
     CHECK_ERROR_RETURN_RET(cond, false);
     uint8_t fileType = ImageUtils::BytesToUint8(data, dataOffset, length);
     uint8_t metaType = ImageUtils::BytesToUint8(data, dataOffset, length);
@@ -1129,11 +1129,6 @@ uint32_t HdrJpegPackerHelper::GetBaseVividMarkerSize()
     return baseInfoMarkerLength;
 }
 
-uint32_t HdrJpegPackerHelper::GetMpfMarkerSize()
-{
-    return HDR_MULTI_PICTURE_APP_LENGTH;
-}
-
 vector<uint8_t> HdrJpegPackerHelper::PackBaseVividMarker(uint32_t gainmapOffset, uint32_t preOffset, uint32_t appSize)
 {
     const uint32_t baseInfoMarkerLength = GetBaseVividMarkerSize();
@@ -1153,22 +1148,22 @@ vector<uint8_t> HdrJpegPackerHelper::PackBaseVividMarker(uint32_t gainmapOffset,
     return bytes;
 }
 
-vector<uint8_t> HdrJpegPackerHelper::PackBaseMpfMarker(uint32_t baseSize, uint32_t gainmapSize, uint32_t appOffset)
+vector<uint8_t> HdrJpegPackerHelper::PackBaseMpfMarker(uint32_t baseSize, uint32_t gainmapSize, uint32_t appOffset,
+    uint32_t depthSize)
 {
-    SingleJpegImage baseImage = {
-        .offset = 0,
-        .size = baseSize,
-    };
     const uint32_t MPF_OFFSET_BASE_SIZE = JPEG_MARKER_TAG_SIZE + JPEG_MARKER_LENGTH_SIZE + MPF_TAG_SIZE;
     if (baseSize < MPF_OFFSET_BASE_SIZE || appOffset > baseSize - MPF_OFFSET_BASE_SIZE) {
         IMAGE_LOGE("Invalid parameter: baseSize is too small");
         return {};
     }
-    SingleJpegImage gainmapImage = {
-        .offset = baseSize - appOffset - MPF_OFFSET_BASE_SIZE,
-        .size = gainmapSize,
-    };
-    return JpegMpfPacker::PackHdrJpegMpfMarker(baseImage, gainmapImage);
+    uint32_t tiffBase = appOffset + MPF_OFFSET_BASE_SIZE;
+    std::vector<SingleJpegImage> mpfImages;
+    mpfImages.push_back({.offset = 0, .size = baseSize});
+    mpfImages.push_back({.offset = baseSize - tiffBase, .size = gainmapSize});
+    if (depthSize > 0) {
+        mpfImages.push_back({.offset = baseSize + gainmapSize - tiffBase, .size = depthSize});
+    }
+    return JpegMpfPacker::PackMpfMarker(mpfImages);
 }
 
 vector<uint8_t> HdrJpegPackerHelper::PackBaseISOMarker()
@@ -1543,8 +1538,84 @@ uint32_t HdrJpegPackerHelper::SpliceLogHdrStream(sk_sp<SkData>& baseImage,
     return SUCCESS;
 }
 
+sk_sp<SkData> HdrJpegPackerHelper::SpliceXmpIntoJpeg(
+    const uint8_t* jpegData, size_t jpegSize,
+    const uint8_t* xmpData, size_t xmpSize)
+{
+    static const std::vector<uint8_t> XMP_PREFIX = {
+        0x68, 0x74, 0x74, 0x70, 0x3A, 0x2F, 0x2F, 0x6E,
+        0x73, 0x2E, 0x61, 0x64, 0x6F, 0x62, 0x65, 0x2E,
+        0x63, 0x6F, 0x6D, 0x2F, 0x78, 0x61, 0x70, 0x2F,
+        0x31, 0x2E, 0x30, 0x2F, 0x00
+    }; // "http://ns.adobe.com/xap/1.0/\0" (29 bytes)
+
+    IMAGE_LOGI("SpliceXmpIntoJpeg enter, jpegSize=%{public}zu, xmpSize=%{public}zu", jpegSize, xmpSize);
+    sk_sp<SkData> result;
+    bool cond = jpegData == nullptr || jpegSize < JPEG_MARKER_TAG_SIZE ||
+        std::memcmp(JPEG_SOI_HEADER, jpegData, JPEG_MARKER_TAG_SIZE) != 0 ||
+        xmpData == nullptr || xmpSize == 0;
+    CHECK_ERROR_RETURN_RET_LOG(cond, result,
+        "SpliceXmpIntoJpeg invalid input: jpegData=%{public}s, jpegSize=%{public}zu, xmpSize=%{public}zu",
+        jpegData == nullptr ? "null" : "ok", jpegSize, xmpSize);
+
+    uint32_t app1Length = JPEG_MARKER_TAG_SIZE + XMP_PREFIX.size() + static_cast<uint32_t>(xmpSize);
+    CHECK_ERROR_RETURN_RET_LOG(app1Length > 0xFFFF, result,
+        "SpliceXmpIntoJpeg XMP data too large for single APP1: %{public}u", app1Length);
+
+    // Write in place into a single allocation to avoid a full-size intermediate
+    // vector plus an SkData::MakeWithCopy full copy (3x peak -> 2x).
+    size_t totalSize = MPF_TAG_SIZE + static_cast<size_t>(app1Length) - JPEG_MARKER_TAG_SIZE + jpegSize;
+    result = SkData::MakeUninitialized(totalSize);
+    CHECK_ERROR_RETURN_RET_LOG(result == nullptr, result, "SpliceXmpIntoJpeg alloc failed, size: %{public}zu",
+        totalSize);
+    uint8_t* out = static_cast<uint8_t*>(result->writable_data());
+    size_t offset = 0;
+    errno_t memcpyRet = memcpy_s(out + offset, totalSize - offset, JPEG_SOI_HEADER, JPEG_MARKER_TAG_SIZE);
+    cond = memcpyRet != EOK;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "SpliceXmpIntoJpeg memcpy SOI failed");
+    offset += JPEG_MARKER_TAG_SIZE;
+    out[offset++] = 0xFF;
+    out[offset++] = 0xE1;
+    out[offset++] = static_cast<uint8_t>((app1Length >> MOVE_ONE_BYTE) & 0xFF);
+    out[offset++] = static_cast<uint8_t>(app1Length & 0xFF);
+    memcpyRet = memcpy_s(out + offset, totalSize - offset, XMP_PREFIX.data(), XMP_PREFIX.size());
+    cond = memcpyRet != EOK;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "SpliceXmpIntoJpeg memcpy prefix failed");
+    offset += XMP_PREFIX.size();
+    memcpyRet = memcpy_s(out + offset, totalSize - offset, xmpData, xmpSize);
+    cond = memcpyRet != EOK;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "SpliceXmpIntoJpeg memcpy xmp failed");
+    offset += xmpSize;
+    memcpyRet = memcpy_s(out + offset, totalSize - offset, jpegData + JPEG_MARKER_TAG_SIZE,
+        jpegSize - JPEG_MARKER_TAG_SIZE);
+    cond = memcpyRet != EOK;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "SpliceXmpIntoJpeg memcpy jpeg failed");
+    IMAGE_LOGI("SpliceXmpIntoJpeg success, app1Length=%{public}u, totalOutputSize=%{public}zu",
+        app1Length, result->size());
+    return result;
+}
+
+std::vector<uint8_t> HdrJpegPackerHelper::SpliceUrnIntoJpeg(const sk_sp<SkData>& jpegData,
+    const std::vector<uint8_t>& urnMarker)
+{
+    std::vector<uint8_t> result;
+    bool cond = jpegData == nullptr || jpegData->data() == nullptr ||
+        jpegData->size() < JPEG_MARKER_TAG_SIZE ||
+        std::memcmp(JPEG_SOI_HEADER, jpegData->data(), JPEG_MARKER_TAG_SIZE) != 0 ||
+        urnMarker.empty();
+    CHECK_ERROR_RETURN_RET(cond, result);
+
+    result.reserve(jpegData->size() + urnMarker.size());
+    result.insert(result.end(), JPEG_SOI_HEADER, JPEG_SOI_HEADER + JPEG_MARKER_TAG_SIZE);
+    result.insert(result.end(), urnMarker.begin(), urnMarker.end());
+    result.insert(result.end(),
+        static_cast<const uint8_t*>(jpegData->data()) + JPEG_MARKER_TAG_SIZE,
+        static_cast<const uint8_t*>(jpegData->data()) + jpegData->size());
+    return result;
+}
+
 uint32_t HdrJpegPackerHelper::SpliceHdrStream(sk_sp<SkData>& baseImage, sk_sp<SkData>& gainmapImage,
-    SkWStream& output, HdrMetadata& metadata)
+    SkWStream& output, HdrMetadata& metadata, sk_sp<SkData> depthImage)
 {
     bool cond = (baseImage == nullptr || gainmapImage == nullptr || baseImage->data() == nullptr ||
         gainmapImage->data() == nullptr);
@@ -1562,13 +1633,21 @@ uint32_t HdrJpegPackerHelper::SpliceHdrStream(sk_sp<SkData>& baseImage, sk_sp<Sk
             gainmapISOMetadataPack.size() + gainmapHdrMediaTypeInfo.size();
     std::vector<uint8_t> baseISOInfo = PackBaseISOMarker();
     uint32_t baseVividApp8Size = GetBaseVividMarkerSize();
-    uint32_t baseMpfApp2Size = GetMpfMarkerSize();
+    uint32_t baseMpfApp2Size = JpegMpfPacker::GetMpfMarkerSize(
+        depthImage != nullptr ? JPEG_IMAGE_NUM_THREE : JPEG_IMAGE_NUM_TWO); // 3 images: base + gainmap + depth
     uint32_t baseSize = baseImage->size() + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
     uint32_t allAppSize = offset + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
     cond = (offset > baseSize || allAppSize > baseSize);
     CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_ENCODE_FAILED);
     std::vector<uint8_t> baseVividInfo = PackBaseVividMarker(baseSize, offset, allAppSize);
-    std::vector<uint8_t> mpfInfo = PackBaseMpfMarker(baseSize, gainmapSize, offset + baseVividApp8Size);
+
+    // MPF entry offsets are relative to the TIFF base (after FF E2 + length + "MPF\0")
+    // per CIPA DC-007 (MPF specification).
+    uint32_t depthSize = depthImage != nullptr ? static_cast<uint32_t>(depthImage->size()) : 0;
+    std::vector<uint8_t> mpfInfo = PackBaseMpfMarker(baseSize, gainmapSize, offset + baseVividApp8Size, depthSize);
+    cond = (mpfInfo.empty());
+    CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_ENCODE_FAILED);
+
     CHECK_ERROR_RETURN_RET_LOG(!output.write(baseVividInfo.data(), baseVividInfo.size()),
         ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write baseVividInfo failed");
     CHECK_ERROR_RETURN_RET_LOG(!output.write(mpfInfo.data(), mpfInfo.size()),
@@ -1592,7 +1671,71 @@ uint32_t HdrJpegPackerHelper::SpliceHdrStream(sk_sp<SkData>& baseImage, sk_sp<Sk
     CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes + JPEG_MARKER_TAG_SIZE,
         gainmapImage->size() - JPEG_MARKER_TAG_SIZE),
         ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmap image failed");
+
+    // write depth (if present)
+    if (depthImage != nullptr) {
+        const uint8_t* depthBytes = reinterpret_cast<const uint8_t*>(depthImage->data());
+        CHECK_ERROR_RETURN_RET_LOG(!output.write(depthBytes, depthImage->size()),
+            ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write depthBytes failed");
+    }
     return SUCCESS;
+}
+
+uint32_t HdrJpegPackerHelper::SpliceMpfJpegStream(sk_sp<SkData>& baseImage,
+    const std::vector<sk_sp<SkData>>& auxImages, SkWStream& output)
+{
+    bool cond = (baseImage == nullptr || baseImage->data() == nullptr ||
+        baseImage->size() < JPEG_MARKER_TAG_SIZE ||
+        std::memcmp(JPEG_SOI_HEADER, baseImage->data(), JPEG_MARKER_TAG_SIZE) != 0 ||
+        auxImages.empty());
+    CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_ENCODE_FAILED);
+    for (const auto& aux : auxImages) {
+        cond = (aux == nullptr || aux->data() == nullptr || aux->size() == 0);
+        CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_ENCODE_FAILED);
+    }
+
+    uint32_t offset = 0;
+    uint32_t jfifSize = 0;
+    cond = WriteJpegPreApp(baseImage, output, offset, jfifSize);
+    CHECK_ERROR_RETURN_RET(!cond, ERR_IMAGE_ENCODE_FAILED);
+
+    uint32_t baseSize = baseImage->size();
+    uint32_t imageNum = static_cast<uint32_t>(auxImages.size()) + 1; // base + aux images
+    uint32_t mpfApp2Size = JpegMpfPacker::GetMpfMarkerSize(imageNum);
+    const uint32_t MPF_OFFSET_BASE_SIZE = JPEG_MARKER_TAG_SIZE + JPEG_MARKER_LENGTH_SIZE + MPF_TAG_SIZE;
+
+    std::vector<SingleJpegImage> mpfImages;
+    // Per CIPA DC-007, the base Individual Image Size covers all bytes the base image occupies in
+    // the output, including the MPF APP2 segment inserted into it (same convention as SpliceHdrStream).
+    mpfImages.push_back({.offset = 0, .size = baseSize + mpfApp2Size});
+    cond = baseSize < offset + MPF_OFFSET_BASE_SIZE;
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_ENCODE_FAILED,
+        "SpliceMpfJpegStream invalid base image: baseSize=%{public}u, offset=%{public}u", baseSize, offset);
+    uint32_t auxOffset = baseSize - offset - MPF_OFFSET_BASE_SIZE + mpfApp2Size;
+    for (const auto& aux : auxImages) {
+        mpfImages.push_back({.offset = auxOffset, .size = static_cast<uint32_t>(aux->size())});
+        auxOffset += static_cast<uint32_t>(aux->size());
+    }
+    std::vector<uint8_t> mpfInfo = JpegMpfPacker::PackMpfMarker(mpfImages);
+    cond = !output.write(mpfInfo.data(), mpfInfo.size());
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_ENCODE_FAILED, "SpliceMpfJpegStream write MPF marker failed");
+
+    const uint8_t* baseBytes = reinterpret_cast<const uint8_t*>(baseImage->data());
+    cond = !output.write(baseBytes + offset, baseImage->size() - offset);
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_ENCODE_FAILED, "SpliceMpfJpegStream write base image failed");
+
+    for (const auto& aux : auxImages) {
+        cond = !output.write(aux->data(), aux->size());
+        CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_ENCODE_FAILED, "SpliceMpfJpegStream write aux image failed");
+    }
+    return SUCCESS;
+}
+
+uint32_t HdrJpegPackerHelper::SpliceSdrDepthStream(sk_sp<SkData>& baseImage, sk_sp<SkData>& depthImage,
+    SkWStream& output)
+{
+    std::vector<sk_sp<SkData>> auxImages = {depthImage};
+    return SpliceMpfJpegStream(baseImage, auxImages, output);
 }
 
 bool HdrHeifPackerHelper::PackIT35Info(HdrMetadata& metadata, std::vector<uint8_t>& info)

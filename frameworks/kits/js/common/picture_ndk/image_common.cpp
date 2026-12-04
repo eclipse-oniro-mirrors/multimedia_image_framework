@@ -22,6 +22,7 @@
 #include "rfdatab_metadata.h"
 #include "image_log.h"
 #include "gif_metadata.h"
+#include "xmp_metadata.h"
 #include "securec.h"
 #include "common_utils.h"
 #ifdef __cplusplus
@@ -42,6 +43,8 @@ Image_ErrorCode OH_PictureMetadata_Create(Image_MetadataType metadataType, OH_Pi
         exifMetadata->CreateExifdata();
     } else if (metadataType == FRAGMENT_METADATA) {
         metadataPtr = std::make_shared<OHOS::Media::FragmentMetadata>();
+    } else if (metadataType == IMAGE_XMP_METADATA) {
+        metadataPtr = std::make_shared<OHOS::Media::XMPMetadata>();
     } else if (OHOS::Media::ImageUtils::isBlobMetadataType(type)) {
         metadataPtr = std::make_shared<OHOS::Media::BlobMetadata>(type);
     } else if (metadataType == GIF_METADATA) {

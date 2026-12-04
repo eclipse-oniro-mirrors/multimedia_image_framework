@@ -105,6 +105,8 @@ const std::map<AuxiliaryPictureType, std::string> HEIF_AUXTTYPE_ID_MAP = {
     {AuxiliaryPictureType::PAN_MAP, HEIF_AUXTTYPE_ID_PAN_MAP},
     {AuxiliaryPictureType::PAN_GAINMAP, HEIF_AUXTTYPE_ID_PAN_GAINMAP},
     {AuxiliaryPictureType::LHDR_GAINMAP, HEIF_AUXTTYPE_ID_LHDR_GAINMAP},
+    {AuxiliaryPictureType::DEPTH_IMAGE, HEIF_AUXTTYPE_ID_DEPTH_IMAGE},
+    {AuxiliaryPictureType::LINEAR_IMAGE, HEIF_AUXTTYPE_ID_LINEAR_IMAGE},
 };
 
 #if !defined(CROSS_PLATFORM)
@@ -284,6 +286,8 @@ bool HeifDecoderImpl::CheckAuxiliaryMap(AuxiliaryPictureType type)
         case AuxiliaryPictureType::PAN_MAP:
         case AuxiliaryPictureType::PAN_GAINMAP:
         case AuxiliaryPictureType::LHDR_GAINMAP:
+        case AuxiliaryPictureType::DEPTH_IMAGE:
+        case AuxiliaryPictureType::LINEAR_IMAGE:
             auxiliaryImage_ = parser_->GetAuxiliaryMapImage(iter->second);
             break;
         case AuxiliaryPictureType::THUMBNAIL:
@@ -298,6 +302,44 @@ bool HeifDecoderImpl::CheckAuxiliaryMap(AuxiliaryPictureType type)
     CHECK_ERROR_RETURN_RET_LOG(!auxiliaryImage_, false, "Auxiliary map type that does not exist");
 
     return true;
+}
+
+bool HeifDecoderImpl::GetHeifXmpMetadata(std::vector<uint8_t>& xmpData)
+{
+    CHECK_ERROR_RETURN_RET_LOG(!parser_, false, "Heif parser is nullptr.");
+    CHECK_ERROR_RETURN_RET_LOG(!primaryImage_, false, "Primary image is nullptr.");
+    auto xmpMeta = parser_->ExtractXmpMetadata(primaryImage_);
+    CHECK_ERROR_RETURN_RET_LOG(!xmpMeta, false, "XMP metadata not found.");
+    CHECK_ERROR_RETURN_RET_LOG(xmpMeta->mData.empty(), false, "XMP metadata data is empty.");
+    xmpData = xmpMeta->mData;
+    return true;
+}
+
+bool HeifDecoderImpl::GetHeifAuxiliaryXmpMetadata(AuxiliaryPictureType type, std::vector<uint8_t>& xmpData)
+{
+    CHECK_ERROR_RETURN_RET_LOG(!parser_, false, "Heif parser is nullptr.");
+    auto iter = HEIF_AUXTTYPE_ID_MAP.find(type);
+    CHECK_ERROR_RETURN_RET_LOG(iter == HEIF_AUXTTYPE_ID_MAP.end(), false, "Invalid auxiliary picture type.");
+    std::shared_ptr<HeifImage> auxImage;
+    if (type == AuxiliaryPictureType::GAINMAP) {
+        auxImage = parser_->GetGainmapImage();
+    } else {
+        auxImage = parser_->GetAuxiliaryMapImage(iter->second);
+    }
+    CHECK_ERROR_RETURN_RET_LOG(!auxImage, false, "Auxiliary image not found.");
+    auto xmpMeta = parser_->ExtractXmpMetadata(auxImage);
+    CHECK_ERROR_RETURN_RET_LOG(!xmpMeta, false, "XMP metadata not found in auxiliary image.");
+    CHECK_ERROR_RETURN_RET_LOG(xmpMeta->mData.empty(), false, "XMP metadata data is empty.");
+    xmpData = xmpMeta->mData;
+    return true;
+}
+
+bool HeifDecoderImpl::IsAuxiliaryMapMimeItem()
+{
+    CHECK_ERROR_RETURN_RET_LOG(!auxiliaryImage_, false, "Auxiliary image is nullptr.");
+    CHECK_ERROR_RETURN_RET_LOG(!parser_, false, "Heif parser is nullptr.");
+    auto itemType = parser_->GetItemType(auxiliaryImage_->GetItemId());
+    return itemType == "mime";
 }
 
 bool HeifDecoderImpl::setAuxiliaryMap(AuxiliaryPictureType type)

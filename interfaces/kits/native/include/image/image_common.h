@@ -409,7 +409,21 @@ typedef enum {
      *
      * @since 26.0.0
      */
-    DFXDATA_METADATA = 13
+    DFXDATA_METADATA = 13,
+
+    /**
+     * XMP metadata.
+     *
+     * @since 26.1.0
+     */
+    IMAGE_XMP_METADATA = 22,
+
+    /**
+     * RfDataC metadata.
+     *
+     * @since 26.1.0
+     */
+    IMAGE_RFDATAC_METADATA = 24
 } Image_MetadataType;
 
 #ifndef CROSS_PLATFORM

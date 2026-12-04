@@ -37,6 +37,7 @@
 #include "image_common.h"
 #ifndef CROSS_PLATFORM
 #include "image_source_native.h"
+#include "picture_native.h"
 #endif
 #include "pixelmap_native.h"
 
@@ -239,6 +240,33 @@ Image_ErrorCode OH_PackingOptions_SetNeedsPackDfxData(OH_PackingOptions *options
     bool needsPackDfxData);
 
 /**
+ * @brief Obtains the **needsPackXMP** parameter in the OH_PackingOptions struct.
+ *
+ * When set to true, XMP metadata from Picture/AuxiliaryPicture will be packed into JPEG APP1 marker.
+ * @param options Pointer to an OH_PackingOptions struct.
+ * @param needsPackXMP Whether to pack XMP metadata. The values include **true** (yes) and **false** (no).
+ * @return {@link Image_ErrorCode} IMAGE_SUCCESS - if the operation is successful.
+ *     <br>{@link Image_ErrorCode} IMAGE_PACKER_INVALID_PARAMETER - if options or needsPackXMP is nullptr.
+ * @since 26.1.0
+ */
+Image_ErrorCode OH_PackingOptions_GetNeedsPackXMP(OH_PackingOptions *options,
+    bool *needsPackXMP);
+
+/**
+ * @brief Sets the **needsPackXMP** parameter in the OH_PackingOptions struct.
+ *
+ * When set to true, XMP metadata from Picture/AuxiliaryPicture will be packed into JPEG APP1 marker.
+ * The default value is **false** (XMP metadata is not packed).
+ * @param options Pointer to an OH_PackingOptions struct.
+ * @param needsPackXMP Whether to pack XMP metadata. The values include **true** (yes) and **false** (no).
+ * @return {@link Image_ErrorCode} IMAGE_SUCCESS - if the operation is successful.
+ *     <br>{@link Image_ErrorCode} IMAGE_PACKER_INVALID_PARAMETER - if options is nullptr.
+ * @since 26.1.0
+ */
+Image_ErrorCode OH_PackingOptions_SetNeedsPackXMP(OH_PackingOptions *options,
+    bool needsPackXMP);
+
+/**
  * @brief Sets the C2PA data size in the OH_PackingOptions struct. The default value is 0, indicating no reserved space
  * is added.
  * @systemapi
@@ -260,6 +288,34 @@ Image_ErrorCode OH_PackingOptions_SetC2paDataSize(OH_PackingOptions *options, ui
  * @since 26.1.0
  */
 Image_ErrorCode OH_PackingOptions_GetC2paDataSize(OH_PackingOptions *options, uint32_t *c2paDataSize);
+
+/**
+ * @brief Set quality for a specific auxiliary picture type in the OH_PackingOptions struct.
+ *
+ * When the auxiliary picture type is not set, the main quality is used.
+ * @param options Pointer to an OH_PackingOptions struct.
+ * @param auxiliaryPictureType The auxiliary picture type {@link Image_AuxiliaryPictureType}.
+ * @param quality Quality value 0-100.
+ * @return {@link Image_ErrorCode} IMAGE_SUCCESS - if the operation is successful.
+ *     <br>{@link Image_ErrorCode} IMAGE_PACKER_INVALID_PARAMETER - if options is nullptr or quality > 100.
+ * @since 26.1.0
+ */
+Image_ErrorCode OH_PackingOptions_SetAuxiliaryPictureQuality(OH_PackingOptions *options,
+    Image_AuxiliaryPictureType auxiliaryPictureType, uint32_t quality);
+
+/**
+ * @brief Get quality for a specific auxiliary picture type from the OH_PackingOptions struct.
+ *
+ * @param options Pointer to an OH_PackingOptions struct.
+ * @param auxiliaryPictureType The auxiliary picture type {@link Image_AuxiliaryPictureType}.
+ * @param quality Pointer to the quality value obtained.
+ * @return {@link Image_ErrorCode} IMAGE_SUCCESS - if the operation is successful.
+ *     <br>{@link Image_ErrorCode} IMAGE_PACKER_INVALID_PARAMETER - if options/quality is nullptr,
+ *     or the auxiliaryPictureType is not set.
+ * @since 26.1.0
+ */
+Image_ErrorCode OH_PackingOptions_GetAuxiliaryPictureQuality(OH_PackingOptions *options,
+    Image_AuxiliaryPictureType auxiliaryPictureType, uint32_t *quality);
 
 /**
  * @brief Set Loop number for PackingOptions struct.

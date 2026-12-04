@@ -160,6 +160,8 @@ void PixelYuvExt::scale(float xAxis, float yAxis, const AntiAliasingOption &opti
 uint32_t PixelYuvExt::Scale(float xAxis, float yAxis, AntiAliasingOption option)
 {
     CHECK_ERROR_RETURN_RET_LOG(xAxis == 0 || yAxis == 0, ERR_IMAGE_INVALID_PARAMETER, "Invalid scale ratio: 0");
+    CHECK_ERROR_RETURN_RET_LOG(imageInfo_.pixelFormat == PixelFormat::Y8, ERR_IMAGE_DATA_UNSUPPORT,
+        "scale is not supported for Y8");
     if (xAxis == 1 && yAxis == 1) {
         IMAGE_LOGI("No need to scale.");
         return SUCCESS;
@@ -217,6 +219,8 @@ void PixelYuvExt::scale(int32_t dstW, int32_t dstH, const AntiAliasingOption &op
 uint32_t PixelYuvExt::Scale(int32_t dstW, int32_t dstH, AntiAliasingOption option)
 {
     ImageTrace imageTrace("PixelMap scale");
+    CHECK_ERROR_RETURN_RET_LOG(imageInfo_.pixelFormat == PixelFormat::Y8, ERR_IMAGE_DATA_UNSUPPORT,
+        "scale is not supported for Y8");
     IMAGE_LOGI("%{public}s (%{public}d, %{public}d)", __func__, dstW, dstH);
     ImageUtils::DumpPixelMapIfDumpEnabled(*this, std::string("before_") + __func__);
     ImageInfo imageInfo;
@@ -330,6 +334,8 @@ uint32_t PixelYuvExt::Flip(bool xAxis, bool yAxis)
         return SUCCESS;
     }
     CHECK_ERROR_RETURN_RET(!IsYuvFormat(), ERR_IMAGE_DATA_UNSUPPORT);
+    CHECK_ERROR_RETURN_RET_LOG(imageInfo_.pixelFormat == PixelFormat::Y8, ERR_IMAGE_DATA_UNSUPPORT,
+        "flip is not supported for Y8");
     ImageInfo imageInfo;
     GetImageInfo(imageInfo);
 

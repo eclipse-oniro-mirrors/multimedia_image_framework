@@ -76,6 +76,7 @@
 #include "image_dfx.h"
 #include "image_handle.h"
 #include "xmp_metadata_accessor_factory.h"
+#include "xmp_metadata.h"
 #include "image_memory_limit_constants.h"
 #ifdef IMAGE_PURGEABLE_PIXELMAP
 #include "purgeable_ashmem.h"
@@ -6218,6 +6219,34 @@ static void HandleErrorCode(const std::string &encodedFormat, uint32_t &errorCod
     }
 }
 
+static void DecodeHeifXmpMetadata(std::set<MetadataType> &metadataTypes, std::unique_ptr<Picture> &picture,
+    AbsImageDecoder *decoder, uint32_t &errorCode)
+{
+    if (metadataTypes.find(MetadataType::XMP) == metadataTypes.end()) {
+        return;
+    }
+    if (picture == nullptr || decoder == nullptr) {
+        IMAGE_LOGE("DecodeHeifXmpMetadata: picture or decoder is invalid");
+        errorCode = ERR_IMAGE_DATA_ABNORMAL;
+        return;
+    }
+    std::vector<uint8_t> xmpData;
+    bool ret = decoder->GetHeifXmpMetadata(xmpData);
+    if (!ret || xmpData.empty()) {
+        IMAGE_LOGD("DecodeHeifXmpMetadata: no xmp data found in heif main image");
+        return;
+    }
+    auto xmpMetadata = std::make_shared<XMPMetadata>();
+    uint32_t setRet = xmpMetadata->SetBlob(xmpData.data(), xmpData.size());
+    if (setRet != SUCCESS) {
+        IMAGE_LOGE("DecodeHeifXmpMetadata: SetBlob failed: %{public}u", setRet);
+        errorCode = setRet;
+        return;
+    }
+    uint32_t setMdRet = picture->SetMetadata(MetadataType::XMP, xmpMetadata);
+    CHECK_ERROR_PRINT_LOG(setMdRet != SUCCESS, "DecodeHeifXmpMetadata: set xmp metadata failed");
+}
+
 std::unique_ptr<Picture> ImageSource::CreatePicture(const DecodingOptionsForPicture &opts, uint32_t &errorCode)
 {
     ImageInfo info;
@@ -6249,6 +6278,7 @@ std::unique_ptr<Picture> ImageSource::CreatePicture(const DecodingOptionsForPict
     if (info.encodedFormat == IMAGE_HEIF_FORMAT || info.encodedFormat == IMAGE_HEIC_FORMAT) {
         DecodeHeifAuxiliaryPictures(auxTypes, picture, errorCode, downSamplingScaleFactor);
         DecodeHeifBlobMetadatas(picture, metadataTypes, info, errorCode);
+        DecodeHeifXmpMetadata(metadataTypes, picture, mainDecoder_.get(), errorCode);
     } else if (info.encodedFormat == IMAGE_JPEG_FORMAT) {
         DecodeJpegExtendInfo(auxTypes, metadataTypes, picture, errorCode, downSamplingScaleFactor);
         SetJfifMetadataForPicture(picture);
@@ -6294,6 +6324,23 @@ void ImageSource::SetHdrMetadataForPicture(std::unique_ptr<Picture> &picture)
     SetXmageMetadataToGainmap(gainmapSptr);
 }
 
+static void SetHeifAuxiliaryXmpMetadata(AbsImageDecoder *decoder, AuxiliaryPictureType auxType,
+    std::shared_ptr<AuxiliaryPicture> &auxiliaryPicture)
+{
+    std::vector<uint8_t> auxXmpData;
+    bool auxXmpRet = decoder->GetHeifAuxiliaryXmpMetadata(auxType, auxXmpData);
+    IMAGE_LOGI("SetHeifAuxiliaryXmpMetadata: auxType=%{public}d ret=%{public}d, xmpData size=%{public}zu",
+        auxType, auxXmpRet, auxXmpData.size());
+    bool cond = !auxXmpRet || auxXmpData.empty();
+    CHECK_ERROR_RETURN_LOG(cond, "SetHeifAuxiliaryXmpMetadata: no xmp data for auxType=%{public}d", auxType);
+    auto auxXmpMeta = std::make_shared<XMPMetadata>();
+    uint32_t setRet = auxXmpMeta->SetBlob(auxXmpData.data(), auxXmpData.size());
+    cond = setRet != SUCCESS;
+    CHECK_ERROR_RETURN_LOG(cond, "SetHeifAuxiliaryXmpMetadata: SetBlob failed: %{public}u", setRet);
+    auxiliaryPicture->SetMetadata(MetadataType::XMP, auxXmpMeta);
+    IMAGE_LOGI("SetHeifAuxiliaryXmpMetadata: auxType=%{public}d SetMetadata(XMP) success", auxType);
+}
+
 void ImageSource::DecodeHeifAuxiliaryPictures(const std::set<AuxiliaryPictureType> &auxTypes,
     std::unique_ptr<Picture> &picture, uint32_t &errorCode, const DownSamplingScaleFactor& downSamplingScaleFactor)
 {
@@ -6324,17 +6371,17 @@ void ImageSource::DecodeHeifAuxiliaryPictures(const std::set<AuxiliaryPictureTyp
         if (auxiliaryPicture == nullptr || auxiliaryPicture->GetContentPixel() == nullptr) {
             IMAGE_LOGE("Generate heif auxiliary picture failed! Type: %{public}d, errorCode: %{public}d",
                 auxType, errorCode);
-        } else {
-            AuxiliaryPictureInfo auxiliaryPictureInfo = auxiliaryPicture->GetAuxiliaryPictureInfo();
-            auxiliaryPicture->SetAuxiliaryPictureInfo(auxiliaryPictureInfo);
-            auxiliaryPicture->GetContentPixel()->SetEditable(true);
-            picture->SetAuxiliaryPicture(auxiliaryPicture);
+            continue;
         }
+        AuxiliaryPictureInfo auxiliaryPictureInfo = auxiliaryPicture->GetAuxiliaryPictureInfo();
+        auxiliaryPicture->SetAuxiliaryPictureInfo(auxiliaryPictureInfo);
+        auxiliaryPicture->GetContentPixel()->SetEditable(true);
+        picture->SetAuxiliaryPicture(auxiliaryPicture);
+        SetHeifAuxiliaryXmpMetadata(mainDecoder_.get(), auxType, auxiliaryPicture);
     }
 }
 
-static JpegExtendInfo ParsingJpegExtendInfo(uint8_t *stream, uint32_t streamSize,
-    std::set<AuxiliaryPictureType> &auxTypes, ImageHdrType hdrType)
+static JpegExtendInfo ParsingJpegExtendInfo(uint8_t *stream, uint32_t streamSize)
 {
     ImageTrace imageTrace("%s", __func__);
     JpegExtendInfo result;
@@ -6342,22 +6389,98 @@ static JpegExtendInfo ParsingJpegExtendInfo(uint8_t *stream, uint32_t streamSize
     CHECK_ERROR_RETURN_RET_LOG(cond, result, "No source stream when parsing JPEG extend info");
     auto jpegMpfParser = std::make_unique<JpegMpfParser>();
     jpegMpfParser->ParsingExtendInfo(stream, streamSize, false);
-    if (hdrType > ImageHdrType::SDR) {
-        uint32_t gainmapStreamSize = streamSize;
-        for (auto &image : jpegMpfParser->images_) {
-            gainmapStreamSize = std::min(gainmapStreamSize, image.offset);
+    auto mpfParser = std::make_unique<JpegMpfParser>();
+    uint32_t mpfOffset = 0;
+    bool mpfParsed = false;
+    uint32_t scanFrom = 0;
+    while (!mpfParsed && scanFrom < streamSize &&
+        mpfParser->CheckMpfOffset(stream + scanFrom, streamSize - scanFrom, mpfOffset)) {
+        mpfOffset += scanFrom;
+        scanFrom = mpfOffset + 1;
+        mpfParsed = mpfParser->Parsing(stream + mpfOffset, streamSize - mpfOffset);
+    }
+    constexpr uint32_t MPF_TAG_SIZE = 4;
+    if (mpfParsed) {
+        // MPF entry offsets are relative to TIFF base (after "MPF\0") per CIPA DC-007.
+        // Both SDR (SpliceMpfJpegStream) and HDR (SpliceHdrStream) use this convention.
+        uint32_t mpfTiffBase = mpfOffset + MPF_TAG_SIZE;
+        for (size_t i = 1; i < mpfParser->images_.size(); i++) {
+            auto &entry = mpfParser->images_[i];
+            if (entry.size == 0 || entry.offset == 0 ||
+                mpfTiffBase > UINT32_MAX - entry.offset) {
+                continue;
+            }
+            uint32_t absOffset = mpfTiffBase + entry.offset;
+            if (absOffset > streamSize || ImageUtils::HasOverflowed(absOffset, entry.size) ||
+                absOffset + entry.size > streamSize) {
+                continue;
+            }
+            AuxiliaryPictureType auxType = JpegMpfParser::ParseXmpApp1Type(stream + absOffset, entry.size);
+            if (auxType == AuxiliaryPictureType::NONE) {
+                auxType = JpegMpfParser::ParseUrnApp2Type(stream + absOffset, entry.size);
+            }
+            if (auxType == AuxiliaryPictureType::NONE) {
+                continue;
+            }
+            jpegMpfParser->images_.push_back(SingleJpegImage{
+                .offset = absOffset, .size = entry.size, .auxType = auxType, .auxTagName = "",
+            });
         }
-        SingleJpegImage gainmapImage = {
-            .offset = 0,
-            .size = gainmapStreamSize,
-            .auxType = AuxiliaryPictureType::GAINMAP,
-            .auxTagName = AUXILIARY_TAG_GAINMAP,
-        };
-        jpegMpfParser->images_.push_back(gainmapImage);
     }
     result.auxiliaryPictures = std::move(jpegMpfParser->images_);
     result.blobMetadatas = std::move(jpegMpfParser->blobMetadatas_);
     return result;
+}
+
+static void InjectJpegGainmapEntry(JpegExtendInfo &extendInfo, const StreamInfo &streamInfo)
+{
+    // HDR-dual JPEGs (CUVA/Vivid/ISO) describe the gainmap in their own APP markers, not in MPF.
+    // streamInfo.gainmapOffset (see HdrHelper::CheckHdrType) locates the appended gainmap JPEG;
+    // inject it so the Picture path composes the real gainmap, consistent with the CreatePixelMap
+    // HDR path (GetDecodeJpegStream). The size converges to the next auxiliary image to exclude
+    // any data appended after the gainmap (e.g. depth).
+    if (streamInfo.gainmapOffset == 0 || streamInfo.gainmapOffset >= streamInfo.size) {
+        return;
+    }
+    bool hasGainmap = false;
+    uint32_t gainmapStreamSize = streamInfo.size - streamInfo.gainmapOffset;
+    for (auto &image : extendInfo.auxiliaryPictures) {
+        if (image.auxType == AuxiliaryPictureType::GAINMAP) {
+            hasGainmap = true;
+            break;
+        }
+        if (image.offset > streamInfo.gainmapOffset) {
+            gainmapStreamSize = std::min(gainmapStreamSize, image.offset - streamInfo.gainmapOffset);
+        }
+    }
+    if (hasGainmap) {
+        return;
+    }
+    extendInfo.auxiliaryPictures.push_back(SingleJpegImage{
+        .offset = streamInfo.gainmapOffset,
+        .size = gainmapStreamSize,
+        .auxType = AuxiliaryPictureType::GAINMAP,
+        .auxTagName = AUXILIARY_TAG_GAINMAP,
+    });
+    IMAGE_LOGD("InjectJpegGainmapEntry: inject GAINMAP entry by gainmapOffset=%{public}u, size=%{public}u",
+        streamInfo.gainmapOffset, gainmapStreamSize);
+}
+
+static void DecodeJpegAuxiliaryXmp(std::shared_ptr<AuxiliaryPicture> &auxPicture,
+    std::unique_ptr<InputDataStream> &auxStream)
+{
+    CHECK_ERROR_RETURN((auxPicture == nullptr || auxStream == nullptr));
+    uint8_t *data = auxStream->GetDataPtr();
+    uint32_t size = auxStream->GetStreamSize();
+    bool cond = (data == nullptr || size == 0);
+    CHECK_ERROR_RETURN_LOG(cond, "DecodeJpegAuxiliaryXmp: invalid stream");
+    std::vector<uint8_t> xmpData;
+    bool ret = ImageUtils::ExtractXmpFromJpeg(data, size, xmpData);
+    CHECK_ERROR_RETURN((!ret || xmpData.empty()));
+    auto xmpMetadata = std::make_shared<XMPMetadata>();
+    uint32_t setRet = xmpMetadata->SetBlob(xmpData.data(), xmpData.size());
+    CHECK_ERROR_RETURN_LOG(setRet != SUCCESS, "DecodeJpegAuxiliaryXmp: SetBlob failed");
+    auxPicture->SetMetadata(MetadataType::XMP, xmpMetadata);
 }
 
 void DecodeJpegAuxiliaryPictures(JpegExtendInfo &extendInfo, std::set<AuxiliaryPictureType> &auxTypes,
@@ -6371,9 +6494,9 @@ void DecodeJpegAuxiliaryPictures(JpegExtendInfo &extendInfo, std::set<AuxiliaryP
             continue;
         }
         if (ImageUtils::HasOverflowed(auxInfo.offset, auxInfo.size)
-            || auxInfo.offset + auxInfo.size > streamInfo.GetCurrentSize()) {
+            || auxInfo.offset + auxInfo.size > streamInfo.size) {
             IMAGE_LOGW("Invalid auxType: %{public}d, offset: %{public}u, size: %{public}u, streamSize: %{public}u",
-                auxInfo.auxType, auxInfo.offset, auxInfo.size, streamInfo.GetCurrentSize());
+                auxInfo.auxType, auxInfo.offset, auxInfo.size, streamInfo.size);
             continue;
         }
         AuxiliaryPictureDecodeInfo auxiliaryPictureDecodeInfo;
@@ -6382,7 +6505,7 @@ void DecodeJpegAuxiliaryPictures(JpegExtendInfo &extendInfo, std::set<AuxiliaryP
         auxiliaryPictureDecodeInfo.type = auxInfo.auxType;
         IMAGE_LOGI("Jpeg auxiliary picture has found. Type: %{public}d", auxInfo.auxType);
         std::unique_ptr<InputDataStream> auxStream =
-            BufferSourceStream::CreateSourceStream((streamInfo.GetCurrentAddress() + auxInfo.offset), auxInfo.size);
+            BufferSourceStream::CreateSourceStream((streamInfo.buffer + auxInfo.offset), auxInfo.size);
         if (auxStream == nullptr) {
             IMAGE_LOGE("Create auxiliary stream fail, auxiliary offset is %{public}u", auxInfo.offset);
             continue;
@@ -6396,6 +6519,7 @@ void DecodeJpegAuxiliaryPictures(JpegExtendInfo &extendInfo, std::set<AuxiliaryP
             auxPictureInfo.jpegTagName = auxInfo.auxTagName;
             auxPicture->SetAuxiliaryPictureInfo(auxPictureInfo);
             auxPicture->GetContentPixel()->SetEditable(true);
+            DecodeJpegAuxiliaryXmp(auxPicture, auxStream);
             picture->SetAuxiliaryPicture(auxPicture);
         } else {
             IMAGE_LOGE("Generate jpeg auxiliary picture failed!, error: %{public}d", auxErrorCode);
@@ -6413,12 +6537,12 @@ static void DecodeJpegBlobMetadatas(JpegExtendInfo &extendInfo, std::set<Metadat
             continue;
         }
         if (ImageUtils::HasOverflowed(blobInfo.offset, blobInfo.size) ||
-            blobInfo.offset + blobInfo.size > streamInfo.GetCurrentSize()) {
+            blobInfo.offset + blobInfo.size > streamInfo.size) {
             IMAGE_LOGW("Invalid blob metadata: type=%{public}d, offset=%{public}u, size=%{public}u",
                        blobInfo.blobType, blobInfo.offset, blobInfo.size);
             continue;
         }
-        const uint8_t *begin = streamInfo.GetCurrentAddress() + blobInfo.offset;
+        const uint8_t *begin = streamInfo.buffer + blobInfo.offset;
         metadataMap[blobInfo.blobType].assign(begin, begin + blobInfo.size);
     }
  
@@ -6431,6 +6555,28 @@ static void DecodeJpegBlobMetadatas(JpegExtendInfo &extendInfo, std::set<Metadat
     }
 }
  
+static void DecodeJpegXmpMetadata(std::set<MetadataType> &metadataTypes, std::unique_ptr<Picture> &picture,
+    StreamInfo &streamInfo, uint32_t &errorCode)
+{
+    CHECK_ERROR_RETURN(metadataTypes.find(MetadataType::XMP) == metadataTypes.end());
+    if (picture == nullptr || streamInfo.buffer == nullptr || streamInfo.size == 0) {
+        IMAGE_LOGE("DecodeJpegXmpMetadata: picture or stream is invalid");
+        errorCode = ERR_IMAGE_DATA_ABNORMAL;
+        return;
+    }
+    std::vector<uint8_t> xmpData;
+    bool ret = ImageUtils::ExtractXmpFromJpeg(streamInfo.buffer, streamInfo.size, xmpData);
+    CHECK_ERROR_RETURN_LOG((!ret || xmpData.empty()), "DecodeJpegAuxiliaryXmp: no xmp data found in main");
+    auto xmpMetadata = std::make_shared<XMPMetadata>();
+    uint32_t setRet = xmpMetadata->SetBlob(xmpData.data(), xmpData.size());
+    if (setRet != SUCCESS) {
+        IMAGE_LOGW("DecodeJpegXmpMetadata: SetBlob failed: %{public}u", setRet);
+        return;
+    }
+    uint32_t setMdRet = picture->SetMetadata(MetadataType::XMP, xmpMetadata);
+    CHECK_ERROR_PRINT_LOG(setMdRet != SUCCESS, "DecodeJpegXmpMetadata: set xmp metadata failed");
+}
+
 void ImageSource::DecodeJpegExtendInfo(std::set<AuxiliaryPictureType> &auxTypes,
     std::set<MetadataType> &metadataTypes, std::unique_ptr<Picture> &picture, uint32_t &errorCode,
     const DownSamplingScaleFactor& downSamplingScaleFactor)
@@ -6438,19 +6584,22 @@ void ImageSource::DecodeJpegExtendInfo(std::set<AuxiliaryPictureType> &auxTypes,
     bool cond = (auxTypes.empty() && metadataTypes.empty());
     CHECK_ERROR_RETURN(cond);
     StreamInfo streamInfo;
-    if (!CheckJpegSourceStream(streamInfo) || streamInfo.buffer == nullptr || streamInfo.GetCurrentSize() == 0) {
+    if (!CheckJpegSourceStream(streamInfo) || streamInfo.buffer == nullptr || streamInfo.size == 0) {
         IMAGE_LOGE("Jpeg source stream is invalid!");
         errorCode = ERR_IMAGE_DATA_ABNORMAL;
         return;
     }
+    IMAGE_LOGD("DecodeJpegExtendInfo: streamInfo size=%{public}u, gainmapOffset=%{public}u, "
+        "sourceHdrType_=%{public}d",
+        streamInfo.size, streamInfo.gainmapOffset, static_cast<int>(sourceHdrType_));
     if (!picture || !picture->GetMainPixel()) {
         IMAGE_LOGE("%{public}s: picture or mainPixelMap is nullptr", __func__);
         errorCode = ERR_IMAGE_DATA_ABNORMAL;
         return;
     }
  
-    JpegExtendInfo extendInfo = ParsingJpegExtendInfo(
-        streamInfo.GetCurrentAddress(), streamInfo.GetCurrentSize(), auxTypes, sourceHdrType_);
+    JpegExtendInfo extendInfo = ParsingJpegExtendInfo(streamInfo.buffer, streamInfo.size);
+    InjectJpegGainmapEntry(extendInfo, streamInfo);
  
     MainPictureInfo mainPictureInfo;
     mainPictureInfo.hdrType = sourceHdrType_;
@@ -6469,6 +6618,7 @@ void ImageSource::DecodeJpegExtendInfo(std::set<AuxiliaryPictureType> &auxTypes,
     if (!metadataTypes.empty()) {
         DecodeJpegBlobMetadatas(extendInfo, metadataTypes, picture, errorCode, streamInfo);
     }
+    DecodeJpegXmpMetadata(metadataTypes, picture, streamInfo, errorCode);
 }
 
 bool ImageSource::CheckJpegSourceStream(StreamInfo &streamInfo)
@@ -6871,18 +7021,14 @@ static std::shared_ptr<FragmentMetadata> ParseJpegFragmentMetadata(std::unique_p
 
 static JpegExtendInfo JpegImageCheckAndUnpack(StreamInfo &streamInfo, ImageHdrType hdrType)
 {
-    JpegExtendInfo extendInfo;
-    std::set<AuxiliaryPictureType> auxTypes = ImageUtils::GetAllAuxiliaryPictureType();
-    extendInfo = ParsingJpegExtendInfo(
-        streamInfo.GetCurrentAddress(), streamInfo.GetCurrentSize(), auxTypes, hdrType);
-    return extendInfo;
+    return ParsingJpegExtendInfo(streamInfo.buffer, streamInfo.size);
 }
 
 uint32_t ImageSource::CreateFragmentMetadataByImageSource(ImageInfo info)
 {
     if (info.encodedFormat == IMAGE_JPEG_FORMAT) {
         StreamInfo streamInfo;
-        if (!CheckJpegSourceStream(streamInfo) || streamInfo.buffer == nullptr || streamInfo.GetCurrentSize() == 0) {
+        if (!CheckJpegSourceStream(streamInfo) || streamInfo.buffer == nullptr || streamInfo.size == 0) {
             IMAGE_LOGE("Source stream is invalid!");
             return ERR_IMAGE_SOURCE_DATA;
         }
@@ -6901,12 +7047,15 @@ uint32_t ImageSource::CreateFragmentMetadataByImageSource(ImageInfo info)
             IMAGE_LOGE("JPEG MPF parsing succeeded, but no FRAGMENT auxiliary picture was found.");
             return ERR_IMAGE_DATA_ABNORMAL;
         }
-        uint32_t totalOffset = (streamInfo.GetCurrentAddress() - streamInfo.buffer) + fragmentPicture->offset;
-        CHECK_ERROR_RETURN_RET_LOG(totalOffset > streamInfo.size, ERR_IMAGE_DATA_ABNORMAL,
-            "Offset out of range: %u > %u", totalOffset, streamInfo.size);
+        if (ImageUtils::HasOverflowed(fragmentPicture->offset, fragmentPicture->size) ||
+            fragmentPicture->offset + fragmentPicture->size > streamInfo.size) {
+            IMAGE_LOGE("Fragment offset out of range: offset=%{public}u, size=%{public}u, streamSize=%{public}u",
+                fragmentPicture->offset, fragmentPicture->size, streamInfo.size);
+            return ERR_IMAGE_DATA_ABNORMAL;
+        }
         std::unique_ptr<InputDataStream> auxStream =
-                BufferSourceStream::CreateSourceStream((streamInfo.GetCurrentAddress() + fragmentPicture->offset),
-                fragmentPicture->size);
+            BufferSourceStream::CreateSourceStream((streamInfo.buffer + fragmentPicture->offset),
+            fragmentPicture->size);
         auto fragmentMetadata = ParseJpegFragmentMetadata(auxStream);
         CHECK_ERROR_RETURN_RET(fragmentMetadata == nullptr, ERR_IMAGE_DATA_ABNORMAL);
         metadatas_[MetadataType::FRAGMENT] = fragmentMetadata;
@@ -7243,6 +7392,7 @@ std::shared_ptr<ImageMetadata> ImageSource::GetMetadata(MetadataType type, uint3
             return GetFragmentMetadata(errorCode);
         case MetadataType::XTSTYLE:
         case MetadataType::RFDATAB:
+        case MetadataType::RFDATAC:
             return GetBlobMetadata(type, errorCode);
         default:
             IMAGE_LOGE("Unsupported MetadataType");
@@ -7262,7 +7412,8 @@ std::vector<std::shared_ptr<ImageMetadata>> ImageSource::GetAllSupportedMetadata
         MetadataType::GIF,
         MetadataType::HEIFS,
         MetadataType::XTSTYLE,
-        MetadataType::RFDATAB
+        MetadataType::RFDATAB,
+        MetadataType::RFDATAC
     };
     std::vector<std::shared_ptr<ImageMetadata>> metadatas;
     for (const auto &type : allMetadataTypes) {

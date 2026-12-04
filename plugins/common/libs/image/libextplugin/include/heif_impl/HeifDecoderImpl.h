@@ -73,6 +73,9 @@ public:
     GridInfo GetGridInfo();
     std::shared_ptr<HeifImage> GetThumbnailImage();
     bool CheckAuxiliaryMap(Media::AuxiliaryPictureType type);
+    bool GetXmpMetadata(std::vector<uint8_t>& xmpData);
+    bool GetAuxiliaryXmpMetadata(Media::AuxiliaryPictureType type, std::vector<uint8_t>& xmpData);
+    bool IsAuxiliaryMapMimeItem();
     bool setAuxiliaryMap(Media::AuxiliaryPictureType type);
     bool getAuxiliaryMapInfo(HeifFrameInfo* frameInfo);
     bool decodeAuxiliaryMap();
@@ -80,6 +83,8 @@ public:
     void getFragmentMetadata(Media::Rect& fragmentMetadata);
     bool SwDecode(bool isSharedMemory = false, uint32_t index = 0, bool isAnimationDecode = false);
     void GetMetadataBlob(std::vector<uint8_t>& metadata, Media::MetadataType type);
+    bool GetHeifXmpMetadata(std::vector<uint8_t>& xmpData);
+    bool GetHeifAuxiliaryXmpMetadata(Media::AuxiliaryPictureType type, std::vector<uint8_t>& xmpData);
 
     void SetDecodeRegion(int32_t colCount, int32_t rowCount, int32_t left, int32_t top, size_t rowStride);
     bool IsHeifHasAlphaImage();
