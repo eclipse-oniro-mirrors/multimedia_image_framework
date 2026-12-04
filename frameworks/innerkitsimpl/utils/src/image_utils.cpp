@@ -3104,7 +3104,7 @@ bool ImageUtils::ExtractXmpFromJpeg(const uint8_t* jpegData, size_t jpegSize, st
     IMAGE_LOGD("ExtractXmpFromJpeg: scanning jpegSize=%{public}zu for XMP APP1 markers", jpegSize);
     // Need marker(2 bytes) + length field(2 bytes) to be fully readable: pos + 4 <= jpegSize
     constexpr size_t MARKER_HEADER_AND_LEN_SIZE = 1 + 1 + MARKER_LEN_FIELD;
-    size_t pos = MARKER_LEN_FIELD; // skip SOI (FF D8)
+    size_t pos = MARKER_LEN_FIELD;
     while (pos + MARKER_HEADER_AND_LEN_SIZE <= jpegSize) {
         if (jpegData[pos] != MARKER_FF) {
             IMAGE_LOGE("ExtractXmpFromJpeg: stopping at pos=%{public}zu, no FF marker", pos);
@@ -3137,9 +3137,7 @@ bool ImageUtils::ExtractXmpFromJpeg(const uint8_t* jpegData, size_t jpegSize, st
                 "ExtractXmpFromJpeg: invalid APPn length: %{public}u", len);
             pos = lenPos + len;
         } else {
-            break; 
-            // non-APP marker: stop scanning. Our encoder always places APP segments
-            // first; other producers' layouts are out of contract by design.
+            break;
         }
     }
     return false;
