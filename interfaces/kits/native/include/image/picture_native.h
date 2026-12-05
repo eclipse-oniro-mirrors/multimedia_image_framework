@@ -155,7 +155,7 @@ typedef enum {
      *
      * @since 26.1.0
      */
-    OH_IMAGE_NATIVE_MODULE_AUXILIARY_PICTURE_TYPE_DISPARITY_MAP = 13,
+    OH_IMAGE_NATIVEMODULE_AUXILIARY_PICTURE_TYPE_DISPARITY_MAP = 13,
 } Image_AuxiliaryPictureType;
 
 /**
