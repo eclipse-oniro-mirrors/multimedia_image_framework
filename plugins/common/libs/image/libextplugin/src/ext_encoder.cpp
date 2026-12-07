@@ -355,7 +355,9 @@ std::unique_ptr<Media::PixelMap> ExtEncoder::ConvertSingleYToNV12(const std::sha
     // NV12 PixelMap::GetRowStride() returns width * GetPixelBytes(NV12) == 2 * width,
     // which is not the Y-plane stride (width) nor matches the 1.5 * width * height
     // allocation. Use the framework YUV plane layout instead.
+#if !defined(CROSS_PLATFORM)
     ImageUtils::UpdateYUVDataInfo(*nv12PixelMap);
+#endif
     YUVDataInfo dstYuvInfo;
     nv12PixelMap->GetImageYUVInfo(dstYuvInfo);
     const uint32_t srcRowStride = GetSurfaceBufferYRowStride(srcPixelMap);

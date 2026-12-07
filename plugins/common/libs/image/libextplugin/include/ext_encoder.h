@@ -73,6 +73,8 @@ private:
     uint32_t DoHardWareEncode(SkWStream* skStream);
     bool HardwareEncode(SkWStream &skStream, bool needExif);
     bool HispeedEncode(SkWStream &skStream, Media::PixelMap* pixelMap, bool needExif, SkImageInfo info);
+    uint8_t GetAuxiliaryQuality(Media::AuxiliaryPictureType type);
+    std::unique_ptr<Media::PixelMap> ConvertSingleYToNV12(const std::shared_ptr<Media::PixelMap> &srcPixelMap);
 #ifdef USE_M133_SKIA
     bool SkEncodeImage(SkWStream* dst, const SkBitmap& src, SkEncodedImageFormat format, int quality);
 #endif
@@ -112,8 +114,6 @@ private:
     sk_sp<SkData> SpliceXmpIfPresent(sk_sp<SkData>& jpegData, std::shared_ptr<AuxiliaryPicture>& auxPicture);
     sk_sp<SkData> SpliceXmpByMetadata(sk_sp<SkData>& jpegData,
         std::shared_ptr<OHOS::Media::ImageMetadata>& metadata, const std::string& tag);
-    uint8_t GetAuxiliaryQuality(Media::AuxiliaryPictureType type);
-    std::unique_ptr<Media::PixelMap> ConvertSingleYToNV12(const std::shared_ptr<Media::PixelMap> &srcPixelMap);
     void WriteJpegAuxiliarySizeAndTag(uint32_t size, std::shared_ptr<AuxiliaryPicture>& auxPicture,
         SkWStream& skStream);
     bool ShouldGenerateThumbnail();
