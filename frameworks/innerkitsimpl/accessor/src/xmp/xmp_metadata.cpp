@@ -18,6 +18,7 @@
 #include "image_log.h"
 #include "media_errors.h"
 #include "securec.h"
+#include "securec.h"
 #include "xmp_helper.h"
 #include "xmp_metadata_impl.h"
 
@@ -29,6 +30,7 @@
 
 namespace {
 constexpr std::string_view COLON = ":";
+constexpr size_t HEIF_MAX_XMP_SIZE = 2 * 1024 * 1024;
 
 struct IteratorParams {
     SXMPMeta *meta = nullptr;
@@ -463,6 +465,181 @@ uint32_t XMPMetadata::SetBlob(const uint8_t *source, uint32_t bufferSize)
     IMAGE_LOGD("%{public}s success! bufferSize is %{public}u", __func__, bufferSize);
     return SUCCESS;
     XMP_CATCH_RETURN_CODE(ERR_XMP_SDK_EXCEPTION);
+}
+
+MetadataType XMPMetadata::GetType() const
+{
+    return MetadataType::XMP;
+}
+
+bool XMPMetadata::RemoveExifThumbnail()
+{
+    return false;
+}
+
+bool XMPMetadata::RemoveEntry(const std::string &key)
+{
+    return RemoveTag(key) == SUCCESS;
+}
+
+int XMPMetadata::GetValue(const std::string &key, std::string &value) const
+{
+    XMPTag tag;
+    uint32_t ret = const_cast<XMPMetadata*>(this)->GetTag(key, tag);
+    if (ret != SUCCESS) {
+        return static_cast<int>(ret);
+    }
+    value = tag.value;
+    return SUCCESS;
+}
+
+bool XMPMetadata::SetValue(const std::string &key, const std::string &value)
+{
+    return SetValue(key, XMPTagType::STRING, value) == SUCCESS;
+}
+
+const ImageMetadata::PropertyMapPtr XMPMetadata::GetAllProperties()
+{
+    ImageMetadata::PropertyMapPtr result = std::make_shared<ImageMetadata::PropertyMap>();
+    XMPEnumerateOptions options = { .isRecursive = false, .onlyQualifier = false };
+    EnumerateCallback callback = [&result](const std::string &path, const XMPTag &tag) -> bool {
+        result->insert(std::make_pair(path, tag.value));
+        return true;
+    };
+    uint32_t ret = EnumerateTags(callback, "", options);
+    if (ret != SUCCESS) {
+        IMAGE_LOGD("EnumerateTags failed with %{public}u, returning empty properties", ret);
+    }
+    return result;
+}
+
+std::shared_ptr<ImageMetadata> XMPMetadata::CloneMetadata()
+{
+    std::string xmpBlob;
+    uint32_t ret = GetBlob(xmpBlob);
+    if (ret != SUCCESS || xmpBlob.empty()) {
+        IMAGE_LOGE("CloneMetadata: GetBlob failed, ret: %{public}u", ret);
+        return nullptr;
+    }
+    auto cloned = std::make_shared<XMPMetadata>();
+    if (cloned == nullptr) {
+        IMAGE_LOGE("CloneMetadata: failed to create XMPMetadata");
+        return nullptr;
+    }
+    ret = cloned->SetBlob(reinterpret_cast<const uint8_t*>(xmpBlob.data()),
+        static_cast<uint32_t>(xmpBlob.size()));
+    if (ret != SUCCESS) {
+        IMAGE_LOGE("CloneMetadata: SetBlob failed, ret: %{public}u", ret);
+        return nullptr;
+    }
+    return cloned;
+}
+
+bool XMPMetadata::Marshalling(Parcel &parcel) const
+{
+    std::string xmpBlob;
+    uint32_t ret = const_cast<XMPMetadata*>(this)->GetBlob(xmpBlob);
+    if (ret != SUCCESS || xmpBlob.empty()) {
+        IMAGE_LOGE("Marshalling: GetBlob failed, ret: %{public}u", ret);
+        return false;
+    }
+    // Keep the write side consistent with Unmarshalling, which rejects blobs over HEIF_MAX_XMP_SIZE.
+    if (xmpBlob.size() > HEIF_MAX_XMP_SIZE) {
+        IMAGE_LOGE("Marshalling: xmp blob size %{public}zu exceeds limit %{public}zu", xmpBlob.size(),
+            HEIF_MAX_XMP_SIZE);
+        return false;
+    }
+    uint32_t size = static_cast<uint32_t>(xmpBlob.size());
+    if (!parcel.WriteBool(true)) {
+        IMAGE_LOGE("Marshalling: failed to write hasData flag");
+        return false;
+    }
+    if (!parcel.WriteUint32(size)) {
+        IMAGE_LOGE("Marshalling: failed to write size");
+        return false;
+    }
+    if (!parcel.WriteUnpadBuffer(xmpBlob.data(), size)) {
+        IMAGE_LOGE("Marshalling: failed to write buffer");
+        return false;
+    }
+    return true;
+}
+
+XMPMetadata *XMPMetadata::Unmarshalling(Parcel &parcel)
+{
+    bool hasData = false;
+    if (!parcel.ReadBool(hasData) || !hasData) {
+        return nullptr;
+    }
+    uint32_t size = 0;
+    if (!parcel.ReadUint32(size) || size == 0 || size > HEIF_MAX_XMP_SIZE) {
+        IMAGE_LOGE("Unmarshalling: invalid size");
+        return nullptr;
+    }
+    const uint8_t *data = parcel.ReadUnpadBuffer(static_cast<size_t>(size));
+    if (data == nullptr) {
+        IMAGE_LOGE("Unmarshalling: failed to read buffer");
+        return nullptr;
+    }
+    auto xmpMetadata = new(std::nothrow) XMPMetadata();
+    if (xmpMetadata == nullptr) {
+        IMAGE_LOGE("Unmarshalling: failed to create XMPMetadata");
+        return nullptr;
+    }
+    uint32_t ret = xmpMetadata->SetBlob(data, size);
+    if (ret != SUCCESS) {
+        IMAGE_LOGE("Unmarshalling: SetBlob failed, ret: %{public}u", ret);
+        delete xmpMetadata;
+        return nullptr;
+    }
+    return xmpMetadata;
+}
+
+uint32_t XMPMetadata::GetBlob(uint32_t bufferSize, uint8_t *dst)
+{
+    std::lock_guard<std::mutex> lock(blobMutex_);
+    CHECK_ERROR_RETURN_RET_LOG(dst == nullptr, ERR_IMAGE_INVALID_PARAMETER,
+        "%{public}s dst is nullptr", __func__);
+    std::string xmpBlob;
+    uint32_t ret = GetBlob(xmpBlob);
+    if (ret != SUCCESS || xmpBlob.empty()) {
+        IMAGE_LOGE("GetBlob(buffer): serialize failed, ret: %{public}u", ret);
+        return ret;
+    }
+    uint32_t blobSize = static_cast<uint32_t>(xmpBlob.size());
+    if (bufferSize < blobSize) {
+        IMAGE_LOGE("GetBlob(buffer): buffer too small (%{public}u < %{public}u)", bufferSize, blobSize);
+        return ERR_MEDIA_BUFFER_TOO_SMALL;
+    }
+    errno_t copyResult = memcpy_s(dst, bufferSize, xmpBlob.data(), blobSize);
+    CHECK_ERROR_RETURN_RET_LOG(copyResult != EOK, ERR_IMAGE_INVALID_PARAMETER,
+        "GetBlob(buffer): memcpy failed: %{public}d", copyResult);
+    return SUCCESS;
+}
+
+uint32_t XMPMetadata::GetBlobSize()
+{
+    std::lock_guard<std::mutex> lock(blobMutex_);
+    std::string xmpBlob;
+    uint32_t ret = GetBlob(xmpBlob);
+    if (ret != SUCCESS) {
+        IMAGE_LOGD("GetBlobSize: GetBlob failed, ret: %{public}u", ret);
+        return 0;
+    }
+    return static_cast<uint32_t>(xmpBlob.size());
+}
+
+uint8_t* XMPMetadata::GetBlobPtr()
+{
+    std::lock_guard<std::mutex> lock(blobMutex_);
+    std::string xmpBlob;
+    uint32_t ret = GetBlob(xmpBlob);
+    if (ret != SUCCESS || xmpBlob.empty()) {
+        IMAGE_LOGD("GetBlobPtr: GetBlob failed, ret: %{public}u", ret);
+        return nullptr;
+    }
+    cachedBlob_.assign(xmpBlob.begin(), xmpBlob.end());
+    return cachedBlob_.data();
 }
 } // namespace Media
 } // namespace OHOS

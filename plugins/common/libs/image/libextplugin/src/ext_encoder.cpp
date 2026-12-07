@@ -60,6 +60,7 @@
 #include "metadata_accessor_factory.h"
 #include "pixel_convert_adapter.h"
 #include "string_ex.h"
+#include "xmp_metadata.h"
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
 #include "surface_buffer.h"
 #include "v1_0/buffer_handle_meta_key_type.h"
@@ -202,6 +203,10 @@ static const std::map<AuxiliaryPictureType, HeifEncodeItemInfo> HEIF_AUX_PIC_INF
         { PAN_GAINMAP_ITEM_ID, PAN_GAINMAP_ITEM_NAME, HEIF_AUXTTYPE_ID_PAN_GAINMAP } },
     { AuxiliaryPictureType::LHDR_GAINMAP,
         { LHDR_GAINMAP_ITEM_ID, LHDR_GAINMAP_ITEM_NAME, HEIF_AUXTTYPE_ID_LHDR_GAINMAP } },
+    { AuxiliaryPictureType::DEPTH_IMAGE,
+        { DEPTH_IMAGE_ITEM_ID, DEPTH_IMAGE_ITEM_NAME, HEIF_AUXTTYPE_ID_DEPTH_IMAGE } },
+    { AuxiliaryPictureType::LINEAR_IMAGE,
+        { LINEAR_IMAGE_ITEM_ID, LINEAR_IMAGE_ITEM_NAME, HEIF_AUXTTYPE_ID_LINEAR_IMAGE } },
 #endif
 };
 
@@ -229,6 +234,8 @@ static const std::map<AuxiliaryPictureType, std::string> DEFAULT_AUXILIARY_TAG_M
     {AuxiliaryPictureType::PAN_GAINMAP, AUXILIARY_TAG_PAN_GAINMAP},
     {AuxiliaryPictureType::THUMBNAIL, AUXILIARY_TAG_THUMBNAIL},
     {AuxiliaryPictureType::LHDR_GAINMAP, AUXILIARY_TAG_LHDR_GAINMAP},
+    {AuxiliaryPictureType::DEPTH_IMAGE, AUXILIARY_TAG_DEPTH_IMAGE},
+    {AuxiliaryPictureType::LINEAR_IMAGE, AUXILIARY_TAG_LINEAR_IMAGE},
 };
 
 static const uint8_t NUM_2 = 2;
@@ -290,6 +297,114 @@ ExtEncoder::~ExtEncoder()
 {
 }
 
+// Resolve the Y-plane row stride of a single-Y source pixelmap. For DMA
+// sources created via AuxiliaryPicture::Create(SurfaceBuffer, ...) the
+// pixelmap's rowStride_ may default to width when SetImageInfo ran before the
+// DMA context was attached, so prefer the SurfaceBuffer's plane columnStride.
+static uint32_t GetSurfaceBufferYRowStride(const std::shared_ptr<Media::PixelMap> &srcPixelMap)
+{
+#if !defined(CROSS_PLATFORM)
+    if (srcPixelMap->GetAllocatorType() == Media::AllocatorType::DMA_ALLOC && srcPixelMap->GetFd() != nullptr) {
+        sptr<SurfaceBuffer> surfaceBuffer(reinterpret_cast<SurfaceBuffer*>(srcPixelMap->GetFd()));
+        if (surfaceBuffer != nullptr && surfaceBuffer->GetStride() > 0) {
+            IMAGE_LOGD("GetSurfaceBufferYRowStride: DMA sbStride=%{public}d, pixelMapRowStride=%{public}d",
+                surfaceBuffer->GetStride(), srcPixelMap->GetRowStride());
+            return static_cast<uint32_t>(surfaceBuffer->GetStride());
+        }
+        IMAGE_LOGW("GetSurfaceBufferYRowStride: DMA but invalid sb (sb=%{public}d, stride=%{public}d), "
+            "fallback to pixelMap rowStride=%{public}d",
+            surfaceBuffer == nullptr ? -1 : 0,
+            surfaceBuffer == nullptr ? -1 : surfaceBuffer->GetStride(),
+            srcPixelMap->GetRowStride());
+    }
+#endif
+    return static_cast<uint32_t>(srcPixelMap->GetRowStride());
+}
+
+// Convert single-plane Y (Y8/YUV_400) auxiliary map to NV12 for encoding.
+// Y plane is copied losslessly; UV plane is filled with 0x80 (neutral chroma)
+// so the downstream NV12 pipeline (JPEG/HEVC encoder) produces a grayscale
+// image whose Y plane carries the depth data. Mirrors the algorithm-side
+// ConvertYUV420toY which reads back only the Y plane.
+std::unique_ptr<Media::PixelMap> ExtEncoder::ConvertSingleYToNV12(const std::shared_ptr<Media::PixelMap> &srcPixelMap)
+{
+    CHECK_ERROR_RETURN_RET_LOG(srcPixelMap == nullptr, nullptr, "single-Y pixelmap is null");
+    ImageInfo srcInfo;
+    srcPixelMap->GetImageInfo(srcInfo);
+    bool cond = srcInfo.pixelFormat != Media::PixelFormat::Y8 &&
+        srcInfo.pixelFormat != Media::PixelFormat::YUV_400;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "src format %{public}d is not single-Y", srcInfo.pixelFormat);
+    uint32_t width = static_cast<uint32_t>(srcInfo.size.width);
+    uint32_t height = static_cast<uint32_t>(srcInfo.size.height);
+    const uint8_t *srcPixels = srcPixelMap->GetPixels();
+    cond = srcPixels == nullptr || width == 0 || height == 0;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "invalid single-Y pixels, width=%{public}u, height=%{public}u",
+        width, height);
+
+    Media::InitializationOptions opts;
+    opts.size = srcInfo.size;
+    opts.pixelFormat = Media::PixelFormat::NV12;
+    opts.srcPixelFormat = Media::PixelFormat::NV12;
+    opts.alphaType = Media::AlphaType::IMAGE_ALPHA_TYPE_OPAQUE;
+    opts.editable = false;
+    opts.useDMA = false;
+    auto nv12PixelMap = Media::PixelMap::Create(opts);
+    cond = nv12PixelMap == nullptr || nv12PixelMap->GetWritablePixels() == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "create NV12 pixelmap failed");
+
+    // NV12 PixelMap::GetRowStride() returns width * GetPixelBytes(NV12) == 2 * width,
+    // which is not the Y-plane stride (width) nor matches the 1.5 * width * height
+    // allocation. Use the framework YUV plane layout instead.
+#if !defined(CROSS_PLATFORM)
+    ImageUtils::UpdateYUVDataInfo(*nv12PixelMap);
+#endif
+    YUVDataInfo dstYuvInfo;
+    nv12PixelMap->GetImageYUVInfo(dstYuvInfo);
+    const uint32_t srcRowStride = GetSurfaceBufferYRowStride(srcPixelMap);
+    uint32_t srcBufferSize = static_cast<uint32_t>(srcPixelMap->GetByteCount());
+#if !defined(CROSS_PLATFORM)
+    if (srcPixelMap->GetAllocatorType() == Media::AllocatorType::DMA_ALLOC && srcPixelMap->GetFd() != nullptr) {
+        sptr<SurfaceBuffer> srcSurfaceBuffer(reinterpret_cast<SurfaceBuffer*>(srcPixelMap->GetFd()));
+        srcBufferSize = std::max(srcBufferSize, static_cast<uint32_t>(srcSurfaceBuffer->GetSize()));
+    }
+#endif
+    cond = srcRowStride < width || static_cast<uint64_t>(srcRowStride) * (height - 1) + width > srcBufferSize;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "ConvertSingleYToNV12 invalid source Y layout");
+    const uint32_t dstYStride = dstYuvInfo.yStride;
+    const uint32_t dstUvStride = dstYuvInfo.uvStride;
+    const uint32_t dstUvOffset = dstYuvInfo.uvOffset;
+    const uint32_t dstUvHeight = dstYuvInfo.uvHeight;
+    const uint32_t dstByteCount = static_cast<uint32_t>(nv12PixelMap->GetByteCount());
+    cond = dstYStride < width || dstUvStride < width || dstUvOffset < static_cast<uint64_t>(width) * height ||
+        static_cast<uint64_t>(dstUvOffset) + dstUvStride * dstUvHeight > dstByteCount;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "ConvertSingleYToNV12 invalid NV12 layout");
+    uint8_t *dstPixels = static_cast<uint8_t *>(nv12PixelMap->GetWritablePixels());
+    for (uint32_t row = 0; row < height; row++) {
+        cond = memcpy_s(dstPixels + row * dstYStride, dstYStride,
+            srcPixels + row * srcRowStride, width) != EOK;
+        CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "copy Y plane row %{public}u failed", row);
+    }
+    constexpr uint8_t NEUTRAL_UV = 0x80;
+    uint8_t *uvPlane = dstPixels + dstUvOffset;
+    for (uint32_t row = 0; row < dstUvHeight; row++) {
+        cond = memset_s(uvPlane + row * dstUvStride, dstUvStride, NEUTRAL_UV, dstUvStride) != EOK;
+        CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "fill UV plane row %{public}u failed", row);
+    }
+    return nv12PixelMap;
+}
+
+uint8_t ExtEncoder::GetAuxiliaryQuality(Media::AuxiliaryPictureType type)
+{
+    auto iter = opts_.auxiliaryPictureQuality.find(type);
+    if (iter != opts_.auxiliaryPictureQuality.end() && iter->second > 0) {
+        IMAGE_LOGI("GetAuxiliaryQuality: type=%{public}d, using auxiliaryPictureQuality=%{public}u",
+            type, iter->second);
+        return iter->second;
+    }
+    IMAGE_LOGD("GetAuxiliaryQuality: type=%{public}d, fallback to opts_.quality=%{public}u", type, opts_.quality);
+    return opts_.quality;
+}
+
 uint32_t ExtEncoder::StartEncode(OutputDataStream &outputStream, PlEncodeOptions &option)
 {
     output_ = &outputStream;
@@ -299,6 +414,9 @@ uint32_t ExtEncoder::StartEncode(OutputDataStream &outputStream, PlEncodeOptions
     // 编码入口信息已由 ImagePacker::StartPacking 输出，此处仅在 DEBUG 中保留插件侧参数。
     IMAGE_LOGD("[ExtEncoder]StartEncode format:%{public}s, quality:%{public}u",
         option.format.c_str(), option.quality);
+    for (const auto& [type, quality] : opts_.auxiliaryPictureQuality) {
+        IMAGE_LOGD("StartEncode: auxiliaryPictureQuality[type=%{public}d]=%{public}u", type, quality);
+    }
     return SUCCESS;
 }
 
@@ -1697,7 +1815,11 @@ std::shared_ptr<ImageItem> ExtEncoder::AssembleGainmapImageItem(sptr<SurfaceBuff
     item->isPrimary = false;
     item->isHidden = true;
     item->compressType = COMPRESS_TYPE_HEVC;
-    item->quality = opts.quality;
+    auto auxQIter = opts.auxiliaryPictureQuality.find(AuxiliaryPictureType::GAINMAP);
+    item->quality = (auxQIter != opts.auxiliaryPictureQuality.end() && auxQIter->second > 0) ?
+        auxQIter->second : opts.quality;
+    IMAGE_LOGD("AssembleGainmapImageItem: quality=%{public}u (auxQIter found=%{public}d, opts.quality=%{public}u)",
+        item->quality, auxQIter != opts.auxiliaryPictureQuality.end(), opts.quality);
     item->sharedProperties.fd = INVALID_FD;
     item->pixelSharedBuffer.fd = INVALID_FD;
     item->pixelBuffer = sptr<NativeBuffer>::MakeSptr(surfaceBuffer->GetBufferHandle());
@@ -1816,9 +1938,9 @@ uint32_t ExtEncoder::AssembleHeifThumbnail(std::vector<ImageItem>& inputImgs)
     auto thumbnail = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::THUMBNAIL);
     cond = !thumbnail || !thumbnail->GetContentPixel();
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s The thumbnail is nullptr", __func__);
-    HeifEncodeItemInfo itemInfo = GetHeifEncodeItemInfo(AuxiliaryPictureType::THUMBNAIL);
+    HeifEncodeItemInfo itemInfo = HEIF_AUX_PIC_INFO_MAPPING.at(AuxiliaryPictureType::THUMBNAIL);
 
-    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName);
+    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName, AuxiliaryPictureType::THUMBNAIL);
     bool sdrIsSRGB = thumbnail->GetContentPixel()->GetToSdrColorSpaceIsSRGB();
     SkImageInfo thumbnailInfo = GetSkInfo(thumbnail->GetContentPixel().get(), false, sdrIsSRGB);
 #ifdef USE_M133_SKIA
@@ -1852,58 +1974,98 @@ uint32_t ExtEncoder::AssembleHeifThumbnail(std::vector<ImageItem>& inputImgs)
     return SUCCESS;
 }
 
-uint32_t ExtEncoder::AssembleHeifAuxiliaryPicture(std::vector<ImageItem>& inputImgs, std::vector<ItemRef>& refs)
+uint32_t ExtEncoder::AssembleHeifAuxiliaryPicture(std::vector<ImageItem>& inputImgs, std::vector<ItemRef>& refs,
+    std::vector<MetaItem>& inputMetas)
 {
     ImageFuncTimer imageFuncTimer("%s enter", __func__);
     bool cond = !picture_;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "picture_ is nullptr");
-    if (picture_->HasAuxiliaryPicture(AuxiliaryPictureType::DEPTH_MAP) &&
-        AssembleHeifAuxiliaryNoncodingMap(inputImgs, AuxiliaryPictureType::DEPTH_MAP) == SUCCESS) {
-        AssembleAuxiliaryRefItem(AuxiliaryPictureType::DEPTH_MAP, refs);
-    }
-    if (picture_->HasAuxiliaryPicture(AuxiliaryPictureType::UNREFOCUS_MAP) &&
-        AssembleHeifUnrefocusMap(inputImgs) == SUCCESS) {
-        AssembleAuxiliaryRefItem(AuxiliaryPictureType::UNREFOCUS_MAP, refs);
-    }
-    if (picture_->HasAuxiliaryPicture(AuxiliaryPictureType::LINEAR_MAP) &&
-        AssembleHeifAuxiliaryNoncodingMap(inputImgs, AuxiliaryPictureType::LINEAR_MAP) == SUCCESS) {
-        AssembleAuxiliaryRefItem(AuxiliaryPictureType::LINEAR_MAP, refs);
-    }
-    if (picture_->HasAuxiliaryPicture(AuxiliaryPictureType::FRAGMENT_MAP) &&
-        AssembleHeifFragmentMap(inputImgs) == SUCCESS) {
-        AssembleAuxiliaryRefItem(AuxiliaryPictureType::FRAGMENT_MAP, refs);
-    }
     static constexpr AuxiliaryPictureType TARGET_AUX_TYPES[] = {
+        AuxiliaryPictureType::DEPTH_MAP, AuxiliaryPictureType::UNREFOCUS_MAP,
+        AuxiliaryPictureType::LINEAR_MAP, AuxiliaryPictureType::FRAGMENT_MAP,
         AuxiliaryPictureType::SNAP_MAP, AuxiliaryPictureType::SNAP_GAINMAP,
         AuxiliaryPictureType::PAN_MAP, AuxiliaryPictureType::PAN_GAINMAP,
-        AuxiliaryPictureType::LHDR_GAINMAP,
+        AuxiliaryPictureType::THUMBNAIL, AuxiliaryPictureType::LHDR_GAINMAP,
+        AuxiliaryPictureType::DEPTH_IMAGE, AuxiliaryPictureType::LINEAR_IMAGE,
     };
     for (auto type : TARGET_AUX_TYPES) {
         if (!picture_->HasAuxiliaryPicture(type)) {
             continue;
         }
-        if (AssembleHeifUltraPhotoMap(type, inputImgs) == SUCCESS) {
-            AssembleAuxiliaryRefItem(type, refs);
-        } else {
-            IMAGE_LOGE("%{public}s %{public}s assemble fail",
-                __func__, HEIF_AUX_PIC_INFO_MAPPING.at(type).itemName.c_str());
-        }
-    }
-    if (picture_->HasAuxiliaryPicture(AuxiliaryPictureType::THUMBNAIL) &&
-        (opts_.needsPackProperties != false || AssembleHeifThumbnail(inputImgs) == SUCCESS)) {
-        AssembleAuxiliaryRefItem(AuxiliaryPictureType::THUMBNAIL, refs);
+        ProcessHeifAuxiliary(type, inputImgs, refs, inputMetas);
     }
     return SUCCESS;
 }
 
-ImageItem ExtEncoder::InitAuxiliaryImageItem(uint32_t id, std::string itemName)
+void ExtEncoder::ProcessHeifAuxiliary(AuxiliaryPictureType type, std::vector<ImageItem>& inputImgs,
+    std::vector<ItemRef>& refs, std::vector<MetaItem>& inputMetas)
+{
+    CHECK_ERROR_RETURN_LOG(picture_ == nullptr, "picture_ is nullptr");
+    auto handleResult = [&](uint32_t result) {
+        if (result == SUCCESS) {
+            AssembleAuxiliaryRefItem(type, refs);
+            TryInjectAuxiliaryXmp(type, inputImgs, inputMetas, refs);
+        } else {
+            IMAGE_LOGE("%{public}s auxiliaryPictureType:%{public}d assemble fail", __func__, type);
+        }
+    };
+    switch (type) {
+        case AuxiliaryPictureType::DEPTH_MAP:
+        case AuxiliaryPictureType::LINEAR_MAP:
+            handleResult(AssembleHeifAuxiliaryNoncodingMap(inputImgs, type));
+            break;
+        case AuxiliaryPictureType::DEPTH_IMAGE:
+        case AuxiliaryPictureType::LINEAR_IMAGE:
+            handleResult(AssembleHeifDepthOrLinearMap(inputImgs, type));
+            break;
+        case AuxiliaryPictureType::UNREFOCUS_MAP:
+            handleResult(AssembleHeifUnrefocusMap(inputImgs));
+            break;
+        case AuxiliaryPictureType::FRAGMENT_MAP:
+            handleResult(AssembleHeifFragmentMap(inputImgs));
+            break;
+        case AuxiliaryPictureType::THUMBNAIL:
+            handleResult(opts_.needsPackProperties ? AssembleHeifThumbnail(inputImgs) : ERR_IMAGE_INVALID_PARAMETER);
+            break;
+        case AuxiliaryPictureType::SNAP_MAP:
+        case AuxiliaryPictureType::SNAP_GAINMAP:
+        case AuxiliaryPictureType::PAN_MAP:
+        case AuxiliaryPictureType::PAN_GAINMAP:
+        case AuxiliaryPictureType::LHDR_GAINMAP:
+            if (AssembleHeifUltraPhotoMap(type, inputImgs) == SUCCESS) {
+                AssembleAuxiliaryRefItem(type, refs);
+                TryInjectAuxiliaryXmp(type, inputImgs, inputMetas, refs);
+            } else {
+                IMAGE_LOGE("%{public}s %{public}s assemble fail",
+                    __func__, HEIF_AUX_PIC_INFO_MAPPING.at(type).itemName.c_str());
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+void ExtEncoder::TryInjectAuxiliaryXmp(AuxiliaryPictureType type, std::vector<ImageItem>& inputImgs,
+    std::vector<MetaItem>& inputMetas, std::vector<ItemRef>& refs)
+{
+    if (!opts_.needsPackXMP || inputImgs.empty()) {
+        return;
+    }
+    auto auxPicture = picture_->GetAuxiliaryPicture(type);
+    CHECK_ERROR_RETURN_LOG(auxPicture == nullptr, "auxPicture is nullptr");
+    uint32_t auxItemId = HEIF_AUX_PIC_INFO_MAPPING.at(type).itemId;
+    AssembleAuxiliaryXmpMetaItem(auxPicture, auxItemId, inputMetas, refs);
+}
+
+ImageItem ExtEncoder::InitAuxiliaryImageItem(uint32_t id, std::string itemName,
+    Media::AuxiliaryPictureType auxType)
 {
     ImageItem item;
     item.id = id;
     item.itemName = itemName;
     item.isPrimary = false;
     item.isHidden = true;
-    item.quality = opts_.quality;
+    item.quality = GetAuxiliaryQuality(auxType);
     item.sharedProperties.fd = INVALID_FD;
     item.pixelSharedBuffer.fd = INVALID_FD;
     if (id == DEPTH_MAP_ITEM_ID || id == LINEAR_MAP_ITEM_ID) {
@@ -1911,6 +2073,9 @@ ImageItem ExtEncoder::InitAuxiliaryImageItem(uint32_t id, std::string itemName)
     } else {
         item.compressType = COMPRESS_TYPE_HEVC;
     }
+    IMAGE_LOGI("InitAuxiliaryImageItem: id=%{public}u, itemName=[%{public}s], auxType=%{public}d, "
+        "quality=%{public}u, compressType=[%{public}s]",
+        id, itemName.c_str(), auxType, item.quality, item.compressType.c_str());
     return item;
 }
 
@@ -1927,7 +2092,7 @@ uint32_t ExtEncoder::AssembleHeifAuxiliaryNoncodingMap(std::vector<ImageItem>& i
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s auxMapSptr is nullptr", __func__);
 
     HeifEncodeItemInfo itemInfo = HEIF_AUX_PIC_INFO_MAPPING.at(auxType);
-    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName);
+    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName, auxType);
     std::string auxTypeStr = itemInfo.itemType;
     Resolution resolution = {
         auxMap->GetContentPixel()->GetWidth(),
@@ -1951,13 +2116,63 @@ uint32_t ExtEncoder::AssembleHeifAuxiliaryNoncodingMap(std::vector<ImageItem>& i
     return SUCCESS;
 }
 
+uint32_t ExtEncoder::AssembleHeifDepthOrLinearMap(std::vector<ImageItem>& inputImgs, AuxiliaryPictureType auxType)
+{
+    auto auxMap = picture_->GetAuxiliaryPicture(auxType);
+    bool cond = !auxMap || !auxMap->GetContentPixel();
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s The auxMap is nullptr", __func__);
+    // Single-Y (Y8/YUV_400) depth/linear input cannot be encoded directly; convert
+    // to NV12 (Y copied + neutral UV) and encode through the standard HEVC path.
+    // The converted pixel map is local only: encoding must not mutate the caller's Picture.
+    std::shared_ptr<Media::PixelMap> contentPixel = auxMap->GetContentPixel();
+    Media::PixelFormat auxFormat = contentPixel->GetPixelFormat();
+    if (auxFormat == Media::PixelFormat::Y8 || auxFormat == Media::PixelFormat::YUV_400) {
+        IMAGE_LOGI("%{public}s: single-Y (format=%{public}d) aux input, converting to NV12, auxType=%{public}d",
+            __func__, auxFormat, auxType);
+        std::unique_ptr<Media::PixelMap> convertedPixelMap = ConvertSingleYToNV12(contentPixel);
+        CHECK_ERROR_RETURN_RET_LOG(convertedPixelMap == nullptr, ERR_IMAGE_ENCODE_FAILED,
+            "%{public}s convert single-Y to NV12 failed, auxType=%{public}d", __func__, auxType);
+        contentPixel = std::move(convertedPixelMap);
+    }
+
+    HeifEncodeItemInfo itemInfo = HEIF_AUX_PIC_INFO_MAPPING.at(auxType);
+    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName, auxType);
+    bool sdrIsSRGB = contentPixel->GetToSdrColorSpaceIsSRGB();
+    SkImageInfo auxInfo = GetSkInfo(contentPixel.get(), false, sdrIsSRGB);
+#ifdef USE_M133_SKIA
+    sk_sp<SkData> iccProfile = icc_from_color_space(auxInfo, nullptr, nullptr);
+#else
+    sk_sp<SkData> iccProfile = icc_from_color_space(auxInfo);
+#endif
+    cond = !AssembleICCImageProperty(iccProfile, item.sharedProperties);
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
+        "%{public}s AssembleICCImageProperty failed", __func__);
+    sptr<SurfaceBuffer> auxMapSptr = ConvertPixelMapToDmaBuffer(contentPixel);
+    cond = !auxMapSptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s auxMap DMA buffer failed", __func__);
+    item.pixelBuffer = sptr<NativeBuffer>::MakeSptr(auxMapSptr->GetBufferHandle());
+    std::string auxTypeStr = itemInfo.itemType;
+    uint32_t litePropertiesSize =
+        sizeof(PropertyType::AUX_TYPE) + UINT32_BYTES_NUM + auxTypeStr.length() + PLACE_HOLDER_LENGTH;
+    litePropertiesSize += (sizeof(PropertyType::COLOR_TYPE) + sizeof(ColorType));
+    item.liteProperties.resize(litePropertiesSize);
+    size_t offset = 0;
+    cond = !FillLitePropertyItemByString(item.liteProperties, offset, PropertyType::AUX_TYPE, auxTypeStr);
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s Fill auxiliary type failed", __func__);
+    ColorType colorType = ColorType::RICC;
+    cond = !FillLitePropertyItem(item.liteProperties, offset, PropertyType::COLOR_TYPE, &colorType, sizeof(ColorType));
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s Fill color type failed", __func__);
+    inputImgs.push_back(item);
+    return SUCCESS;
+}
+
 uint32_t ExtEncoder::AssembleHeifUnrefocusMap(std::vector<ImageItem>& inputImgs)
 {
     auto unrefocusMap = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::UNREFOCUS_MAP);
     bool cond = !unrefocusMap || !unrefocusMap->GetContentPixel();
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s The unrefocusMap is nullptr", __func__);
     HeifEncodeItemInfo itemInfo = HEIF_AUX_PIC_INFO_MAPPING.at(AuxiliaryPictureType::UNREFOCUS_MAP);
-    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName);
+    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName, AuxiliaryPictureType::UNREFOCUS_MAP);
     bool sdrIsSRGB = unrefocusMap->GetContentPixel()->GetToSdrColorSpaceIsSRGB();
     SkImageInfo unrefocusInfo = GetSkInfo(unrefocusMap->GetContentPixel().get(), false, sdrIsSRGB);
 #ifdef USE_M133_SKIA
@@ -1996,7 +2211,7 @@ uint32_t ExtEncoder::AssembleHeifUltraPhotoMap(AuxiliaryPictureType auxType, std
         "%{public}s The preMainMap:%{public}d is nullptr", __func__, auxType);
  
     HeifEncodeItemInfo itemInfo = HEIF_AUX_PIC_INFO_MAPPING.at(auxType);
-    auto item = InitHeifAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName);
+    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName, auxType);
     bool sdrIsSRGB = preMainMap->GetContentPixel()->GetToSdrColorSpaceIsSRGB();
     SkImageInfo ski = GetSkInfo(preMainMap->GetContentPixel().get(), false, sdrIsSRGB);
 #ifdef USE_M133_SKIA
@@ -2054,7 +2269,7 @@ uint32_t ExtEncoder::AssembleHeifFragmentMap(std::vector<ImageItem>& inputImgs)
     cond = !fragmentMapSptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s fragmentMapSptr is nullptr", __func__);
     HeifEncodeItemInfo itemInfo = HEIF_AUX_PIC_INFO_MAPPING.at(AuxiliaryPictureType::FRAGMENT_MAP);
-    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName);
+    auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName, AuxiliaryPictureType::FRAGMENT_MAP);
     bool sdrIsSRGB = fragmentMap->GetContentPixel()->GetToSdrColorSpaceIsSRGB();
     SkImageInfo fragmentInfo = GetSkInfo(fragmentMap->GetContentPixel().get(), false, sdrIsSRGB);
 #ifdef USE_M133_SKIA
@@ -2234,7 +2449,7 @@ uint32_t ExtEncoder::Encode10bitSdrPixelMap(Media::PixelMap* pixelmap, ExtWStrea
 
 uint32_t ExtEncoder::EncodeDualVivid(ExtWStream& outputStream)
 {
-    IMAGE_LOGD("ExtEncoder::EncodeDualVivid");
+    IMAGE_LOGI("HDR-IMAGE ExtEncoder::EncodeDualVivid");
     VpeSurfaceBuffers buffers;
     HdrMetadata metadata;
     if (DecomposeDualVivid(buffers, pixelmap_, encodeFormat_, metadata) != SUCCESS) {
@@ -2536,6 +2751,7 @@ static bool GenerateThumbnailForPicture(Media::Picture *picture, const int32_t &
 
 uint32_t ExtEncoder::EncodePicture()
 {
+    IMAGE_LOGI("ExtEncoder::EncodePicture() IN");
     bool cond = (encodeFormat_ != SkEncodedImageFormat::kJPEG && encodeFormat_ != SkEncodedImageFormat::kHEIF);
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
         "%{public}s: unsupported encode format: %{public}s", __func__, opts_.format.c_str());
@@ -2546,6 +2762,7 @@ uint32_t ExtEncoder::EncodePicture()
         IMAGE_LOGW("%{public}s: Generate thumbnail for picture failed", __func__);
     }
     if (opts_.isEditScene && encodeFormat_ == SkEncodedImageFormat::kHEIF) {
+        IMAGE_LOGE("ExtEncoder::EncodePicture() IN EncodeEditScenePicture HEIF");
         return EncodeEditScenePicture();
     }
     if (encodeFormat_ == SkEncodedImageFormat::kJPEG) {
@@ -2553,6 +2770,7 @@ uint32_t ExtEncoder::EncodePicture()
         ProcessJpegThumbnail();
     }
     ExtWStream wStream(output_);
+    IMAGE_LOGE("ExtEncoder::EncodePicture() IN camera");
     return EncodeCameraScenePicture(wStream);
 }
 
@@ -2624,6 +2842,7 @@ uint32_t ExtEncoder::EncodeCameraScenePicture(SkWStream& skStream)
     if (encodeFormat_ == SkEncodedImageFormat::kHEIF) {
         retCode = TryHardwareEncodePicture(skStream, errorMsg);
     } else if (encodeFormat_ == SkEncodedImageFormat::kJPEG) {
+        //HARDENCODE
         if (IsPictureSupportHardwareEncode()) {
             retCode = TryHardwareEncodePicture(skStream, errorMsg);
         } else {
@@ -2700,38 +2919,48 @@ void ExtEncoder::EncodeHeifMetadata(std::vector<ItemRef> &refs, std::vector<Meta
             AssembleBlobRefItem(metaType, refs);
         }
     }
+    if (AssembleXmpMetaItem(inputMetas)) {
+        AssembleXmpRefItem(refs, PRIMARY_IMAGE_ITEM_ID);
+    }
 }
 #endif
 
 uint32_t ExtEncoder::EncodeHeifPicture(sptr<SurfaceBuffer>& mainSptr, SkImageInfo mainInfo, bool sdrIsSRGB)
 {
 #ifdef HEIF_HW_ENCODE_ENABLE
+    IMAGE_LOGI("ExtEncoder::EncodeHeifPicture");
     uint32_t error = SUCCESS;
     std::vector<ImageItem> inputImgs;
     std::vector<MetaItem> inputMetas;
     std::vector<ItemRef> refs;
     switch (opts_.desiredDynamicRange) {
-        case EncodeDynamicRange::AUTO:
+        case EncodeDynamicRange::AUTO: {
             if (picture_->HasAuxiliaryPicture(AuxiliaryPictureType::GAINMAP) &&
                 AssembleHeifHdrPicture(mainSptr, sdrIsSRGB, inputImgs) == SUCCESS) {
                 AssembleDualHdrRefItem(refs);
+                auto gainmapAux = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::GAINMAP);
+                AssembleAuxiliaryXmpMetaItem(gainmapAux, GAINMAP_IMAGE_ITEM_ID, inputMetas, refs);
             } else {
                 inputImgs.clear();
                 error = AssembleSdrImageItem(mainSptr, mainInfo, inputImgs);
             }
             break;
+        }
         case EncodeDynamicRange::SDR:
             error = AssembleSdrImageItem(mainSptr, mainInfo, inputImgs);
             break;
-        case EncodeDynamicRange::HDR_VIVID_DUAL:
+        case EncodeDynamicRange::HDR_VIVID_DUAL: {
             if (picture_->HasAuxiliaryPicture(AuxiliaryPictureType::GAINMAP)) {
                 error = AssembleHeifHdrPicture(mainSptr, sdrIsSRGB, inputImgs);
                 AssembleDualHdrRefItem(refs);
+                auto gainmapAux = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::GAINMAP);
+                AssembleAuxiliaryXmpMetaItem(gainmapAux, GAINMAP_IMAGE_ITEM_ID, inputMetas, refs);
             } else {
                 IMAGE_LOGE("Picture don't has GAINMAP pixels");
                 error = ERR_IMAGE_ENCODE_FAILED;
             }
             break;
+        }
         case EncodeDynamicRange::HDR_VIVID_SINGLE:
             IMAGE_LOGE("Heif picture not support HDR_VIVID_SINGLE");
             return ERR_IMAGE_ENCODE_FAILED;
@@ -2741,7 +2970,7 @@ uint32_t ExtEncoder::EncodeHeifPicture(sptr<SurfaceBuffer>& mainSptr, SkImageInf
     bool cond = error != SUCCESS;
     CHECK_ERROR_RETURN_RET(cond, error);
     EncodeHeifMetadata(refs, inputMetas);
-    error = AssembleHeifAuxiliaryPicture(inputImgs, refs);
+    error = AssembleHeifAuxiliaryPicture(inputImgs, refs, inputMetas);
     cond = error != SUCCESS;
     CHECK_ERROR_RETURN_RET(cond, error);
     return DoHeifEncode(inputImgs, inputMetas, refs);
@@ -2770,6 +2999,7 @@ void ExtEncoder::CheckJpegAuxiliaryTagName()
 
 uint32_t ExtEncoder::EncodeJpegPicture(SkWStream& skStream)
 {
+    IMAGE_LOGI("ExtEncoder::EncodeJpegPicture");
     uint32_t error = ERR_IMAGE_ENCODE_FAILED;
     switch (opts_.desiredDynamicRange) {
         case EncodeDynamicRange::AUTO:
@@ -2795,6 +3025,47 @@ uint32_t ExtEncoder::EncodeJpegPicture(SkWStream& skStream)
     return error;
 }
 
+sk_sp<SkData> ExtEncoder::SpliceXmpByMetadata(sk_sp<SkData>& jpegData,
+    std::shared_ptr<ImageMetadata>& metadata, const std::string& tag)
+{
+    bool cond = metadata == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, jpegData, "SpliceXmpIfPresent(%{public}s) no XMP metadata", tag.c_str());
+    auto xmpMeta = std::static_pointer_cast<XMPMetadata>(metadata);
+    std::string xmpXml;
+    uint32_t blobRet = xmpMeta->GetBlob(xmpXml);
+    cond = blobRet != SUCCESS || xmpXml.empty();
+    CHECK_ERROR_RETURN_RET_LOG(cond, jpegData,
+        "SpliceXmpIfPresent(%{public}s) GetBlob failed ret=%{public}u, xmlSize=%{public}zu",
+        tag.c_str(), blobRet, xmpXml.size());
+    IMAGE_LOGI("SpliceXmpIfPresent(%{public}s) XMP xml size=%{public}zu, jpegSize=%{public}zu",
+        tag.c_str(), xmpXml.size(), jpegData->size());
+    auto result = HdrJpegPackerHelper::SpliceXmpIntoJpeg(
+        static_cast<const uint8_t*>(jpegData->data()), jpegData->size(),
+        reinterpret_cast<const uint8_t*>(xmpXml.data()), xmpXml.size());
+    cond = result == nullptr || result->size() == 0;
+    CHECK_ERROR_RETURN_RET_LOG(cond, jpegData,
+        "SpliceXmpIfPresent(%{public}s) SpliceXmpIntoJpeg returned empty", tag.c_str());
+    IMAGE_LOGI("SpliceXmpIfPresent(%{public}s) success, injected XMP, output size=%{public}zu",
+        tag.c_str(), result->size());
+    return result;
+}
+
+sk_sp<SkData> ExtEncoder::SpliceXmpIfPresent(sk_sp<SkData>& jpegData, Picture* picture)
+{
+    bool cond = !opts_.needsPackXMP || jpegData == nullptr || picture == nullptr;
+    CHECK_ERROR_RETURN_RET(cond, jpegData);
+    auto metadata = picture->GetMetadata(MetadataType::XMP);
+    return SpliceXmpByMetadata(jpegData, metadata, "Picture");
+}
+
+sk_sp<SkData> ExtEncoder::SpliceXmpIfPresent(sk_sp<SkData>& jpegData, std::shared_ptr<AuxiliaryPicture>& auxPicture)
+{
+    bool cond = !opts_.needsPackXMP || jpegData == nullptr || auxPicture == nullptr;
+    CHECK_ERROR_RETURN_RET(cond, jpegData);
+    auto metadata = auxPicture->GetMetadata(MetadataType::XMP);
+    return SpliceXmpByMetadata(jpegData, metadata, "AuxPicture");
+}
+
 uint32_t ExtEncoder::EncodeJpegPictureDualVividInner(SkWStream& skStream, std::shared_ptr<PixelMap>& mainPixelmap,
     std::shared_ptr<PixelMap>& gainmapPixelmap)
 {
@@ -2804,7 +3075,9 @@ uint32_t ExtEncoder::EncodeJpegPictureDualVividInner(SkWStream& skStream, std::s
     VpeUtils::SetSbMetadataType(baseSptr, CM_IMAGE_HDR_VIVID_DUAL);
     VpeUtils::SetSbColorSpaceType(baseSptr, mainIsSRGB ? CM_SRGB_FULL : CM_P3_FULL);
     pixelmap_ = mainPixelmap.get();
+    IMAGE_LOGI("EncodeJpegPictureDualVividInner: injecting XMP into HDR main image");
     sk_sp<SkData> baseImageData = GetImageEncodeData(baseSptr, baseInfo, opts_.needsPackProperties);
+    baseImageData = SpliceXmpIfPresent(baseImageData, picture_);
 
     // Only the main picture needs C2PA space; reset to avoid
     // reserving C2PA space in gainmap and auxiliary pictures.
@@ -2819,11 +3092,32 @@ uint32_t ExtEncoder::EncodeJpegPictureDualVividInner(SkWStream& skStream, std::s
     VpeUtils::SetSbMetadataType(gainMapSptr, CM_METADATA_NONE);
     VpeUtils::SetSbColorSpaceType(gainMapSptr, gainmapIsSRGB ? CM_SRGB_FULL : CM_P3_FULL);
     pixelmap_ = gainmapPixelmap.get();
+    uint8_t savedQuality = opts_.quality;
+    opts_.quality = GetAuxiliaryQuality(AuxiliaryPictureType::GAINMAP);
+    IMAGE_LOGI("EncodeJpegPictureDualVividInner: gainmap quality=%{public}u (saved=%{public}u)",
+        opts_.quality, savedQuality);
     sk_sp<SkData> gainMapImageData = GetImageEncodeData(gainMapSptr, gainmapInfo, false);
+    opts_.quality = savedQuality;
+
+    auto gainmapAuxPicture = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::GAINMAP);
+    gainMapImageData = SpliceXmpIfPresent(gainMapImageData, gainmapAuxPicture);
 
     HdrMetadata hdrMetadata = GetHdrMetadata(baseSptr, gainMapSptr);
+
+    // Encode depth map as independent JPEG with URN APP2 marker (if present)
+    sk_sp<SkData> depthImageData;
+    if (picture_->GetAuxiliaryPicture(AuxiliaryPictureType::DEPTH_IMAGE) != nullptr) {
+        auto depthPixelmap = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::DEPTH_IMAGE);
+        uint32_t depthRet = EncodeJpegDepthMap(depthPixelmap, depthImageData, AuxiliaryPictureType::DEPTH_IMAGE);
+        if (depthRet != SUCCESS) {
+            IMAGE_LOGE("EncodeJpegDepthMap failed: %{public}u, drop depth map and continue HDR encoding", depthRet);
+            depthImageData = nullptr;
+        }
+    }
+
     SkDynamicMemoryWStream hdrStream;
-    uint32_t error = HdrJpegPackerHelper::SpliceHdrStream(baseImageData, gainMapImageData, hdrStream, hdrMetadata);
+    uint32_t error = HdrJpegPackerHelper::SpliceHdrStream(baseImageData, gainMapImageData,
+        hdrStream, hdrMetadata, depthImageData);
     IMAGE_LOGD("%{public}s splice hdr stream result is: %{public}u", __func__, error);
     if (error == SUCCESS) {
         sk_sp<SkData> hdrSkData = hdrStream.detachAsData();
@@ -2836,6 +3130,7 @@ uint32_t ExtEncoder::EncodeJpegPictureDualVividInner(SkWStream& skStream, std::s
 
 uint32_t ExtEncoder::EncodeJpegPictureDualVivid(SkWStream& skStream)
 {
+    IMAGE_LOGI("ExtEncoder::EncodeJpegPictureDualVivid");
     ImageFuncTimer imageFuncTimer("%s enter", __func__);
     bool cond = picture_->HasAuxiliaryPicture(AuxiliaryPictureType::GAINMAP);
     CHECK_ERROR_RETURN_RET_LOG(!cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s no gainmap in picture", __func__);
@@ -2855,14 +3150,16 @@ uint32_t ExtEncoder::EncodeJpegPictureDualVivid(SkWStream& skStream)
 
 uint32_t ExtEncoder::EncodeJpegPictureSdr(SkWStream& skStream)
 {
+    IMAGE_LOGI("ExtEncoder::EncodeJpegPictureSdr");
     ImageFuncTimer imageFuncTimer("%s enter", __func__);
     auto mainPixelmap = picture_->GetMainPixel();
     bool cond = !mainPixelmap;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s mainPixelmap is null", __func__);
     pixelmap_ = mainPixelmap.get();
     uint32_t error = ERR_IMAGE_ENCODE_FAILED;
+    SkDynamicMemoryWStream tempStream;
     if (!mainPixelmap->IsHdr()) {
-        error = EncodeImageByPixelMap(mainPixelmap.get(), opts_.needsPackProperties, skStream);
+        error = EncodeImageByPixelMap(mainPixelmap.get(), opts_.needsPackProperties, tempStream);
         IMAGE_LOGD("%{public}s encode sdr picture result is: %{public}u", __func__, error);
     } else {
         cond = mainPixelmap->GetAllocatorType() != AllocatorType::DMA_ALLOC;
@@ -2872,10 +3169,33 @@ uint32_t ExtEncoder::EncodeJpegPictureSdr(SkWStream& skStream)
         sptr<SurfaceBuffer> baseSptr(reinterpret_cast<SurfaceBuffer*>(mainPixelmap->GetFd()));
         VpeUtils::SetSbMetadataType(baseSptr, CM_IMAGE_HDR_VIVID_DUAL);
         VpeUtils::SetSbColorSpaceType(baseSptr, mainIsSRGB ? CM_SRGB_FULL : CM_P3_FULL);
-        error = EncodeImageBySurfaceBuffer(baseSptr, baseInfo, opts_.needsPackProperties, skStream);
+        error = EncodeImageBySurfaceBuffer(baseSptr, baseInfo, opts_.needsPackProperties, tempStream);
         IMAGE_LOGD("%{public}s encode hdr picture result is: %{public}u", __func__, error);
     }
     if (error == SUCCESS) {
+        sk_sp<SkData> mainData = tempStream.detachAsData();
+        IMAGE_LOGI("SDR path: injecting XMP into main image");
+        mainData = SpliceXmpIfPresent(mainData, picture_);
+
+        // Encode depth map as independent JPEG with URN APP2 marker (if present)
+        sk_sp<SkData> depthImageData;
+        if (picture_->GetAuxiliaryPicture(AuxiliaryPictureType::DEPTH_IMAGE) != nullptr) {
+            auto depthPixelmap = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::DEPTH_IMAGE);
+            uint32_t depthRet = EncodeJpegDepthMap(depthPixelmap, depthImageData, AuxiliaryPictureType::DEPTH_IMAGE);
+            if (depthRet != SUCCESS) {
+                IMAGE_LOGE("EncodeJpegDepthMap failed: %{public}u, continue main encoding", depthRet);
+                depthImageData = nullptr;
+            }
+        }
+        if (depthImageData != nullptr) {
+            // SDR: splice base + depth into MPF (2 images)
+            error = HdrJpegPackerHelper::SpliceSdrDepthStream(mainData, depthImageData, skStream);
+            CHECK_ERROR_RETURN_RET_LOG(error != SUCCESS, error, "SpliceSdrDepthStream failed");
+        } else {
+            CHECK_ERROR_RETURN_RET_LOG(mainData == nullptr || mainData->size() == 0,
+                ERR_IMAGE_ENCODE_FAILED, "mainData is empty");
+            skStream.write(mainData->data(), mainData->size());
+        }
         EncodeJpegAllBlobMetadata(skStream);
         // Only the main picture needs C2PA space; reset to avoid
         // reserving C2PA space in auxiliary pictures.
@@ -2926,15 +3246,67 @@ static bool CheckFragmentMetadata(Picture* picture, Media::Rect& outData)
     return true;
 }
 
+uint32_t ExtEncoder::EncodeJpegDepthMap(std::shared_ptr<AuxiliaryPicture>& depthAuxPicture,
+    sk_sp<SkData>& depthJpegData, AuxiliaryPictureType auxType)
+{
+    CHECK_ERROR_RETURN_RET_LOG(depthAuxPicture == nullptr, ERR_IMAGE_INVALID_PARAMETER, "depth aux picture is null");
+    auto pixelMap = depthAuxPicture->GetContentPixel();
+    CHECK_ERROR_RETURN_RET_LOG(pixelMap == nullptr, ERR_IMAGE_DATA_ABNORMAL, "depth content pixelmap is null");
+    // Single-Y (Y8/YUV_400) depth input cannot be encoded directly; convert to
+    // NV12 (Y copied + neutral UV) and encode through the standard NV12 path.
+    Media::PixelFormat srcFormat = pixelMap->GetPixelFormat();
+    std::unique_ptr<Media::PixelMap> convertedPixelMap;
+    IMAGE_LOGI("EncodeJpegDepthMap: single-Y (format=%{public}d) depth input, converting to NV12", srcFormat);
+    if (srcFormat == Media::PixelFormat::Y8 || srcFormat == Media::PixelFormat::YUV_400) {
+        convertedPixelMap = ConvertSingleYToNV12(pixelMap);
+        CHECK_ERROR_RETURN_RET_LOG(convertedPixelMap == nullptr, ERR_IMAGE_ENCODE_FAILED,
+            "EncodeJpegDepthMap convert single-Y to NV12 failed");
+        pixelMap = std::move(convertedPixelMap);
+    }
+
+    ScopeRestorer<Media::PixelMap*> pixelmapRestorer(pixelmap_, pixelMap.get());
+    uint8_t savedQuality = opts_.quality;
+    opts_.quality = GetAuxiliaryQuality(auxType);
+    IMAGE_LOGI("EncodeJpegDepthMap: auxType=%{public}d, savedQuality=%{public}u, using quality=%{public}u",
+        auxType, savedQuality, opts_.quality);
+    sk_sp<SkData> jpegData = nullptr;
+    if (pixelMap->GetAllocatorType() != AllocatorType::DMA_ALLOC || pixelMap->GetFd() == nullptr) {
+        SkDynamicMemoryWStream nonDMAStream;
+        uint32_t error = EncodeImageByPixelMap(pixelmap_, false, nonDMAStream);
+        if (error != SUCCESS) {
+            opts_.quality = savedQuality;
+            IMAGE_LOGE("EncodeJpegDepthMap non-DMA encode failed: %{public}u", error);
+            return ERR_IMAGE_ENCODE_FAILED;
+        }
+        jpegData = nonDMAStream.detachAsData();
+    } else {
+        sptr<SurfaceBuffer> auxSptr(reinterpret_cast<SurfaceBuffer*>(pixelMap->GetFd()));
+        bool isSRGB = pixelMap->GetToSdrColorSpaceIsSRGB();
+        SkImageInfo skInfo = GetSkInfo(pixelmap_, false, isSRGB);
+        jpegData = GetImageEncodeData(auxSptr, skInfo, false);
+    }
+    opts_.quality = savedQuality;
+    CHECK_ERROR_RETURN_RET_LOG(jpegData == nullptr || jpegData->data() == nullptr,
+        ERR_IMAGE_ENCODE_FAILED, "EncodeJpegDepthMap: jpegData is null");
+
+    // Inject XMP APP1 into depth map JPEG (if needsPackXMP and XMP metadata present)
+    // Depth map type is identified by ohAux:AuxiliaryImageType="disparity" in XMP APP1, no URN APP2 needed
+    jpegData = SpliceXmpIfPresent(jpegData, depthAuxPicture);
+    depthJpegData = jpegData;
+    return SUCCESS;
+}
+
 void ExtEncoder::EncodeJpegAuxiliaryPictures(SkWStream& skStream)
 {
     ImageFuncTimer imageFuncTimer("%s enter", __func__);
     auto auxTypes = ImageUtils::GetAllAuxiliaryPictureType();
     for (AuxiliaryPictureType auxType : auxTypes) {
         auto auxPicture = picture_->GetAuxiliaryPicture(auxType);
-        // Gainmap has been encoded before
+        // Gainmap and depth map have been encoded before (MPF APP2), thumbnail is not encoded
         if (auxPicture == nullptr || auxType == AuxiliaryPictureType::GAINMAP ||
-            auxType == AuxiliaryPictureType::THUMBNAIL) {
+            auxType == AuxiliaryPictureType::THUMBNAIL || auxType == AuxiliaryPictureType::DEPTH_IMAGE) {
+            IMAGE_LOGI("%{public}s skip auxiliary picture type: %{public}d (auxPicture null=%{public}d)",
+                __func__, auxType, auxPicture == nullptr);
             continue;
         }
         IMAGE_LOGI("%{public}s try to encode auxiliary picture type: %{public}d", __func__, auxType);
@@ -3068,6 +3440,10 @@ uint32_t ExtEncoder::WriteJpegCodedData(std::shared_ptr<AuxiliaryPicture>& auxPi
     bool cond = pixelMap == nullptr;
     CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_DATA_ABNORMAL);
     pixelmap_ = pixelMap.get();
+    uint8_t savedQuality = opts_.quality;
+    opts_.quality = GetAuxiliaryQuality(auxPicture->GetType());
+    IMAGE_LOGI("WriteJpegCodedData: auxType=%{public}d, savedQuality=%{public}u, using quality=%{public}u",
+        auxPicture->GetType(), savedQuality, opts_.quality);
     sk_sp<SkData> skData = nullptr;
     if (pixelMap->GetAllocatorType() != AllocatorType::DMA_ALLOC || pixelMap->GetFd() == nullptr) {
         SkDynamicMemoryWStream nonDMAStream;
@@ -3080,11 +3456,14 @@ uint32_t ExtEncoder::WriteJpegCodedData(std::shared_ptr<AuxiliaryPicture>& auxPi
         SkImageInfo skInfo = GetSkInfo(pixelmap_, false, isSRGB);
         skData = GetImageEncodeData(auxSptr, skInfo, false);
     }
+    opts_.quality = savedQuality;
     cond = skData == nullptr;
     CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_ENCODE_FAILED);
+    IMAGE_LOGI("WriteJpegCodedData: injecting XMP into auxiliary picture");
+    sk_sp<SkData> xmpInjectedData = SpliceXmpIfPresent(skData, auxPicture);
     cond = auxPicture->GetType() == AuxiliaryPictureType::FRAGMENT_MAP;
-    CHECK_ERROR_RETURN_RET(cond, SpliceFragmentStream(skStream, skData));
-    skStream.write(skData->data(), skData->size());
+    CHECK_ERROR_RETURN_RET(cond, SpliceFragmentStream(skStream, xmpInjectedData));
+    skStream.write(xmpInjectedData->data(), xmpInjectedData->size());
     return SUCCESS;
 }
 
@@ -3652,6 +4031,81 @@ bool ExtEncoder::AssembleBlobMetaItem(MetadataType type, std::vector<MetaItem>& 
         metaItems.push_back(*item);
     }
     return fillRes;
+}
+
+bool ExtEncoder::FillXmpMetaItem(std::shared_ptr<ImageMetadata>& metadata, uint32_t itemId,
+    std::vector<MetaItem>& metaItems, const std::string& tag)
+{
+    bool cond = metadata == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "%{public}s no %{public}s XMP metadata", __func__, tag.c_str());
+    auto xmpMeta = std::static_pointer_cast<Media::XMPMetadata>(metadata);
+    std::string xmpXml;
+    cond = xmpMeta->GetBlob(xmpXml) != SUCCESS || xmpXml.empty();
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "%{public}s %{public}s XMP metadata is empty", __func__, tag.c_str());
+    CHECK_ERROR_RETURN_RET_LOG(xmpXml.size() > UINT32_MAX, false, "xmp size too large: %{public}zu", xmpXml.size());
+    uint32_t xmpSize = static_cast<uint32_t>(xmpXml.size());
+    std::shared_ptr<AbsMemory> propertyAshmem = AllocateNewSharedMem(xmpSize, XMP_ASHMEM_TAG);
+    cond = propertyAshmem == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "%{public}s alloc ashmem failed, size: %{public}u", __func__, xmpSize);
+    tmpMemoryList_.push_back(propertyAshmem);
+    CHECK_ERROR_RETURN_RET_LOG(propertyAshmem->data.data == nullptr, false,
+        "%{public}s xmp ashmem data is null", __func__);
+    CHECK_ERROR_RETURN_RET_LOG(propertyAshmem->extend.data == nullptr, false,
+        "%{public}s xmp ashmem extend is null", __func__);
+    CHECK_ERROR_RETURN_RET_LOG(propertyAshmem->data.size < xmpSize, false,
+        "%{public}s xmp ashmem size too small", __func__);
+    uint8_t* memData = reinterpret_cast<uint8_t*>(propertyAshmem->data.data);
+    size_t memSize = propertyAshmem->data.size;
+    bool fillRes = (memcpy_s(memData, memSize, xmpXml.data(), xmpSize) == EOK);
+    CHECK_ERROR_RETURN_RET_LOG(!fillRes, false, "%{public}s memcpy failed", __func__);
+    auto item = std::make_shared<MetaItem>();
+    item->id = itemId;
+    item->itemName = XMP_METADATA_ITEM_NAME;
+    item->data.fd = *static_cast<int *>(propertyAshmem->extend.data);
+    item->data.capacity = propertyAshmem->data.size;
+    item->data.filledLen = xmpSize;
+    const std::string contentType(XMP_CONTENT_TYPE);
+    item->properties.clear();
+    item->properties.insert(item->properties.end(), contentType.begin(), contentType.end());
+    metaItems.push_back(*item);
+    return true;
+}
+
+bool ExtEncoder::AssembleXmpMetaItem(std::vector<MetaItem>& metaItems)
+{
+    CHECK_DEBUG_RETURN_RET_LOG(!opts_.needsPackXMP, false, "no need encode XMP");
+    bool cond = picture_ == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "%{public}s picture_ is nullptr", __func__);
+    auto metadata = picture_->GetMetadata(MetadataType::XMP);
+    return FillXmpMetaItem(metadata, XMP_META_ITEM_ID, metaItems, "main");
+}
+
+void ExtEncoder::AssembleXmpRefItem(std::vector<ItemRef>& refs, uint32_t toItemId)
+{
+    auto item = std::make_shared<ItemRef>();
+    item->type = ReferenceType::CDSC;
+    item->from = XMP_META_ITEM_ID;
+    item->to.resize(INDEX_ONE);
+    item->to[INDEX_ZERO] = toItemId;
+    refs.push_back(*item);
+}
+
+bool ExtEncoder::AssembleAuxiliaryXmpMetaItem(std::shared_ptr<AuxiliaryPicture>& auxPicture, uint32_t auxItemId,
+    std::vector<MetaItem>& metaItems, std::vector<ItemRef>& refs)
+{
+    bool cond = !opts_.needsPackXMP || auxPicture == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "%{public}s no need encode auxiliary XMP", __func__);
+    auto metadata = auxPicture->GetMetadata(MetadataType::XMP);
+    uint32_t currentId = auxXmpItemId_++;
+    bool fillRes = FillXmpMetaItem(metadata, currentId, metaItems, "auxiliary");
+    CHECK_ERROR_RETURN_RET(!fillRes, false);
+    auto ref = std::make_shared<ItemRef>();
+    ref->type = ReferenceType::CDSC;
+    ref->from = currentId;
+    ref->to.resize(INDEX_ONE);
+    ref->to[INDEX_ZERO] = auxItemId;
+    refs.push_back(*ref);
+    return true;
 }
 #endif
 } // namespace ImagePlugin

@@ -832,6 +832,10 @@ void HeifParser::ExtractMetadata(const std::vector<heif_item_id> &allItemIds)
         metadata->itemType = GetItemType(metadataItemId);
         metadata->contentType = GetItemContentType(metadataItemId);
         metadata->itemUriType = GetItemUriType(metadataItemId);
+        auto infeBox = GetInfeBox(metadataItemId);
+        if (infeBox != nullptr) {
+            metadata->itemName = infeBox->GetItemName();
+        }
         heif_error err = GetItemData(metadataItemId, &(metadata->mData));
         if (err != heif_error_ok) {
             metadata.reset();
@@ -858,6 +862,24 @@ std::shared_ptr<HeifImage> HeifParser::GetPrimaryImage()
 std::shared_ptr<HeifImage> HeifParser::GetGainmapImage()
 {
     return primaryImage_ != nullptr ? primaryImage_->GetGainmapImage() : nullptr;
+}
+
+std::shared_ptr<HeifMetadata> HeifParser::ExtractXmpMetadata(const std::shared_ptr<HeifImage>& image)
+{
+    if (image == nullptr) {
+        IMAGE_LOGE("ExtractXmpMetadata image is nullptr");
+        return nullptr;
+    }
+    const auto& allMetadata = image->GetAllMetadata();
+    for (const auto& meta : allMetadata) {
+        if (meta->itemType == "mime" &&
+            (meta->itemName == XMP_METADATA_ITEM_NAME || meta->contentType == XMP_CONTENT_TYPE)) {
+            IMAGE_LOGI("ExtractXmpMetadata matched XMP metadata, mData size=%{public}zu", meta->mData.size());
+            return meta;
+        }
+    }
+    IMAGE_LOGD("ExtractXmpMetadata no XMP metadata found");
+    return nullptr;
 }
 
 std::shared_ptr<HeifImage> HeifParser::GetAuxiliaryMapImage(const std::string type)
@@ -1096,6 +1118,34 @@ heif_error HeifParser::SetMetadata(const std::shared_ptr<HeifImage> &image, cons
     // store metadata in mdat
     AppendIlocData(metadataItemId, data, 0);
     return heif_error_ok;
+}
+
+heif_error HeifParser::SetXmpMetadata(const std::shared_ptr<HeifImage> &master_image, const uint8_t *data,
+                                      uint32_t size)
+{
+    CHECK_ERROR_RETURN_RET(master_image == nullptr || data == nullptr || size == 0, heif_invalid_xmp_data);
+    std::vector<uint8_t> content(data, data + size);
+    // Create XMP metadata item with itemType="mime", contentType/itemName="application/rdf+xml"
+    auto metadataInfe = AddItem("mime", true);
+    CHECK_ERROR_RETURN_RET(!metadataInfe, heif_invalid_xmp_data);
+    metadataInfe->SetContentType(XMP_CONTENT_TYPE);
+    metadataInfe->SetItemName(XMP_METADATA_ITEM_NAME);
+
+    heif_item_id metadataItemId = metadataInfe->GetItemId();
+    heif_item_id imageItemId = master_image->GetItemId();
+    AddReference(metadataItemId, BOX_TYPE_CDSC, {imageItemId});
+    AppendIlocData(metadataItemId, content, 0);
+    return heif_error_ok;
+}
+
+heif_error HeifParser::UpdateXmpMetadata(const std::shared_ptr<HeifImage> &master_image, const uint8_t *data,
+                                         uint32_t size, heif_item_id itemId)
+{
+    CHECK_ERROR_RETURN_RET(master_image == nullptr || data == nullptr || size == 0, heif_invalid_xmp_data);
+    std::vector<uint8_t> content(data, data + size);
+    uint8_t construction_method = GetConstructMethod(itemId);
+    CHECK_ERROR_RETURN_RET(!ilocBox_, heif_error_no_iloc);
+    return ilocBox_->UpdateData(itemId, content, construction_method);
 }
 
 uint8_t HeifParser::GetConstructMethod(const heif_item_id &id)

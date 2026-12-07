@@ -19,8 +19,12 @@
 #include <array>
 #include "hilog/log_cpp.h"
 #include "image_log.h"
+#include "securec.h"
 #include "image_utils.h"
 #include "image_func_timer.h"
+#if !defined(CROSS_PLATFORM)
+#include "xmp_metadata.h"
+#endif
 #include "media_errors.h"
 #include "picture.h"
 
@@ -50,6 +54,8 @@ constexpr uint8_t JPEG_MARKER_APP2 = 0xE2;
 
 constexpr uint8_t MAX_IMAGE_NUM = 32;
 constexpr uint32_t JPEG_MARKER_SIZE = 2;
+constexpr uint32_t MOVE_ONE_BYTE = 8;
+constexpr uint32_t JPEG_IMAGE_NUM_THREE = 3;
 
 
 static constexpr uint8_t MULTI_PICTURE_HEADER_FLAG[] = {
@@ -83,6 +89,7 @@ static const std::map<MetadataType, std::vector<std::string>> BLOB_METADATA_DECO
     {MetadataType::RFDATAB, {
         METADATA_TAG_RFDATAB, METADATA_TAG_RFDATAB_DEPTHEN, std::string(METADATA_TAG_RFDATAB_DEPTHP, TAG_NAME_LENGTH)
     }},
+    {MetadataType::RFDATAC, {METADATA_TAG_RFDATAC}},
     {MetadataType::RESMAP, {METADATA_TAG_RESMAP}},
     {MetadataType::STDATA, {METADATA_TAG_STDATA}},
 };
@@ -207,6 +214,100 @@ bool JpegMpfParser::ParsingMpEntry(uint8_t* data, uint32_t size, bool isBigEndia
             i, imageAttr, image1EntryNum, image2EntryNum);
     }
     return true;
+}
+
+AuxiliaryPictureType JpegMpfParser::ParseUrnApp2Type(uint8_t* stream, uint32_t size)
+{
+    IMAGE_LOGD("JpegMpfParser::ParseUrnApp2Type");
+    constexpr uint8_t JPEG_MARKER_SOI = 0xD8;
+    bool cond = stream == nullptr || size < JPEG_MARKER_SIZE + JPEG_MARKER_SIZE + UINT16_BYTE_SIZE;
+    CHECK_ERROR_RETURN_RET(cond, AuxiliaryPictureType::NONE);
+    cond = stream[0] != JPEG_MARKER_PREFIX || stream[1] != JPEG_MARKER_SOI;
+    CHECK_ERROR_RETURN_RET(cond, AuxiliaryPictureType::NONE);
+    uint32_t pos = JPEG_MARKER_SIZE;
+    while (pos + JPEG_MARKER_SIZE + UINT16_BYTE_SIZE <= size) {
+        if (stream[pos] != JPEG_MARKER_PREFIX) {
+            break;
+        }
+        uint8_t marker = stream[pos + 1];
+        if (marker == JPEG_MARKER_APP2) {
+            uint16_t segLen = static_cast<uint16_t>((stream[pos + JPEG_MARKER_SIZE] << MOVE_ONE_BYTE) |
+                stream[pos + JPEG_MARKER_SIZE + 1]);
+            uint32_t payloadOffset = pos + JPEG_MARKER_SIZE + UINT16_BYTE_SIZE;
+            cond = segLen < UINT16_BYTE_SIZE || payloadOffset > size ||
+                static_cast<uint32_t>(segLen) - UINT16_BYTE_SIZE > size - payloadOffset;
+            CHECK_ERROR_RETURN_RET(cond, AuxiliaryPictureType::NONE);
+            uint32_t urnLen = static_cast<uint32_t>(segLen) - UINT16_BYTE_SIZE;
+            std::string urn(reinterpret_cast<const char*>(stream + payloadOffset), urnLen);
+            size_t nullPos = urn.find('\0');
+            if (nullPos != std::string::npos) {
+                urn = urn.substr(0, nullPos);
+            }
+            if (urn == HEIF_AUXTTYPE_ID_DEPTH_IMAGE) {
+                return AuxiliaryPictureType::DEPTH_IMAGE;
+            }
+            if (urn == HEIF_AUXTTYPE_ID_GAINMAP) {
+                IMAGE_LOGI("urn == HEIF_AUXTTYPE_ID_GAINMAP");
+                return AuxiliaryPictureType::GAINMAP;
+            }
+            IMAGE_LOGI("ParseUrnApp2Type: unknown URN=%{public}s, skip and continue", urn.c_str());
+            pos += JPEG_MARKER_SIZE + segLen;
+            continue;
+        }
+        if (marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7)) {
+            pos += JPEG_MARKER_SIZE;
+            continue;
+        }
+        if (pos + JPEG_MARKER_SIZE + UINT16_BYTE_SIZE > size) {
+            break;
+        }
+        uint16_t segLen = static_cast<uint16_t>((stream[pos + JPEG_MARKER_SIZE] << MOVE_ONE_BYTE) |
+            stream[pos + JPEG_MARKER_SIZE + 1]);
+        if (segLen < UINT16_BYTE_SIZE) {
+            break;
+        }
+        pos += JPEG_MARKER_SIZE + segLen;
+    }
+    return AuxiliaryPictureType::NONE;
+}
+
+AuxiliaryPictureType JpegMpfParser::ParseXmpApp1Type(uint8_t* stream, uint32_t size)
+{
+    CHECK_ERROR_RETURN_RET(stream == nullptr || size == 0, AuxiliaryPictureType::NONE);
+
+#if !defined(CROSS_PLATFORM)
+    std::vector<uint8_t> xmpData;
+    bool ret = ImageUtils::ExtractXmpFromJpeg(stream, size, xmpData);
+    bool cond = !ret || xmpData.empty();
+    CHECK_ERROR_RETURN_RET_LOG(cond, AuxiliaryPictureType::NONE,
+        "ParseXmpApp1Type: no XMP APP1 found");
+
+    auto xmpMeta = std::make_shared<XMPMetadata>();
+    uint32_t setRet = xmpMeta->SetBlob(xmpData.data(), xmpData.size());
+    CHECK_ERROR_RETURN_RET_LOG(setRet != 0, AuxiliaryPictureType::NONE,
+        "ParseXmpApp1Type: SetBlob failed ret=%{public}u", setRet);
+
+    std::string errMsg;
+    uint32_t regRet = xmpMeta->RegisterNamespacePrefix(NS_OHAUX, PF_OHAUX, errMsg);
+    if (regRet != 0) {
+        IMAGE_LOGD("ParseXmpApp1Type: RegisterNamespacePrefix ret=%{public}u (may already be registered)",
+            regRet);
+    }
+
+    XMPTag tag;
+    uint32_t getRet = xmpMeta->GetTag(XMP_PATH_OHAUX_IMAGE_TYPE, tag);
+    if (getRet != 0) {
+        IMAGE_LOGD("ParseXmpApp1Type: ohAux:AuxiliaryImageType not found, ret=%{public}u", getRet);
+        return AuxiliaryPictureType::NONE;
+    }
+
+    IMAGE_LOGI("ParseXmpApp1Type: ohAux:AuxiliaryImageType=%{public}s", tag.value.c_str());
+    if (tag.value == XMP_VALUE_OHAUX_TYPE_DISPARITY) {
+        return AuxiliaryPictureType::DEPTH_IMAGE;
+    }
+    IMAGE_LOGD("ParseXmpApp1Type: unrecognized ohAux:AuxiliaryImageType value=%{public}s", tag.value.c_str());
+#endif // !defined(CROSS_PLATFORM)
+    return AuxiliaryPictureType::NONE;
 }
 
 // |<------------------ Auxiliary picture/Blob Metadata structure ----------------->|
@@ -513,6 +614,52 @@ std::vector<uint8_t> JpegMpfPacker::PackAuxiliaryTagName(std::string& tagName)
     if (tagName.size() <= AUXILIARY_TAG_NAME_LENGTH) {
         std::copy(tagName.begin(), tagName.end(), bytes.begin());
     }
+    return bytes;
+}
+std::vector<uint8_t> JpegMpfPacker::PackUrnApp2Marker(const std::string& urn)
+{
+    // Format: FF E2 + big-endian length (= urnLen + 2) + urn\0
+    uint32_t urnLen = static_cast<uint32_t>(urn.size()) + 1; // include null terminator
+    uint32_t markerSize = JPEG_MARKER_SIZE + UINT16_BYTE_SIZE + urnLen;
+    std::vector<uint8_t> bytes(markerSize, 0);
+    uint32_t index = 0;
+    bytes[index++] = JPEG_MARKER_PREFIX;
+    bytes[index++] = JPEG_MARKER_APP2;
+    ImageUtils::Uint16ToBytes(static_cast<uint16_t>(urnLen + UINT16_BYTE_SIZE), bytes, index);
+    if (memcpy_s(bytes.data() + index, bytes.size() - index, urn.c_str(), urn.size()) != EOK) {
+        IMAGE_LOGE("PackUrnApp2Marker memcpy_s failed");
+        return {};
+    }
+    return bytes;
+}
+
+uint32_t JpegMpfPacker::GetMpfMarkerSize(uint32_t imageNum)
+{
+    // marker(2) + length(2) + MPF\0(4) + endian(4) + IFDOffset(4) +
+    // IFD: tagCount(2) + 3 tags * 12 bytes + attrIfdOffset(4) +
+    // MP entries: imageNum * 16 bytes
+    return JPEG_MARKER_SIZE + UINT16_BYTE_SIZE + UINT32_BYTE_SIZE + UINT32_BYTE_SIZE + UINT32_BYTE_SIZE +
+        UINT16_BYTE_SIZE + JPEG_IMAGE_NUM_THREE * MP_INDEX_IFD_BYTE_SIZE +
+        UINT32_BYTE_SIZE + imageNum * MP_ENTRY_BYTE_SIZE;
+}
+
+std::vector<uint8_t> JpegMpfPacker::PackMpfMarker(std::vector<SingleJpegImage>& images)
+{
+    uint32_t imageNum = static_cast<uint32_t>(images.size());
+    uint32_t markerSize = GetMpfMarkerSize(imageNum);
+    std::vector<uint8_t> bytes(markerSize, 0);
+    uint32_t index = 0;
+    bytes[index++] = JPEG_MARKER_PREFIX;
+    bytes[index++] = JPEG_MARKER_APP2;
+    ImageUtils::Uint16ToBytes(markerSize - UINT16_BYTE_SIZE, bytes, index);
+    ImageUtils::ArrayToBytes(MULTI_PICTURE_HEADER_FLAG, UINT32_BYTE_SIZE, bytes, index);
+    ImageUtils::ArrayToBytes(BIG_ENDIAN_FLAG, UINT32_BYTE_SIZE, bytes, index);
+    const uint32_t IFDOffset = UINT32_BYTE_SIZE + UINT32_BYTE_SIZE;
+    ImageUtils::Uint32ToBytes(IFDOffset, bytes, index);
+    WriteMpIndexIFD(bytes, index, static_cast<uint8_t>(imageNum));
+    const uint32_t attributeIfdOffset = 0;
+    ImageUtils::Uint32ToBytes(attributeIfdOffset, bytes, index);
+    WriteMPEntryToBytes(bytes, index, images);
     return bytes;
 }
 }

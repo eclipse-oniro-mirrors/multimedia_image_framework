@@ -278,6 +278,16 @@ public:
     {
         return false;
     }
+
+    virtual bool GetHeifXmpMetadata(std::vector<uint8_t>& xmpData)
+    {
+        return false;
+    }
+
+    virtual bool GetHeifAuxiliaryXmpMetadata(Media::AuxiliaryPictureType type, std::vector<uint8_t>& xmpData)
+    {
+        return false;
+    }
     
     virtual std::string GetPluginType() = 0;
 

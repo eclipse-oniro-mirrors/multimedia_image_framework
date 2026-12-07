@@ -281,6 +281,10 @@ std::unique_ptr<AbsMemory> PixelYuv::CreateMemory(PixelFormat pixelFormat, std::
     int32_t dst_uvStride = (dstWidth + 1) / NUM_2 * NUM_2;
     int32_t dst_yOffset = 0;
     int32_t dst_uvOffset = dst_yStride * dstHeight;
+    if (pixelFormat == PixelFormat::Y8) {
+        // Y8 is single-plane: keep uvStride 0 consistent with ImageUtils::GetYUVStrideInfo Y8 branch.
+        dst_uvStride = 0;
+    }
 
     dstStrides = {dst_yStride, dst_uvStride, dst_yOffset, dst_uvOffset};
     MemoryData memoryData = {nullptr, pictureSize, memoryTag.c_str(), {dstWidth, dstHeight}, pixelFormat};
@@ -321,6 +325,12 @@ uint32_t PixelYuv::Rotate(float degrees)
         return SUCCESS;
     }
     if (!IsYuvFormat()) {
+        return ERR_IMAGE_DATA_UNSUPPORT;
+    }
+    // Y8 is a single Y plane; the ffmpeg YUV420 path below assumes an NV12-style layout.
+    // The safe single-plane rotate lives in PixelYuvExt (EXT_PIXEL builds). Reject here
+    // instead of relying on ffmpeg failing on AV_PIX_FMT_NONE.
+    if (imageInfo_.pixelFormat == PixelFormat::Y8) {
         return ERR_IMAGE_DATA_UNSUPPORT;
     }
     if (degrees < 0) {
@@ -484,6 +494,10 @@ uint32_t PixelYuv::Scale(float xAxis, float yAxis, AntiAliasingOption option)
     if (!IsYuvFormat()) {
         return ERR_IMAGE_DATA_UNSUPPORT;
     }
+    // Y8 is a single Y plane and has no safe scale implementation; aligned with PixelYuvExt.
+    if (imageInfo_.pixelFormat == PixelFormat::Y8) {
+        return ERR_IMAGE_DATA_UNSUPPORT;
+    }
     if (xAxis == 0 || yAxis == 0) {
         IMAGE_LOGE("Invalid scale ratio: 0");
         return ERR_IMAGE_INVALID_PARAMETER;
@@ -545,6 +559,10 @@ uint32_t PixelYuv::Scale(int32_t dstW, int32_t dstH, AntiAliasingOption option)
     if (!IsYuvFormat()) {
         return ERR_IMAGE_DATA_UNSUPPORT;
     }
+    // Y8 is a single Y plane and has no safe scale implementation; aligned with PixelYuvExt.
+    if (imageInfo_.pixelFormat == PixelFormat::Y8) {
+        return ERR_IMAGE_DATA_UNSUPPORT;
+    }
     ImageInfo imageInfo;
     GetImageInfo(imageInfo);
     ImageTrace imageTrace("PixelMap scale");
@@ -597,6 +615,10 @@ void PixelYuv::flip(bool xAxis, bool yAxis)
 uint32_t PixelYuv::Flip(bool xAxis, bool yAxis)
 {
     if (!IsYuvFormat()) {
+        return ERR_IMAGE_DATA_UNSUPPORT;
+    }
+    // Y8 is a single Y plane and has no safe flip implementation; aligned with PixelYuvExt.
+    if (imageInfo_.pixelFormat == PixelFormat::Y8) {
         return ERR_IMAGE_DATA_UNSUPPORT;
     }
     if (xAxis == false && yAxis == false) {
@@ -1027,6 +1049,12 @@ bool PixelYuv::CheckPixelsInput(const uint8_t *dst, const uint64_t &bufferSize, 
 void PixelYuv::SetRowDataSizeForImageInfo(ImageInfo info)
 {
     rowDataSize_ = info.size.width * NUM_3 / NUM_2;
+    if (info.pixelFormat == PixelFormat::Y8) {
+        // Y8 is a single Y plane: 1 byte per pixel without a UV plane, aligned with the Y8
+        // branch of GetImageSize (GetYSize), so GetRowBytes() * height == width * height.
+        rowDataSize_ = info.size.width;
+        return;
+    }
     if (IsYUVP010Format(info.pixelFormat)) {
         rowDataSize_ *= NUM_2;
     }
@@ -1035,6 +1063,13 @@ void PixelYuv::SetRowDataSizeForImageInfo(ImageInfo info)
 
 uint32_t PixelYuv::GetImageSize(int32_t width, int32_t height, PixelFormat format)
 {
+    if (format == PixelFormat::Y8) {
+        // Y8 is a single Y plane without a UV plane. The YUV420 formula below would add a
+        // phantom UV plane (1.5 bytes/pixel), while DMA still allocates by the Y8 format.
+        // The mismatch between the declared size and the real allocation breaks
+        // Marshalling/Unmarshalling size validation for auxiliary pictures (e.g. DEPTH_IMAGE).
+        return static_cast<uint32_t>(GetYSize(width, height));
+    }
     uint32_t size = static_cast<uint32_t>(GetYSize(width, height) +
                                           GetUStride(width) * GetUVHeight(height) * TWO_SLICES);
     if (IsYUVP010Format(format)) {
@@ -1323,7 +1358,12 @@ std::unique_ptr<PixelMap> PixelYuv::clone(int32_t &errorCode)
     opts.size = imageInfo_.size;
     opts.srcRowStride = rowStride_;
     opts.editable = IsEditable();
-    opts.useDMA = (GetAllocatorType() == AllocatorType::DMA_ALLOC);
+    // NV12/NV21 are not in the GetPixelMapAllocatorType DMA whitelist, so useDMA alone
+    // would silently degrade the clone of a DMA pixel map to SHARED. Propagate the
+    // source allocator explicitly; AllocPixelMapMemory honors a non-DEFAULT allocatorType.
+    AllocatorType srcAllocatorType = GetAllocatorType();
+    opts.allocatorType = srcAllocatorType;
+    opts.useDMA = (srcAllocatorType == AllocatorType::DMA_ALLOC);
     auto dstPixelMap = CreateClonePixelMap(opts, opts.useDMA);
     if (dstPixelMap == nullptr) {
         errorCode = ERR_IMAGE_INVALID_PARAMETER;

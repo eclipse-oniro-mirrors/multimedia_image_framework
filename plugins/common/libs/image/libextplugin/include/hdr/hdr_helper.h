@@ -37,18 +37,27 @@ public:
 class HdrJpegPackerHelper {
 public:
     static uint32_t SpliceHdrStream(sk_sp<SkData>& baseImage, sk_sp<SkData>& gainmapImage,
-        SkWStream& output, Media::HdrMetadata& metadata);
+        SkWStream& output, Media::HdrMetadata& metadata,
+        sk_sp<SkData> depthImage = nullptr);
+    static uint32_t SpliceSdrDepthStream(sk_sp<SkData>& baseImage, sk_sp<SkData>& depthImage,
+        SkWStream& output);
+    static uint32_t SpliceMpfJpegStream(sk_sp<SkData>& baseImage,
+        const std::vector<sk_sp<SkData>>& auxImages, SkWStream& output);
     static uint32_t SpliceLogHdrStream(sk_sp<SkData>& baseImage,
         SkWStream& output, Media::HdrMetadata& metadata);
+    static sk_sp<SkData> SpliceXmpIntoJpeg(const uint8_t* jpegData, size_t jpegSize,
+        const uint8_t* xmpData, size_t xmpSize);
+    static std::vector<uint8_t> SpliceUrnIntoJpeg(const sk_sp<SkData>& jpegData,
+                                                   const std::vector<uint8_t>& urnMarker);
 private:
     static std::vector<uint8_t> PackVividMetadataMarker(Media::HdrMetadata& metadata);
     static std::vector<uint8_t> PackISOMetadataMarker(Media::HdrMetadata& metadata);
     static std::vector<uint8_t> PackBaseVividMarker(uint32_t gainmapOffset, uint32_t preOffset, uint32_t appSize);
-    static std::vector<uint8_t> PackBaseMpfMarker(uint32_t baseSize, uint32_t gainmapSize, uint32_t appOffset);
+    static std::vector<uint8_t> PackBaseMpfMarker(uint32_t baseSize, uint32_t gainmapSize, uint32_t appOffset,
+        uint32_t depthSize = 0);
     static std::vector<uint8_t> PackBaseISOMarker();
     static std::vector<uint8_t> PackHdrMediaTypeMarker(Media::HdrMetadata& hdrMetadata);
     static uint32_t GetBaseVividMarkerSize();
-    static uint32_t GetMpfMarkerSize();
 };
 
 class HdrHeifPackerHelper {

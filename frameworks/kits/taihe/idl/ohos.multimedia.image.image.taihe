@@ -356,6 +356,8 @@ struct PackingOption {
   backgroundColor: Optional<i32>;
   sizeLimit: Optional<PackingSizeLimit>;
   needsPackGPS: Optional<bool>;
+  needsPackXMP: Optional<bool>;
+  auxiliaryPictureQualityMap: Optional<Map<AuxiliaryPictureType, i32>>;
   c2paDataSize: Optional<u32>;
   tiffPackingOptions: Optional<PackingOptionsForTiff>;
 }
@@ -471,6 +473,7 @@ enum AuxiliaryPictureType: i32 {
   LHDR_GAINMAP = 10,
   OXY_MAP = 11,
   MEL_MAP = 12,
+  DISPARITY_MAP = 13,
 }
 
 enum MetadataType: i32 {
@@ -488,6 +491,7 @@ enum MetadataType: i32 {
   TIFF_METADATA = 21,
   XMP_METADATA = 22,
   AVIS_METADATA = 23,
+  RFDATAC_METADATA = 24,
 }
 
 enum FragmentMapPropertyKey: String {
@@ -1096,6 +1100,12 @@ interface Picture {
   @promise @rename("getMetadata")
   GetMetadataSync(metadataType: MetadataType): Optional<Metadata>;
 
+  @promise @rename("getXMPMetadata")
+  GetXMPMetadataSync(): Optional<XMPMetadata>;
+
+  @promise @rename("setXMPMetadata")
+  SetXMPMetadataSync(xmpMetadata: XMPMetadata): void;
+
   Marshalling(sequence: @sts_type("rpc.MessageSequence") Opaque): void;
 
   Release(): void;
@@ -1119,6 +1129,12 @@ interface AuxiliaryPicture {
 
   @promise @rename("getMetadata")
   GetMetadataSync(metadataType: MetadataType): Optional<Metadata>;
+
+  @promise @rename("getXMPMetadata")
+  GetXMPMetadataSync(): Optional<XMPMetadata>;
+
+  @promise @rename("setXMPMetadata")
+  SetXMPMetadataSync(xmpMetadata: XMPMetadata): void;
 
   GetAuxiliaryPictureInfo(): Optional<AuxiliaryPictureInfo>;
 
@@ -2377,6 +2393,10 @@ function CreateMakerNoteHuaweiMetadataInstance(): MakerNoteHuaweiMetadata;
 @static("HeifsMetadata")
 @rename("createInstance")
 function CreateHeifsMetadataInstance(): HeifsMetadata;
+
+@static("XMPMetadata")
+@rename("createInstance")
+function CreateXMPMetadataInstance(): XMPMetadata;
 
 // transfer functions
 function ImageSourceTransferStaticImpl(input: @sts_type("ESValue") Opaque): ImageSource;

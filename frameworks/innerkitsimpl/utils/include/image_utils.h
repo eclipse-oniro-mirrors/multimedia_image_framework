@@ -293,6 +293,7 @@ public:
     static void WriteVarint(std::vector<uint8_t> &buff, int32_t value);
     static void WriteUint8(std::vector<uint8_t> &buff, uint8_t value);
     static bool IsSystemApp();
+    static bool ExtractXmpFromJpeg(const uint8_t* jpegData, size_t jpegSize, std::vector<uint8_t>& xmpData);
 #if !defined(CROSS_PLATFORM)
     static void FlushSurfaceBuffer(sptr<SurfaceBuffer>& surfaceBuffer);
     static sptr<SurfaceBuffer> DeepCopySurfaceBuffer(sptr<SurfaceBuffer> &srcBuffer);

@@ -366,6 +366,8 @@ const std::set<AuxiliaryPictureType> &ImageNapiUtils::GetNapiSupportedAuxiliaryP
         AuxiliaryPictureType::PAN_MAP,
         AuxiliaryPictureType::PAN_GAINMAP,
         AuxiliaryPictureType::LHDR_GAINMAP,
+        AuxiliaryPictureType::DEPTH_IMAGE,
+        AuxiliaryPictureType::LINEAR_IMAGE,
     };
     return auxTypes;
 }
@@ -376,6 +378,7 @@ const std::set<AuxiliaryPictureType> &ImageNapiUtils::GetNapiSupportedAuxiliaryP
         auto types = GetNapiSupportedAuxiliaryPictureType();
         types.insert(AuxiliaryPictureType::OXY_MAP);
         types.insert(AuxiliaryPictureType::MEL_MAP);
+        types.insert(AuxiliaryPictureType::DEPTH_IMAGE);
         return types;
     }();
     return auxTypes;

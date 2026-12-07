@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <fstream>
 #include <sstream>
@@ -103,6 +104,7 @@ static const std::map<PixelFormat, int32_t> PIXEL_FORMAT_TO_GRAPHIC_MAP = {
     { PixelFormat::RGBA_F16, GRAPHIC_PIXEL_FMT_RGBA16_FLOAT },
     { PixelFormat::YCBCR_P010, GRAPHIC_PIXEL_FMT_YCBCR_P010 },
     { PixelFormat::YCRCB_P010, GRAPHIC_PIXEL_FMT_YCRCB_P010 },
+    { PixelFormat::Y8, GRAPHIC_PIXEL_FMT_Y8 },
 };
 
 #define GET_VAR_NAME(var) #var
@@ -197,6 +199,7 @@ static const std::map<int32_t, PixelFormat> PIXEL_FORMAT_MAP = {
     { GRAPHIC_PIXEL_FMT_RGBA16_FLOAT, PixelFormat::RGBA_F16 },
     { GRAPHIC_PIXEL_FMT_YCBCR_P010, PixelFormat::YCBCR_P010 },
     { GRAPHIC_PIXEL_FMT_YCRCB_P010, PixelFormat::YCRCB_P010 },
+    { GRAPHIC_PIXEL_FMT_Y8, PixelFormat::Y8 },
 };
 
 static const std::map<CM_ColorSpaceType, ColorSpace> CM_COLORSPACE_MAP = {
@@ -566,7 +569,8 @@ AllocatorType ImageUtils::GetPixelMapAllocatorType(const Size &size, const Pixel
 {
 #if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
     if (IsSizeSupportDma(size) && (preferDma || (IsWidthAligned(size.width) && IsFormatSupportDma(format))) &&
-        (format == PixelFormat::RGBA_8888 || format == PixelFormat::ALPHA_F16 || Is10Bit(format))) {
+        (format == PixelFormat::RGBA_8888 || format == PixelFormat::ALPHA_F16 || Is10Bit(format) ||
+        format == PixelFormat::Y8)) {
         return AllocatorType::DMA_ALLOC;
     } else if (IsSupportDefaultDmaNopadding(size, format)) {
         usage |= BUFFER_USAGE_PREFER_NO_PADDING | BUFFER_USAGE_ALLOC_NO_IPC;
@@ -1350,13 +1354,28 @@ bool ImageUtils::GetYuvInfoFromDmaBuffer(sptr<SurfaceBuffer> surfaceBuffer, YUVD
     bool cond = surfaceBuffer == nullptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "%{public}s, surfaceBuffer is nullptr", __func__);
 
+    int32_t width = surfaceBuffer->GetWidth();
+    int32_t height = surfaceBuffer->GetHeight();
+    if (surfaceBuffer->GetFormat() == GRAPHIC_PIXEL_FMT_Y8) {
+        // Y8 is single-plane: gralloc provides no multi-plane info (GetPlanesInfo fails),
+        // so derive the Y plane layout from the buffer geometry directly.
+        int32_t stride = surfaceBuffer->GetStride();
+        cond = width <= 0 || height <= 0 || stride < width;
+        CHECK_ERROR_RETURN_RET_LOG(cond, false,
+            "%{public}s, invalid Y8 buffer, width:%{public}d, height:%{public}d, stride:%{public}d",
+            __func__, width, height, stride);
+        yuvInfo.imageSize = { width, height };
+        yuvInfo.yWidth = static_cast<uint32_t>(width);
+        yuvInfo.yHeight = static_cast<uint32_t>(height);
+        yuvInfo.yStride = static_cast<uint32_t>(stride);
+        return true;
+    }
+
     OH_NativeBuffer_Planes* planes = nullptr;
     GSError retVal = surfaceBuffer->GetPlanesInfo(reinterpret_cast<void**>(&planes));
     cond = retVal != OHOS::GSERROR_OK || planes == nullptr || planes->planeCount <= NUM_1;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "%{public}s, get planesInfo failed, retVal:%{public}d", __func__, retVal);
 
-    int32_t width = surfaceBuffer->GetWidth();
-    int32_t height = surfaceBuffer->GetHeight();
     yuvInfo.imageSize = { width, height };
     yuvInfo.yWidth = static_cast<uint32_t>(width);
     yuvInfo.uvWidth = static_cast<uint32_t>((width + NUM_1) / NUM_2);
@@ -1532,6 +1551,7 @@ bool ImageUtils::SetInitializationOptionDmaMem(InitializationOptions &option)
         case PixelFormat::RGBA_1010102:
         case PixelFormat::YCBCR_P010:
         case PixelFormat::YCRCB_P010:
+        case PixelFormat::Y8:
             option.allocatorType = AllocatorType::DMA_ALLOC;
             option.useDMA = true;
             return true;
@@ -1933,7 +1953,8 @@ bool ImageUtils::IsAuxiliaryPictureEncoded(AuxiliaryPictureType type)
     return AuxiliaryPictureType::GAINMAP == type || AuxiliaryPictureType::UNREFOCUS_MAP == type ||
         AuxiliaryPictureType::FRAGMENT_MAP == type || AuxiliaryPictureType::SNAP_MAP == type ||
         AuxiliaryPictureType::SNAP_GAINMAP == type || AuxiliaryPictureType::PAN_MAP== type ||
-        AuxiliaryPictureType::PAN_GAINMAP == type || AuxiliaryPictureType::LHDR_GAINMAP == type;
+        AuxiliaryPictureType::PAN_GAINMAP == type || AuxiliaryPictureType::LHDR_GAINMAP == type ||
+        AuxiliaryPictureType::DEPTH_IMAGE == type || AuxiliaryPictureType::LINEAR_IMAGE == type;
 }
 
 bool ImageUtils::IsMetadataTypeSupported(MetadataType metadataType)
@@ -1965,6 +1986,8 @@ const std::set<AuxiliaryPictureType> &ImageUtils::GetAllAuxiliaryPictureType()
         AuxiliaryPictureType::PAN_MAP,
         AuxiliaryPictureType::PAN_GAINMAP,
         AuxiliaryPictureType::LHDR_GAINMAP,
+        AuxiliaryPictureType::DEPTH_IMAGE,
+        AuxiliaryPictureType::LINEAR_IMAGE,
     };
     return auxTypes;
 }
@@ -1976,6 +1999,7 @@ const std::set<MetadataType> &ImageUtils::GetAllMetadataType()
         MetadataType::FRAGMENT,
         MetadataType::XTSTYLE,
         MetadataType::RFDATAB,
+        MetadataType::RFDATAC,
         MetadataType::GIF,
         MetadataType::STDATA,
         MetadataType::RESMAP,
@@ -2939,6 +2963,17 @@ bool ImageUtils::CalcRGBStride(PixelFormat format, uint32_t width, int &stride)
 void ImageUtils::GetYUVStrideInfo(SurfaceBuffer* surfaceBuffer, YUVStrideInfo &dstStrides)
 {
     int32_t pixelFmt = surfaceBuffer->GetFormat();
+    if (pixelFmt == GRAPHIC_PIXEL_FMT_Y8) {
+        // Y8 is single-plane: gralloc provides no multi-plane info, use the buffer
+        // stride as the Y plane stride; Y8 consumers only read yStride/yOffset.
+        int32_t stride = surfaceBuffer->GetStride();
+        bool cond = stride < surfaceBuffer->GetWidth();
+        CHECK_ERROR_RETURN_LOG(cond, "%{public}s, invalid Y8 buffer stride:%{public}d", __func__, stride);
+        dstStrides = {static_cast<uint32_t>(stride), 0, 0,
+            static_cast<uint32_t>(stride) * static_cast<uint32_t>(surfaceBuffer->GetHeight())};
+        return;
+    }
+
     OH_NativeBuffer_Planes *planes = nullptr;
     GSError retVal = surfaceBuffer->GetPlanesInfo(reinterpret_cast<void**>(&planes));
     if (retVal != OHOS::GSERROR_OK || planes == nullptr) {
@@ -3047,5 +3082,65 @@ bool ImageUtils::ConvertRGBAF16ToRGBA1010102(
     return true;
 }
 #endif
+
+// Extract XMP XML payload from a JPEG stream by scanning APP1 markers for the
+// "http://ns.adobe.com/xap/1.0/" namespace prefix. Returns true on success.
+bool ImageUtils::ExtractXmpFromJpeg(const uint8_t* jpegData, size_t jpegSize, std::vector<uint8_t>& xmpData)
+{
+    static const uint8_t XMP_NS_PREFIX[] = {
+        0x68, 0x74, 0x74, 0x70, 0x3A, 0x2F, 0x2F, 0x6E,
+        0x73, 0x2E, 0x61, 0x64, 0x6F, 0x62, 0x65, 0x2E,
+        0x63, 0x6F, 0x6D, 0x2F, 0x78, 0x61, 0x70, 0x2F,
+        0x31, 0x2E, 0x30, 0x2F, 0x00
+    };
+    static const size_t XMP_NS_PREFIX_SIZE = sizeof(XMP_NS_PREFIX);
+    constexpr uint8_t MARKER_FF = 0xFF;
+    constexpr uint8_t APP1 = 0xE1;
+    constexpr size_t MARKER_LEN_FIELD = 2;
+
+    bool cond = (jpegData == nullptr || jpegSize < MARKER_LEN_FIELD + 1 ||
+        jpegData[0] != 0xFF || jpegData[1] != 0xD8);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "ExtractXmpFromJpeg: invalid jpeg data, size=%{public}zu", jpegSize);
+    IMAGE_LOGD("ExtractXmpFromJpeg: scanning jpegSize=%{public}zu for XMP APP1 markers", jpegSize);
+    // Need marker(2 bytes) + length field(2 bytes) to be fully readable: pos + 4 <= jpegSize
+    constexpr size_t MARKER_HEADER_AND_LEN_SIZE = 1 + 1 + MARKER_LEN_FIELD;
+    size_t pos = MARKER_LEN_FIELD;
+    while (pos + MARKER_HEADER_AND_LEN_SIZE <= jpegSize) {
+        if (jpegData[pos] != MARKER_FF) {
+            IMAGE_LOGE("ExtractXmpFromJpeg: stopping at pos=%{public}zu, no FF marker", pos);
+            break;
+        }
+        uint8_t markerType = jpegData[pos + 1];
+        if (markerType == APP1) {
+            size_t lenPos = pos + 1 + 1;
+            uint16_t app1Len = (static_cast<uint16_t>(jpegData[lenPos]) << MOVE_BITS_8) |
+                static_cast<uint16_t>(jpegData[lenPos + 1]);
+            cond = (app1Len < MARKER_LEN_FIELD + XMP_NS_PREFIX_SIZE ||
+                lenPos + app1Len > jpegSize);
+            CHECK_ERROR_RETURN_RET_LOG(cond, false,
+                "ExtractXmpFromJpeg: invalid APP1 length: %{public}u", app1Len);
+            size_t nsPos = lenPos + MARKER_LEN_FIELD;
+            if (std::memcmp(jpegData + nsPos, XMP_NS_PREFIX, XMP_NS_PREFIX_SIZE) == 0) {
+                size_t xmpStart = nsPos + XMP_NS_PREFIX_SIZE;
+                size_t xmpLen = app1Len - MARKER_LEN_FIELD - XMP_NS_PREFIX_SIZE;
+                xmpData.assign(jpegData + xmpStart, jpegData + xmpStart + xmpLen);
+                return true;
+            }
+            IMAGE_LOGE("ExtractXmpFromJpeg: APP1 at pos=%{public}zu not XMP (ns mismatch), skipping", pos);
+            pos = lenPos + app1Len;
+        } else if (markerType >= 0xE0 && markerType <= 0xEF) {
+            size_t lenPos = pos + 1 + 1;
+            uint16_t len = (static_cast<uint16_t>(jpegData[lenPos]) << MOVE_BITS_8) |
+                static_cast<uint16_t>(jpegData[lenPos + 1]);
+            cond = (len < MARKER_LEN_FIELD || lenPos + len > jpegSize);
+            CHECK_ERROR_RETURN_RET_LOG(cond, false,
+                "ExtractXmpFromJpeg: invalid APPn length: %{public}u", len);
+            pos = lenPos + len;
+        } else {
+            break;
+        }
+    }
+    return false;
+}
 } // namespace Media
 } // namespace OHOS

@@ -117,6 +117,8 @@ uint32_t HeifExifMetadataAccessor::WriteMetadata(DataBuf &dataBuf)
     }
 
     auto image = parser->GetPrimaryImage();
+    CHECK_ERROR_RETURN_RET_LOG(image == nullptr, ERR_IMAGE_SOURCE_DATA,
+        "%{public}s primary image is nullptr", __func__);
     ImagePlugin::heif_item_id exifItemId;
 
     if (GetExifItemIdByHeifParser(parser, exifItemId)) {

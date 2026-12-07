@@ -38,11 +38,14 @@ const std::map<std::string, AuxiliaryPictureType> AUXILIARY_TAG_TYPE_MAP = {
     {AUXILIARY_TAG_PAN_MAP, AuxiliaryPictureType::PAN_MAP},
     {AUXILIARY_TAG_PAN_GAINMAP, AuxiliaryPictureType::PAN_GAINMAP},
     {AUXILIARY_TAG_LHDR_GAINMAP, AuxiliaryPictureType::LHDR_GAINMAP},
+    {AUXILIARY_TAG_DEPTH_IMAGE, AuxiliaryPictureType::DEPTH_IMAGE},
+    {AUXILIARY_TAG_LINEAR_IMAGE, AuxiliaryPictureType::LINEAR_IMAGE},
 };
  
 const std::map<std::string, MetadataType> BLOB_METADATA_TAG_TYPE_MAP = {
     {METADATA_TAG_XTSTYLE, MetadataType::XTSTYLE},
     {METADATA_TAG_RFDATAB, MetadataType::RFDATAB},
+    {METADATA_TAG_RFDATAC, MetadataType::RFDATAC},
     {METADATA_TAG_RESMAP, MetadataType::RESMAP},
     {METADATA_TAG_STDATA, MetadataType::STDATA},
     {METADATA_TAG_XDRAW4K, MetadataType::XDRAW4K},
@@ -77,6 +80,8 @@ public:
     static bool ParsingFragmentMetadata(uint8_t* data, uint32_t size, Rect& fragmentRect, bool isBigEndian = true);
     static bool ParsingBlobMetadata(uint8_t* data, uint32_t size,
                                         std::vector<uint8_t> &metadata, MetadataType type);
+    static AuxiliaryPictureType ParseUrnApp2Type(uint8_t* stream, uint32_t size);
+    static AuxiliaryPictureType ParseXmpApp1Type(uint8_t* stream, uint32_t size);
 
 private:
     bool ParsingMpIndexIFD(uint8_t* data, uint32_t size, uint32_t dataOffset, bool isBigEndian);
@@ -90,6 +95,9 @@ public:
     static std::vector<uint8_t> PackFragmentMetadata(Media::Rect& fragmentRect, bool isBigEndian = true);
     static std::vector<uint8_t> PackDataSize(uint32_t size, bool isBigEndian = true);
     static std::vector<uint8_t> PackAuxiliaryTagName(std::string& tagName);
+    static std::vector<uint8_t> PackUrnApp2Marker(const std::string& urn);
+    static std::vector<uint8_t> PackMpfMarker(std::vector<SingleJpegImage>& images);
+    static uint32_t GetMpfMarkerSize(uint32_t imageNum);
 };
 } // namespace Media
 } // namespace OHOS

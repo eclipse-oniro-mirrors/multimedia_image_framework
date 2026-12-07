@@ -51,6 +51,8 @@ private:
     static napi_value SetAuxiliaryPicture(napi_env env, napi_callback_info info);
     static napi_value GetMetadata(napi_env env, napi_callback_info info);
     static napi_value SetMetadata(napi_env env, napi_callback_info info);
+    static napi_value GetXMPMetadata(napi_env env, napi_callback_info info);
+    static napi_value SetXMPMetadata(napi_env env, napi_callback_info info);
     static napi_value HdrComposeToMainPixelmap(napi_env env, napi_callback_info info);
 
     /* static method */

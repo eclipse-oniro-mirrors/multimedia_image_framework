@@ -53,6 +53,7 @@ namespace {
         { GRAPHIC_PIXEL_FMT_RGBA16_FLOAT, PixelFormat::RGBA_F16 },
         { GRAPHIC_PIXEL_FMT_YCBCR_P010, PixelFormat::YCBCR_P010 },
         { GRAPHIC_PIXEL_FMT_YCRCB_P010, PixelFormat::YCRCB_P010 },
+        { GRAPHIC_PIXEL_FMT_Y8, PixelFormat::Y8 },
     };
 
     static const std::map<CM_ColorSpaceType, ColorSpace> CM_COLORSPACE_MAP = {
@@ -154,11 +155,14 @@ static const uint8_t NUM_0 = 0;
 static const uint8_t NUM_1 = 1;
 static const uint8_t NUM_2 = 2;
 static const std::string EXIF_DATA_SIZE_TAG = "exifDataSize";
+static const std::string XMP_DATA_SIZE_TAG = "xmpDataSize";
+static const uint64_t MAX_XMPMETADATA_SIZE = 64 * 1024; // 64K
 
 static bool IsYuvFormat(PixelFormat format)
 {
     return format == PixelFormat::NV21 || format == PixelFormat::NV12 ||
-        format == PixelFormat::YCRCB_P010 || format == PixelFormat::YCBCR_P010;
+        format == PixelFormat::YCRCB_P010 || format == PixelFormat::YCBCR_P010 ||
+        format == PixelFormat::Y8;
 }
 
 static bool IsAlphaFormat(PixelFormat format)
@@ -528,9 +532,10 @@ static int32_t DeepCopyAuxiliaryPictures(std::shared_ptr<Picture> &srcPicture, s
  
 static bool isSupportedMetadataCopy(MetadataType srcMetadataType, MetadataType dstMetadataType)
 {
-    bool isKeyValueCopy = srcMetadataType == MetadataType::EXIF || srcMetadataType == MetadataType::FRAGMENT ||
-        srcMetadataType == MetadataType::GIF || srcMetadataType == MetadataType::JFIF;
-    CHECK_ERROR_RETURN_RET(isKeyValueCopy, dstMetadataType == srcMetadataType);
+    bool isCloneCopy = srcMetadataType == MetadataType::EXIF || srcMetadataType == MetadataType::FRAGMENT ||
+        srcMetadataType == MetadataType::GIF || srcMetadataType == MetadataType::JFIF ||
+        srcMetadataType == MetadataType::XMP;
+    CHECK_ERROR_RETURN_RET(isCloneCopy, dstMetadataType == srcMetadataType);
     return ImageUtils::isBlobMetadataType(srcMetadataType) && ImageUtils::isBlobMetadataType(dstMetadataType);
 }
  
@@ -934,6 +939,8 @@ bool Picture::UnmarshalMetadata(Parcel &parcel, Picture &picture, PICTURE_ERR &e
             imagedataPtr.reset(GifMetadata::Unmarshalling(parcel));
         } else if (ImageUtils::isBlobMetadataType(type)) {
             imagedataPtr.reset(BlobMetadata::Unmarshalling(parcel));
+        } else if (type == MetadataType::XMP) {
+            imagedataPtr.reset(XMPMetadata::Unmarshalling(parcel));
         } else if (type == MetadataType::HEIFS) {
             imagedataPtr.reset(HeifsMetadata::Unmarshalling(parcel));
         } else if (type == MetadataType::AVIS) {
@@ -1055,6 +1062,63 @@ std::shared_ptr<ExifMetadata> Picture::GetExifMetadata()
         return nullptr;
     }
     return std::reinterpret_pointer_cast<ExifMetadata>(exifMetadata);
+}
+
+uint32_t Picture::SetXMPMetadata(sptr<SurfaceBuffer> &surfaceBuffer)
+{
+    if (surfaceBuffer == nullptr) {
+        return ERR_IMAGE_INVALID_PARAMETER;
+    }
+
+    auto extraData = surfaceBuffer->GetExtraData();
+    CHECK_ERROR_RETURN_RET(extraData == nullptr, ERR_IMAGE_INVALID_PARAMETER);
+
+    int32_t size = NUM_0;
+    GSError ret = extraData->ExtraGet(XMP_DATA_SIZE_TAG, size);
+    CHECK_ERROR_RETURN_RET_LOG(ret != GSError::GSERROR_OK, ERR_IMAGE_SOURCE_DATA, "Failed to get xmp data.");
+    bool cond = size <= 0;
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "Invalid xmp buffer size: %{public}d.", size);
+
+    cond = static_cast<uint32_t>(size) > surfaceBuffer->GetSize();
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
+        "The size of xmp metadata exceeds the buffer size.");
+
+    cond = static_cast<uint64_t>(size) > MAX_XMPMETADATA_SIZE;
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
+        "Failed to set xmp metadata, the size exceeds the maximum limit %{public}llu.",
+        static_cast<unsigned long long>(MAX_XMPMETADATA_SIZE));
+
+    auto xmpMetadata = std::make_shared<XMPMetadata>();
+    const uint8_t *xmpData = static_cast<const uint8_t *>(surfaceBuffer->GetVirAddr());
+    cond = xmpData == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
+        "Failed to set xmp metadata, surface buffer vir addr is null.");
+    uint32_t result = xmpMetadata->SetBlob(xmpData, static_cast<uint32_t>(size));
+    CHECK_ERROR_RETURN_RET_LOG(result != SUCCESS, result, "Failed to parse XMP data from surface buffer.");
+
+    // The surface-buffer XMP describes the depth capture and must be attached to
+    // the DEPTH_IMAGE auxiliary picture (encoded as depth-item XMP), not to the
+    // main image.
+    auto depthAuxPicture = GetAuxiliaryPicture(AuxiliaryPictureType::DEPTH_IMAGE);
+    CHECK_ERROR_RETURN_RET_LOG(depthAuxPicture == nullptr, ERR_IMAGE_INVALID_PARAMETER,
+        "SetXMPMetadata: no DEPTH_IMAGE auxiliary picture, reject surface-buffer XMP");
+    IMAGE_LOGI("SetXMPMetadata: attach surface-buffer XMP to DEPTH_IMAGE auxiliary picture");
+    depthAuxPicture->SetMetadata(MetadataType::XMP, xmpMetadata);
+    return SUCCESS;
+}
+
+uint32_t Picture::SetXMPMetadata(std::shared_ptr<XMPMetadata> xmpMetadata)
+{
+    return SetMetadata(MetadataType::XMP, xmpMetadata);
+}
+
+std::shared_ptr<XMPMetadata> Picture::GetXMPMetadata()
+{
+    auto xmpMetadata = GetMetadata(MetadataType::XMP);
+    if (xmpMetadata == nullptr) {
+        return nullptr;
+    }
+    return std::reinterpret_pointer_cast<XMPMetadata>(xmpMetadata);
 }
 
 bool Picture::SetMaintenanceData(sptr<SurfaceBuffer> &surfaceBuffer)

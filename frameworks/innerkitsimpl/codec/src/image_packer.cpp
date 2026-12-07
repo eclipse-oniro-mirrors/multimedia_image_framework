@@ -368,6 +368,8 @@ void ImagePacker::CopyOptionsToPlugin(const PackOption &opts, PlEncodeOptions &p
     plOpts.sizeLimit.maxSize = opts.sizeLimit.maxSize;
     plOpts.sizeLimit.antiAliasingLevel = opts.sizeLimit.antiAliasingLevel;
     plOpts.needsPackGPS = opts.needsPackGPS;
+    plOpts.needsPackXMP = opts.needsPackXMP;
+    plOpts.auxiliaryPictureQuality = opts.auxiliaryPictureQuality;
     plOpts.astcPackingOption.enableGPUEncode = opts.astcPackingOption.enableGPUEncode;
     plOpts.c2paDataSize = opts.c2paDataSize;
 
@@ -395,8 +397,18 @@ void ImagePacker::FreeOldPackerStream()
 
 bool ImagePacker::IsPackOptionValid(const PackOption &option)
 {
-    return !(option.quality > QUALITY_MAX || option.format.empty() ||
-        option.c2paDataSize > MAX_C2PA_DATA_SIZE_IN_BYTES);
+    if (option.quality > QUALITY_MAX || option.format.empty() ||
+        option.c2paDataSize > MAX_C2PA_DATA_SIZE_IN_BYTES) {
+        return false;
+    }
+    for (const auto &item : option.auxiliaryPictureQuality) {
+        if (item.second > QUALITY_MAX) {
+            IMAGE_LOGE("IsPackOptionValid invalid auxiliary quality: type=%{public}d, quality=%{public}u",
+                static_cast<int32_t>(item.first), static_cast<uint32_t>(item.second));
+            return false;
+        }
+    }
+    return true;
 }
 
 uint32_t ImagePacker::DoEncodingFunc(std::function<uint32_t(ImagePlugin::AbsImageEncoder*)> func, bool forAll)

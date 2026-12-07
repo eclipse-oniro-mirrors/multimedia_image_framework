@@ -24,6 +24,7 @@
 #include "heifs_metadata.h"
 #include "webp_metadata.h"
 #include "avis_metadata.h"
+#include "xmp_metadata.h"
 #include "image_type.h"
 #include <map>
 
@@ -92,6 +93,9 @@ public:
     NATIVEEXPORT uint32_t SetExifMetadata(sptr<SurfaceBuffer> &surfaceBuffer);
     NATIVEEXPORT uint32_t SetExifMetadata(std::shared_ptr<ExifMetadata> exifMetadata);
     NATIVEEXPORT std::shared_ptr<ExifMetadata> GetExifMetadata();
+    NATIVEEXPORT uint32_t SetXMPMetadata(sptr<SurfaceBuffer> &surfaceBuffer);
+    NATIVEEXPORT uint32_t SetXMPMetadata(std::shared_ptr<XMPMetadata> xmpMetadata);
+    NATIVEEXPORT std::shared_ptr<XMPMetadata> GetXMPMetadata();
     NATIVEEXPORT bool SetMaintenanceData(sptr<SurfaceBuffer> &surfaceBuffer);
     NATIVEEXPORT sptr<SurfaceBuffer> GetMaintenanceData() const;
     NATIVEEXPORT uint32_t SetXtStyleMetadata(std::shared_ptr<BlobMetadata> xtStyleMetadata);

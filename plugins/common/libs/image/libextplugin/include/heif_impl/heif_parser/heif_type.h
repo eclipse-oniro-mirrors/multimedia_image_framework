@@ -148,6 +148,7 @@ struct HeifMetadata {
     std::string itemType;
     std::string contentType;
     std::string itemUriType;
+    std::string itemName;
     std::vector<uint8_t> mData;
 };
 
@@ -180,6 +181,11 @@ constexpr static uint32_t PAN_MAP_ITEM_ID = 19;
 constexpr static uint32_t PAN_GAINMAP_ITEM_ID = 20;
 constexpr static uint32_t DFXDATA_META_ITEM_ID = 21;
 constexpr static uint32_t LHDR_GAINMAP_ITEM_ID = 23;
+constexpr static uint32_t XMP_META_ITEM_ID = 24;
+constexpr static uint32_t DEPTH_IMAGE_ITEM_ID = 25;
+constexpr static uint32_t LINEAR_IMAGE_ITEM_ID = 26;
+constexpr static uint32_t RFDATAC_META_ITEM_ID = 27;
+constexpr static uint32_t XMP_AUX_META_ITEM_ID_BASE = 100;
  
 static const std::string COMPRESS_TYPE_TMAP = "tmap";
 static const std::string COMPRESS_TYPE_HEVC = "hevc";
@@ -201,6 +207,11 @@ static const std::string RFDATAN_ASHMEM_TAG = "Heif Encoder RfDataN";
 static const std::string RFDATAS_ASHMEM_TAG = "Heif Encoder RfDataS";
 static const std::string HDRSNAP_ASHMEM_TAG = "Heif Encoder HDRSnap";
 static const std::string DFXDATA_ASHMEM_TAG = "Heif Encoder DfxData";
+static const std::string RFDATAC_ASHMEM_TAG = "Heif Encoder RfDataC";
+
+static const std::string XMP_ASHMEM_TAG = "Heif Encoder XMP";
+static const std::string XMP_METADATA_ITEM_NAME = "application/rdf+xml";
+static const std::string XMP_CONTENT_TYPE = "application/rdf+xml";
  
 static const std::string GAINMAP_IMAGE_ITEM_NAME = "Gain map Image";
 static const std::string DEPTH_MAP_ITEM_NAME =  "Depth Map Image";
@@ -212,8 +223,11 @@ static const std::string SNAP_GAINMAP_ITEM_NAME = "Snap Gainmap Image";
 static const std::string PAN_MAP_ITEM_NAME = "Pan Map Image";
 static const std::string PAN_GAINMAP_ITEM_NAME = "Pan Map Image";
 static const std::string LHDR_GAINMAP_ITEM_NAME = "Lhdr Gainmap Image";
+static const std::string DEPTH_IMAGE_ITEM_NAME = "Disparity Map Image";
+static const std::string LINEAR_IMAGE_ITEM_NAME = "Linear Map New Image";
 static const std::string XTSTYLE_METADATA_ITEM_NAME = "urn:com:huawei:photo:5:1:0:meta:xtstyle";
 static const std::string RFDATAB_METADATA_ITEM_NAME = "RfDataB\0";
+static const std::string RFDATAC_METADATA_ITEM_NAME = "RfDataC\0";
 static const std::string STDATA_METADATA_ITEM_NAME = "STData\0";
 static const std::string XDRAW4K_METADATA_ITEM_NAME = "XDRAW4K";
 static const std::string PRIVATE_METADATA_ITEM_NAME = "PRIVATE";
@@ -238,6 +252,7 @@ enum class HeifMetadataType : int32_t {
     RFDATAS = 11,
     HDRSNAP = 12,
     DFXDATA = 13,
+    RFDATAC = 14,
 };
  
 struct HeifBlobMetadataEncodeInfo {
@@ -257,6 +272,7 @@ static const std::vector<HeifBlobMetadataEncodeInfo> HEIF_BLOB_INFOS = {
     { HeifMetadataType::RFDATAS,  RFDATAS_META_ITEM_ID,  RFDATAS_ASHMEM_TAG,  RFDATAS_METADATA_ITEM_NAME },
     { HeifMetadataType::HDRSNAP,  HDRSNAP_META_ITEM_ID,  HDRSNAP_ASHMEM_TAG,  HDRSNAP_METADATA_ITEM_NAME },
     { HeifMetadataType::DFXDATA,  DFXDATA_META_ITEM_ID,  DFXDATA_ASHMEM_TAG,  DFXDATA_METADATA_ITEM_NAME },
+    { HeifMetadataType::RFDATAC,  RFDATAC_META_ITEM_ID,  RFDATAC_ASHMEM_TAG,  RFDATAC_METADATA_ITEM_NAME },
 };
 } // namespace ImagePlugin
 } // namespace OHOS

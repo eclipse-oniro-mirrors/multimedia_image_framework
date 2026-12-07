@@ -61,6 +61,8 @@ struct PlEncodeOptions {
     int32_t backgroundColor = 0;
     PackingSizeLimit sizeLimit;
     bool needsPackGPS = true;
+    bool needsPackXMP = false;
+    std::map<Media::AuxiliaryPictureType, uint8_t> auxiliaryPictureQuality;
     PlPackingOptionsForTiff tiffPackingOption;
     PlPackingOptionsForAstc astcPackingOption;
     uint32_t c2paDataSize = 0;

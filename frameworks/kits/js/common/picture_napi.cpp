@@ -25,6 +25,7 @@
 #include "metadata.h"
 #include "metadata_napi.h"
 #include "image_common.h"
+#include "xmp_metadata_napi.h"
 
 #undef LOG_DOMAIN
 #define LOG_DOMAIN LOG_TAG_DOMAIN_ID_IMAGE
@@ -85,6 +86,7 @@ static std::vector<struct ImageEnum> auxiliaryPictureTypeMap = {
     {"LHDR_GAINMAP", static_cast<uint32_t>(AuxiliaryPictureType::LHDR_GAINMAP), ""},
     {"OXY_MAP", static_cast<uint32_t>(AuxiliaryPictureType::OXY_MAP), ""},
     {"MEL_MAP", static_cast<uint32_t>(AuxiliaryPictureType::MEL_MAP), ""},
+    {"DISPARITY_MAP", static_cast<uint32_t>(AuxiliaryPictureType::DEPTH_IMAGE), ""},
 };
 
 static std::vector<struct ImageEnum> metadataTypeMap = {
@@ -101,6 +103,7 @@ static std::vector<struct ImageEnum> metadataTypeMap = {
     {"TIFF_METADATA", static_cast<uint32_t>(MetadataType::TIFF), ""},
     {"XMP_METADATA", static_cast<uint32_t>(MetadataType::XMP), ""},
     {"AVIS_METADATA", static_cast<uint32_t>(MetadataType::AVIS), ""},
+    {"RFDATAC_METADATA", static_cast<uint32_t>(MetadataType::RFDATAC), ""},
 };
 
 static std::vector<struct ImageEnum> gifPropertyKeyMap = {
@@ -258,6 +261,8 @@ napi_value PictureNapi::Init(napi_env env, napi_value exports)
         DECLARE_NAPI_FUNCTION("marshalling", Marshalling),
         DECLARE_NAPI_FUNCTION("getMetadata", GetMetadata),
         DECLARE_NAPI_FUNCTION("setMetadata", SetMetadata),
+        DECLARE_NAPI_FUNCTION("getXMPMetadata", GetXMPMetadata),
+        DECLARE_NAPI_FUNCTION("setXMPMetadata", SetXMPMetadata),
         DECLARE_NAPI_FUNCTION("hdrComposeToMainPixelmap", HdrComposeToMainPixelmap),
     };
     napi_property_descriptor static_prop[] = {
@@ -1304,6 +1309,113 @@ napi_value PictureNapi::SetMetadata(napi_env env, napi_callback_info info)
             env, IMAGE_BAD_PARAMETER, "Invalid args Metadata");
     }
     CreateSetMetadataAsyncWork(env, status, asyncContext, result, metadataType);
+    IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
+        nullptr, IMAGE_LOGE("Fail to create async work"));
+    return result;
+}
+
+static void GetXMPMetadataComplete(napi_env env, napi_status status, void *data)
+{
+    IMAGE_LOGD("[Picture]GetXMPMetadata IN");
+    napi_value result = nullptr;
+    napi_get_undefined(env, &result);
+    auto context = static_cast<PictureAsyncContext*>(data);
+    if (context->imageMetadata != nullptr) {
+        auto xmpMeta = std::static_pointer_cast<XMPMetadata>(context->imageMetadata);
+        result = XMPMetadataNapi::CreateXMPMetadata(env, xmpMeta);
+    }
+
+    if (!IMG_IS_OK(status)) {
+        context->status = ERROR;
+        IMAGE_LOGE("Get XMP Metadata failed!");
+    } else {
+        context->status = SUCCESS;
+    }
+    IMAGE_LOGD("[Picture]GetXMPMetadata OUT");
+    CommonCallbackRoutine(env, context, result);
+}
+
+napi_value PictureNapi::GetXMPMetadata(napi_env env, napi_callback_info info)
+{
+    napi_value result = nullptr;
+    napi_get_undefined(env, &result);
+    napi_status status;
+    napi_value thisVar = nullptr;
+    size_t argCount = NUM_0;
+
+    IMAGE_LOGD("GetXMPMetadata IN");
+    IMG_JS_ARGS(env, info, status, argCount, nullptr, thisVar);
+    IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to get argments from info"));
+    std::unique_ptr<PictureAsyncContext> asyncContext = std::make_unique<PictureAsyncContext>();
+    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->nConstructor));
+    IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->nConstructor),
+        nullptr, IMAGE_LOGE("Fail to unwrap context"));
+    asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
+    IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rPicture), nullptr, IMAGE_LOGE("Empty native picture"));
+    asyncContext->metadataType = MetadataType::XMP;
+
+    napi_create_promise(env, &(asyncContext->deferred), &result);
+    IMG_CREATE_CREATE_ASYNC_WORK(env, status, "GetXMPMetadata",
+        [](napi_env env, void* data) {
+            auto context = static_cast<PictureAsyncContext*>(data);
+            context->imageMetadata = context->rPicture->GetMetadata(context->metadataType);
+        }, GetXMPMetadataComplete, asyncContext, asyncContext->work);
+    IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
+        nullptr, IMAGE_LOGE("Fail to create async work"));
+    return result;
+}
+
+static void SetXMPMetadataComplete(napi_env env, napi_status status, void *data)
+{
+    IMAGE_LOGD("[Picture]SetXMPMetadata IN");
+    auto context = static_cast<PictureAsyncContext*>(data);
+    napi_value result = nullptr;
+    napi_get_undefined(env, &result);
+
+    if (!IMG_IS_OK(status)) {
+        context->status = ERROR;
+        IMAGE_LOGE("Set XMP Metadata failed!");
+    }
+    IMAGE_LOGD("[Picture]SetXMPMetadata OUT");
+    CommonCallbackRoutine(env, context, result);
+}
+
+napi_value PictureNapi::SetXMPMetadata(napi_env env, napi_callback_info info)
+{
+    napi_value result = nullptr;
+    napi_get_undefined(env, &result);
+    napi_status status;
+    napi_value thisVar = nullptr;
+    size_t argCount = NUM_1;
+    napi_value argValue[NUM_1] = {0};
+
+    IMAGE_LOGD("SetXMPMetadata IN");
+    IMG_JS_ARGS(env, info, status, argCount, argValue, thisVar);
+    IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to get argments from info"));
+    std::unique_ptr<PictureAsyncContext> asyncContext = std::make_unique<PictureAsyncContext>();
+    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->nConstructor));
+    IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->nConstructor),
+        nullptr, IMAGE_LOGE("Fail to unwrap context"));
+    asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
+    IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rPicture), nullptr, IMAGE_LOGE("Empty native picture"));
+    asyncContext->metadataType = MetadataType::XMP;
+
+    XMPMetadataNapi *xmpNapi = nullptr;
+    status = napi_unwrap(env, argValue[NUM_0], reinterpret_cast<void**>(&xmpNapi));
+    IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status) && xmpNapi != nullptr,
+        ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
+        "Fail to unwrap XMPMetadata"), IMAGE_LOGE("Fail to unwrap XMPMetadata"));
+    asyncContext->imageMetadata = xmpNapi->GetNativeXMPMetadata();
+    IMG_NAPI_CHECK_RET_D(asyncContext->imageMetadata != nullptr,
+        ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
+        "Invalid args XMPMetadata"), IMAGE_LOGE("Invalid args XMPMetadata"));
+
+    napi_create_promise(env, &(asyncContext->deferred), &result);
+    IMG_CREATE_CREATE_ASYNC_WORK(env, status, "SetXMPMetadata",
+        [](napi_env env, void* data) {
+            auto context = static_cast<PictureAsyncContext*>(data);
+            context->status = context->rPicture->SetMetadata(context->metadataType, context->imageMetadata);
+        }, SetXMPMetadataComplete, asyncContext, asyncContext->work);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
         nullptr, IMAGE_LOGE("Fail to create async work"));
     return result;

@@ -34,6 +34,7 @@
 #include "hdr_type.h"
 
 #ifdef HEIF_HW_ENCODE_ENABLE
+#include "heif_impl/heif_parser/heif_type.h"
 namespace OHOS::HDI::Codec::Image::V2_1 {
     struct ImageItem;
     struct SharedBuffer;
@@ -50,6 +51,7 @@ namespace OHOS::HDI::Codec::Image::V2_1 {
 
 namespace OHOS::Media {
     class AbsMemory;
+    class ImageMetadata;
 }
 
 namespace OHOS {
@@ -71,6 +73,8 @@ private:
     uint32_t DoHardWareEncode(SkWStream* skStream);
     bool HardwareEncode(SkWStream &skStream, bool needExif);
     bool HispeedEncode(SkWStream &skStream, Media::PixelMap* pixelMap, bool needExif, SkImageInfo info);
+    uint8_t GetAuxiliaryQuality(Media::AuxiliaryPictureType type);
+    std::unique_ptr<Media::PixelMap> ConvertSingleYToNV12(const std::shared_ptr<Media::PixelMap> &srcPixelMap);
 #ifdef USE_M133_SKIA
     bool SkEncodeImage(SkWStream* dst, const SkBitmap& src, SkEncodedImageFormat format, int quality);
 #endif
@@ -98,12 +102,18 @@ private:
         std::shared_ptr<PixelMap>& gainmapPixelmap);
     uint32_t EncodeJpegPictureDualVivid(SkWStream& skStream);
     uint32_t EncodeJpegPictureSdr(SkWStream& skStream);
+    uint32_t EncodeJpegDepthMap(std::shared_ptr<AuxiliaryPicture>& depthAuxPicture, sk_sp<SkData>& depthJpegData,
+        AuxiliaryPictureType auxType = AuxiliaryPictureType::DEPTH_IMAGE);
     void EncodeJpegAuxiliaryPictures(SkWStream& skStream);
     void EncodeJpegAllBlobMetadata(SkWStream& skStream);
     uint32_t WriteJpegCodedData(std::shared_ptr<AuxiliaryPicture>& auxPicture, SkWStream& skStream);
     void EncodeLogVideoDataToBlobMetadata(sptr<SurfaceBuffer>& surfaceBuffer, SkWStream& skStream);
     uint32_t SpliceFragmentStream(SkWStream& skStream, sk_sp<SkData>& skData);
     uint32_t WriteJpegUncodedData(std::shared_ptr<AuxiliaryPicture>& auxPicture, SkWStream& skStream);
+    sk_sp<SkData> SpliceXmpIfPresent(sk_sp<SkData>& jpegData, Media::Picture* picture);
+    sk_sp<SkData> SpliceXmpIfPresent(sk_sp<SkData>& jpegData, std::shared_ptr<AuxiliaryPicture>& auxPicture);
+    sk_sp<SkData> SpliceXmpByMetadata(sk_sp<SkData>& jpegData,
+        std::shared_ptr<OHOS::Media::ImageMetadata>& metadata, const std::string& tag);
     void WriteJpegAuxiliarySizeAndTag(uint32_t size, std::shared_ptr<AuxiliaryPicture>& auxPicture,
         SkWStream& skStream);
     bool ShouldGenerateThumbnail();
@@ -143,13 +153,23 @@ private:
         sptr<SurfaceBuffer>& mainSptr, bool sdrIsSRGB, std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
     uint32_t AssembleHeifAuxiliaryNoncodingMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
         AuxiliaryPictureType auxType);
+    uint32_t AssembleHeifDepthOrLinearMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
+        AuxiliaryPictureType auxType);
     uint32_t AssembleHeifUnrefocusMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
     uint32_t AssembleHeifUltraPhotoMap(AuxiliaryPictureType auxType,
         std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
     uint32_t AssembleHeifFragmentMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
     uint32_t AssembleHeifAuxiliaryPicture(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
+        std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs,
+        std::vector<HDI::Codec::Image::V2_1::MetaItem>& inputMetas);
+    void ProcessHeifAuxiliary(AuxiliaryPictureType type, std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
+        std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs,
+        std::vector<HDI::Codec::Image::V2_1::MetaItem>& inputMetas);
+    void TryInjectAuxiliaryXmp(AuxiliaryPictureType type, std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
+        std::vector<HDI::Codec::Image::V2_1::MetaItem>& inputMetas,
         std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs);
-    HDI::Codec::Image::V2_1::ImageItem InitAuxiliaryImageItem(uint32_t id, std::string itemName);
+    HDI::Codec::Image::V2_1::ImageItem InitAuxiliaryImageItem(uint32_t id, std::string itemName,
+        Media::AuxiliaryPictureType auxType = Media::AuxiliaryPictureType::NONE);
 #endif
     bool GetStaticMetadata(Media::HdrMetadata& metadata, HDI::Codec::Image::V2_1::MasteringDisplayColourVolume& color,
         HDI::Codec::Image::V2_1::ContentLightLevel& light);
@@ -174,6 +194,13 @@ private:
     void AssembleAuxiliaryRefItem(AuxiliaryPictureType type, std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs);
     bool AssembleBlobMetaItem(MetadataType type, std::vector<HDI::Codec::Image::V2_1::MetaItem>& metaItems);
     void AssembleBlobRefItem(MetadataType type, std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs);
+    bool AssembleXmpMetaItem(std::vector<HDI::Codec::Image::V2_1::MetaItem>& metaItems);
+    void AssembleXmpRefItem(std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs, uint32_t toItemId);
+    bool AssembleAuxiliaryXmpMetaItem(std::shared_ptr<AuxiliaryPicture>& auxPicture, uint32_t auxItemId,
+        std::vector<HDI::Codec::Image::V2_1::MetaItem>& metaItems,
+        std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs);
+    bool FillXmpMetaItem(std::shared_ptr<OHOS::Media::ImageMetadata>& metadata, uint32_t itemId,
+        std::vector<HDI::Codec::Image::V2_1::MetaItem>& metaItems, const std::string& tag);
 #endif
     uint32_t PixelmapEncode(ExtWStream& wStream);
     uint32_t EncodeHeifByPixelmap(Media::PixelMap* pixelmap, const PlEncodeOptions& opts);
@@ -203,6 +230,9 @@ private:
     std::unique_ptr<Picture> dstPicture_;
     uint64_t encodeStartTime_ = 0;
     bool hardwareEncoded_ = false;
+#ifdef HEIF_HW_ENCODE_ENABLE
+    uint32_t auxXmpItemId_ = XMP_AUX_META_ITEM_ID_BASE;
+#endif
 };
 } // namespace ImagePlugin
 } // namespace OHOS

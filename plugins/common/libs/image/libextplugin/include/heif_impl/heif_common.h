@@ -24,10 +24,16 @@ namespace ImagePlugin {
 using namespace Media;
 constexpr inline Media::MetadataType MetadataTypeConvertFromHeif(ImagePlugin::HeifMetadataType type)
 {
+    if (type == ImagePlugin::HeifMetadataType::RFDATAC) {
+        return Media::MetadataType::RFDATAC;
+    }
     return static_cast<Media::MetadataType>(static_cast<int>(type));
 }
 constexpr inline ImagePlugin::HeifMetadataType MetadataTypeConvertToHeif(Media::MetadataType type)
 {
+    if (type == Media::MetadataType::RFDATAC) {
+        return ImagePlugin::HeifMetadataType::RFDATAC;
+    }
     return static_cast<ImagePlugin::HeifMetadataType>(static_cast<int>(type));
 }
 } // namespace ImagePlugin

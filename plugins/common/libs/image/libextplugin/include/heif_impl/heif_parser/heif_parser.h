@@ -64,6 +64,7 @@ public:
     std::shared_ptr<HeifImage> GetGainmapImage();
 
     std::shared_ptr<HeifImage> GetAuxiliaryMapImage(const std::string type);
+    std::shared_ptr<HeifMetadata> ExtractXmpMetadata(const std::shared_ptr<HeifImage>& image);
 
     std::shared_ptr<HeifImage> GetTmapImage();
 
@@ -93,6 +94,10 @@ public:
 
     heif_error UpdateExifMetadata(const std::shared_ptr<HeifImage> &master_image, const uint8_t *data,
                                   uint32_t size, heif_item_id itemId);
+    heif_error SetXmpMetadata(const std::shared_ptr<HeifImage> &master_image, const uint8_t *data, uint32_t size);
+
+    heif_error UpdateXmpMetadata(const std::shared_ptr<HeifImage> &master_image, const uint8_t *data,
+        uint32_t size, heif_item_id itemId);
 
     long GetTiffOffset()
     {

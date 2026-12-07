@@ -15,6 +15,9 @@
 
 #include "xmp_metadata_accessor_factory.h"
 
+#include "buffer_metadata_stream.h"
+#include "file_metadata_stream.h"
+#include "heif_xmp_metadata_accessor.h"
 #include "image_log.h"
 #include "image_mime_type.h"
 #include "xmpsdk_xmp_metadata_accessor.h"
@@ -56,9 +59,46 @@ static bool IsXMPSdkSupportedMimeType(XMPAccessMode mode, const std::string &mim
     return it->second.find(mimeType) != it->second.end();
 }
 
+static std::unique_ptr<XMPMetadataAccessor> CreateHeifXmpAccessor(const XMPSource &source, XMPAccessMode mode)
+{
+    std::shared_ptr<MetadataStream> stream;
+    OpenMode openMode = (mode == XMPAccessMode::READ_ONLY_XMP) ? OpenMode::Read : OpenMode::ReadWrite;
+    switch (source.ioType) {
+        case XMPMetadataAccessor::IOType::XMP_BUFFER_IO:
+            CHECK_ERROR_RETURN_RET_LOG(mode == XMPAccessMode::READ_WRITE_XMP, nullptr,
+                "%{public}s read-write mode is not supported for const buffer input", __func__);
+            stream = std::make_shared<BufferMetadataStream>(
+                const_cast<uint8_t *>(source.data), source.size, BufferMetadataStream::MemoryMode::Fix);
+            openMode = OpenMode::Read;
+            break;
+        case XMPMetadataAccessor::IOType::XMP_FILE_PATH:
+            stream = std::make_shared<FileMetadataStream>(source.filePath);
+            break;
+        case XMPMetadataAccessor::IOType::XMP_FD_IO:
+            stream = std::make_shared<FileMetadataStream>(source.fd);
+            break;
+        default:
+            IMAGE_LOGE("%{public}s HEIF XMP unsupported ioType=%{public}hhu",
+                __func__, static_cast<uint8_t>(source.ioType));
+            return nullptr;
+    }
+    CHECK_ERROR_RETURN_RET_LOG(stream == nullptr, nullptr, "%{public}s failed to create MetadataStream", __func__);
+    if (!stream->Open(openMode)) {
+        IMAGE_LOGE("%{public}s failed to open MetadataStream", __func__);
+        return nullptr;
+    }
+    auto accessor = std::make_unique<HeifXmpMetadataAccessor>(stream);
+    return accessor;
+}
+
 static std::unique_ptr<XMPMetadataAccessor> CreateByMimeType(const XMPSource &source, XMPAccessMode mode,
     const std::string &mimeType)
 {
+    // HEIF/HEIC: not supported by XMP SDK, use HeifXmpMetadataAccessor for box-level read/write
+    if (mimeType == IMAGE_HEIF_FORMAT || mimeType == IMAGE_HEIC_FORMAT) {
+        return CreateHeifXmpAccessor(source, mode);
+    }
+
     if (IsXMPSdkSupportedMimeType(mode, mimeType)) {
         switch (source.ioType) {
             case XMPMetadataAccessor::IOType::XMP_BUFFER_IO:

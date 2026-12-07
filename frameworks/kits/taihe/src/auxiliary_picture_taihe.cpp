@@ -26,6 +26,7 @@
 #include "metadata_taihe.h"
 #include "pixel_map.h"
 #include "pixel_map_taihe.h"
+#include "xmp_metadata_taihe.h"
 using namespace ANI::Image;
 
 namespace ANI::Image {
@@ -212,6 +213,47 @@ optional<Metadata> AuxiliaryPictureImpl::GetMetadataSync(MetadataType metadataTy
     IMAGE_LOGD("[AuxiliaryPicture]GetMetadata OUT");
     auto res = make_holder<MetadataImpl, Metadata>(std::move(context->imageMetadata));
     return optional<Metadata>(std::in_place, res);
+}
+
+optional<XMPMetadata> AuxiliaryPictureImpl::GetXMPMetadataSync()
+{
+    IMAGE_LOGD("[AuxiliaryPicture]GetXMPMetadata IN");
+    if (nativeAuxiliaryPicture_ == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError("Empty native auxiliary picture.");
+        return optional<XMPMetadata>(std::nullopt);
+    }
+
+    auto imageMetadata = nativeAuxiliaryPicture_->GetMetadata(OHOS::Media::MetadataType::XMP);
+    if (imageMetadata == nullptr) {
+        return optional<XMPMetadata>(std::nullopt);
+    }
+    auto xmpMetadata = std::reinterpret_pointer_cast<OHOS::Media::XMPMetadata>(imageMetadata);
+    auto res = make_holder<XMPMetadataImpl, XMPMetadata>(xmpMetadata);
+    IMAGE_LOGD("[AuxiliaryPicture]GetXMPMetadata OUT");
+    return optional<XMPMetadata>(std::in_place, res);
+}
+
+void AuxiliaryPictureImpl::SetXMPMetadataSync(weak::XMPMetadata xmpMetadata)
+{
+    IMAGE_LOGD("[AuxiliaryPicture]SetXMPMetadata IN");
+    if (nativeAuxiliaryPicture_ == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError("Empty native auxiliary picture.");
+        return;
+    }
+
+    XMPMetadataImpl* xmpImpl = reinterpret_cast<XMPMetadataImpl*>(xmpMetadata->GetImplPtr());
+    if (xmpImpl == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Fail to unwrap XMPMetadataImpl.");
+        return;
+    }
+    std::shared_ptr<OHOS::Media::XMPMetadata> nativeXmp = xmpImpl->GetNativeXMPMetadata();
+    if (nativeXmp == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Invalid args XMPMetadata");
+        return;
+    }
+
+    nativeAuxiliaryPicture_->SetMetadata(OHOS::Media::MetadataType::XMP, nativeXmp);
+    IMAGE_LOGD("[AuxiliaryPicture]SetXMPMetadata OUT");
 }
 
 optional<array<uint8_t>> AuxiliaryPictureImpl::ReadPixelsToBufferSync()

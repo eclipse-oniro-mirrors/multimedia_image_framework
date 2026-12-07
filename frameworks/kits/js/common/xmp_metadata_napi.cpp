@@ -119,8 +119,14 @@ napi_status XMPMetadataNapi::DefineClassProperties(napi_env env, napi_value &con
         IMG_ARRAY_SIZE(props), props, &constructor);
 }
 
-napi_status XMPMetadataNapi::DefineStaticProperties(napi_env env, napi_value exports)
+napi_status XMPMetadataNapi::DefineStaticProperties(napi_env env, napi_value exports, napi_value constructor)
 {
+    napi_property_descriptor classStaticProp[] = {
+        DECLARE_NAPI_STATIC_FUNCTION("createInstance", CreateXMPMetadataInstance),
+    };
+    napi_status status = napi_define_properties(env, constructor, IMG_ARRAY_SIZE(classStaticProp), classStaticProp);
+    CHECK_ERROR_RETURN_RET_LOG(!IMG_IS_OK(status), status, "Failed to define class static methods");
+
     napi_property_descriptor static_prop[] = {
         DECLARE_NAPI_PROPERTY("XMP_BASIC", CreateXMPNamespace(env, NS_XMP_BASIC, PF_XMP_BASIC)),
         DECLARE_NAPI_PROPERTY("XMP_RIGHTS", CreateXMPNamespace(env, NS_XMP_RIGHTS, PF_XMP_RIGHTS)),
@@ -163,7 +169,7 @@ napi_value XMPMetadataNapi::Init(napi_env env, napi_value exports)
     status = napi_set_named_property(env, exports, CLASS_NAME.c_str(), constructor);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), nullptr, IMAGE_LOGE("Set named property fail"));
 
-    status = DefineStaticProperties(env, exports);
+    status = DefineStaticProperties(env, exports, constructor);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), nullptr, IMAGE_LOGE("Define static properties fail"));
 
     IMAGE_LOGD("Init success");
@@ -986,6 +992,31 @@ napi_value XMPMetadataNapi::GetBlob(napi_env env, napi_callback_info info)
         GetBlobExec, GetBlobComplete, asyncContext, asyncContext->work);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
         nullptr, IMAGE_LOGE("Failed to create async work"));
+    return result;
+}
+
+napi_value XMPMetadataNapi::CreateXMPMetadataInstance(napi_env env, napi_callback_info info)
+{
+    IMAGE_LOGI("CreateXMPMetadataInstance IN");
+    napi_value result = nullptr;
+    napi_get_undefined(env, &result);
+
+    if (sConstructor_ == nullptr) {
+        napi_value exports = nullptr;
+        napi_create_object(env, &exports);
+        XMPMetadataNapi::Init(env, exports);
+    }
+
+    napi_value constructor = nullptr;
+    napi_status status = napi_get_reference_value(env, sConstructor_, &constructor);
+    CHECK_ERROR_RETURN_RET_LOG(!IMG_IS_OK(status) || constructor == nullptr, result,
+        "%{public}s Failed to get constructor reference", __func__);
+
+    status = napi_new_instance(env, constructor, NUM_0, nullptr, &result);
+    CHECK_ERROR_RETURN_RET_LOG(!IMG_IS_OK(status), result,
+        "%{public}s Failed to create new instance", __func__);
+
+    IMAGE_LOGI("CreateXMPMetadataInstance OUT");
     return result;
 }
 } // namespace Media

@@ -26,6 +26,8 @@ ohos_shared_library("image_common") {
     "include",
     "${image_subsystem}/interfaces/innerkits/include",
     "${image_subsystem}/interfaces/kits/native/include/image",
+    "${image_subsystem}/frameworks/innerkitsimpl/accessor/include",
+    "${image_subsystem}/frameworks/innerkitsimpl/accessor/include/xmp",
     "${image_subsystem}/frameworks/kits/js/common/picture_ndk/include",
   ]
 
@@ -38,6 +40,7 @@ ohos_shared_library("image_common") {
       [ "${image_subsystem}/interfaces/innerkits:image_external_config" ]
 
   deps = [
+    "${image_subsystem}/frameworks/innerkitsimpl/accessor:image_accessor",
     "${image_subsystem}/frameworks/innerkitsimpl/utils:image_utils",
     "${image_subsystem}/interfaces/innerkits:image_native",
   ]

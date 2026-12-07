@@ -19,16 +19,19 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "image_type.h"
+#include "metadata.h"
 #include "nocopyable.h"
+#include "parcel.h"
 
 namespace OHOS {
 namespace Media {
 
 class XMPMetadataImpl;
 
-class XMPMetadata {
+class XMPMetadata : public ImageMetadata {
 public:
     XMPMetadata();
     // Internal constructor for XMPMetadataAccessor - takes ownership
@@ -49,7 +52,24 @@ public:
     // options parameter controls the behavior of the enumeration
     uint32_t EnumerateTags(EnumerateCallback callback, const std::string &rootPath, XMPEnumerateOptions options);
     uint32_t GetBlob(std::string &buffer);
-    uint32_t SetBlob(const uint8_t *source, const uint32_t bufferSize);
+    uint32_t SetBlob(const uint8_t *source, const uint32_t bufferSize) override;
+
+    // === ImageMetadata pure virtual method implementations ===
+    int GetValue(const std::string &key, std::string &value) const override;
+    bool SetValue(const std::string &key, const std::string &value) override;
+    bool RemoveEntry(const std::string &key) override;
+    bool Marshalling(Parcel &parcel) const override;
+    const ImageMetadata::PropertyMapPtr GetAllProperties() override;
+    std::shared_ptr<ImageMetadata> CloneMetadata() override;
+    MetadataType GetType() const override;
+    bool RemoveExifThumbnail() override;
+
+    // === ImageMetadata blob method overrides ===
+    uint32_t GetBlob(uint32_t bufferSize, uint8_t *dst) override;
+    uint32_t GetBlobSize() override;
+    uint8_t* GetBlobPtr() override;
+
+    static XMPMetadata *Unmarshalling(Parcel &parcel);
 
     // Utils
     // Prevent tagType from being cast to a value outside the valid range
@@ -74,6 +94,8 @@ private:
     static int32_t refCount_;
     static std::mutex initMutex_;
     std::unique_ptr<XMPMetadataImpl> impl_;
+    mutable std::mutex blobMutex_;
+    std::vector<uint8_t> cachedBlob_;
 };
 } // namespace Media
 } // namespace OHOS

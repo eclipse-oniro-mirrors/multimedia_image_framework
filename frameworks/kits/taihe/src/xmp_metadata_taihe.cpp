@@ -259,6 +259,12 @@ XMPMetadata XMPMetadataCtor()
 {
     return taihe::make_holder<XMPMetadataImpl, XMPMetadata>();
 }
+
+XMPMetadata CreateXMPMetadataInstance()
+{
+    return taihe::make_holder<XMPMetadataImpl, XMPMetadata>();
+}
 } // namespace ANI::Image
 
 TH_EXPORT_CPP_API_XMPMetadataCtor(XMPMetadataCtor);
+TH_EXPORT_CPP_API_CreateXMPMetadataInstance(CreateXMPMetadataInstance);

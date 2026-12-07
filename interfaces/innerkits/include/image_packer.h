@@ -150,6 +150,22 @@ struct PackOption {
     bool needsPackGPS = true;
 
     /**
+     * Whether to pack XMP metadata into JPEG APP1 during encoding.
+     * When set to true, XMP metadata from Picture/AuxiliaryPicture will be
+     * serialized and injected as APP1 markers in the output JPEG.
+     * Default value: false (backward compatibility, XMP is not packed).
+     */
+    bool needsPackXMP = false;
+
+    /**
+     * Per-auxiliary-picture encoding quality overrides.
+     * Key: AuxiliaryPictureType; Value: quality 0-100.
+     * If a type is not present in the map (or value is 0), opts_.quality is used.
+     * Default value: empty map (all auxiliary pictures use main quality).
+     */
+    std::map<AuxiliaryPictureType, uint8_t> auxiliaryPictureQuality;
+
+    /**
      * TIFF-specific encoding options.
      */
     PackingOptionsForTiff tiffPackingOption;

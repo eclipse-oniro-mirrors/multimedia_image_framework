@@ -76,7 +76,11 @@ static uint32_t SetAuxiliaryDecodeOption(std::unique_ptr<AbsImageDecoder> &decod
     PixelDecodeOptions plOptions;
     plOptions.desiredSize = size;
     bool useF16Format = (type == AuxiliaryPictureType::LINEAR_MAP || type == AuxiliaryPictureType::DEPTH_MAP);
-    plOptions.desiredPixelFormat = useF16Format ? PixelFormat::RGBA_F16 : mainPixelFormat;
+    if (type == AuxiliaryPictureType::DEPTH_IMAGE || type == AuxiliaryPictureType::LINEAR_IMAGE) {
+        plOptions.desiredPixelFormat = PixelFormat::NV12;
+    } else {
+        plOptions.desiredPixelFormat = useF16Format ? PixelFormat::RGBA_F16 : mainPixelFormat;
+    }
     IMAGE_LOGI("%{public}s desiredPixelFormat is %{public}d", __func__, plOptions.desiredPixelFormat);
     errorCode = decoder->SetDecodeOptions(FIRST_FRAME, plOptions, plInfo);
     return errorCode;
@@ -269,6 +273,81 @@ std::unique_ptr<PixelMap> AuxiliaryGenerator::CreatePixelMapByContext(DecodeCont
     return pixelMap;
 }
 
+// Create a Y8 destination pixel map of the given size, preferring DMA allocation
+// for consistency with other decoder-produced auxiliary pictures.
+static std::unique_ptr<PixelMap> CreateY8PixelMap(const Size &size)
+{
+    InitializationOptions opts;
+    opts.size = size;
+    opts.pixelFormat = PixelFormat::Y8;
+    opts.srcPixelFormat = PixelFormat::Y8;
+    opts.alphaType = AlphaType::IMAGE_ALPHA_TYPE_OPAQUE;
+    opts.editable = false;
+    // Y8 is not in the useDMA whitelist (GetPixelMapAllocatorType), so request DMA
+    // explicitly to keep the decoded depth image consistent with other auxiliary
+    // pictures, which are all DMA-allocated by the decoder.
+    InitializationOptions dmaOpts = opts;
+    dmaOpts.allocatorType = AllocatorType::DMA_ALLOC;
+    auto y8PixelMap = PixelMap::Create(dmaOpts);
+    if (y8PixelMap == nullptr || y8PixelMap->GetAllocatorType() != AllocatorType::DMA_ALLOC) {
+        IMAGE_LOGW("%{public}s DMA alloc failed, fallback to shared memory", __func__);
+        y8PixelMap = PixelMap::Create(opts);
+    }
+    bool cond = y8PixelMap == nullptr || y8PixelMap->GetWritablePixels() == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "%{public}s create Y8 pixelmap failed", __func__);
+    return y8PixelMap;
+}
+
+// Convert the decoded NV12/NV21 depth image to Y8 by extracting the Y plane losslessly.
+// Mirrors the encode-side ExtEncoder::ConvertSingleYToNV12, which packs depth data into
+// the Y plane with neutral UV, so only the Y plane carries valid data.
+static std::shared_ptr<PixelMap> ConvertNv12ToY8(const std::shared_ptr<PixelMap> &srcPixelMap)
+{
+    CHECK_ERROR_RETURN_RET_LOG(srcPixelMap == nullptr, nullptr, "%{public}s src pixelmap is null", __func__);
+    ImageInfo srcInfo;
+    srcPixelMap->GetImageInfo(srcInfo);
+    bool cond = srcInfo.pixelFormat != PixelFormat::NV12 && srcInfo.pixelFormat != PixelFormat::NV21;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "%{public}s format %{public}d is not NV12/NV21",
+        __func__, srcInfo.pixelFormat);
+    uint32_t width = static_cast<uint32_t>(srcInfo.size.width);
+    uint32_t height = static_cast<uint32_t>(srcInfo.size.height);
+    cond = width == 0 || height == 0 || srcPixelMap->GetPixels() == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "%{public}s invalid pixels, size %{public}u-%{public}u",
+        __func__, width, height);
+    ImageUtils::UpdateYUVDataInfo(*srcPixelMap);
+    YUVDataInfo yuvInfo;
+    srcPixelMap->GetImageYUVInfo(yuvInfo);
+    const uint32_t byteCount = static_cast<uint32_t>(srcPixelMap->GetByteCount());
+    const uint8_t *srcY = srcPixelMap->GetPixels() + yuvInfo.yOffset;
+    cond = yuvInfo.yStride < width ||
+        static_cast<uint64_t>(yuvInfo.yStride) * height + yuvInfo.yOffset > byteCount;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "%{public}s invalid Y plane, yStride %{public}u, yOffset %{public}u, "
+        "byteCount %{public}u", __func__, yuvInfo.yStride, yuvInfo.yOffset, byteCount);
+
+    auto y8PixelMap = CreateY8PixelMap(srcInfo.size);
+    CHECK_ERROR_RETURN_RET_LOG(y8PixelMap == nullptr, nullptr, "%{public}s create Y8 pixelmap failed", __func__);
+    uint8_t *dstPixels = static_cast<uint8_t *>(y8PixelMap->GetWritablePixels());
+    uint32_t dstStride = width;
+    uint32_t dstSize = byteCount;
+    if (y8PixelMap->GetAllocatorType() == AllocatorType::DMA_ALLOC && y8PixelMap->GetFd() != nullptr) {
+        auto surfaceBuffer = static_cast<SurfaceBuffer *>(y8PixelMap->GetFd());
+        dstStride = static_cast<uint32_t>(surfaceBuffer->GetStride());
+        dstSize = static_cast<uint32_t>(surfaceBuffer->GetSize());
+    } else {
+        dstSize = static_cast<uint32_t>(y8PixelMap->GetByteCount());
+    }
+    cond = dstStride < width ||
+        static_cast<uint64_t>(dstStride) * (height - 1) + width > dstSize;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "%{public}s invalid dst Y8 layout, stride %{public}u, size %{public}u",
+        __func__, dstStride, dstSize);
+    for (uint32_t row = 0; row < height; row++) {
+        cond = memcpy_s(dstPixels + row * dstStride, dstStride, srcY + row * yuvInfo.yStride, width) != EOK;
+        CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "%{public}s copy Y plane row %{public}u failed", __func__, row);
+    }
+    ImageUtils::FlushSurfaceBuffer(y8PixelMap.get());
+    return std::shared_ptr<PixelMap>(std::move(y8PixelMap));
+}
+
 static uint32_t DecodeHdrMetadata(ImageHdrType hdrType, std::unique_ptr<AbsImageDecoder> &extDecoder,
     std::unique_ptr<AuxiliaryPicture> &auxPicture)
 {
@@ -399,6 +478,10 @@ static std::unique_ptr<AuxiliaryPicture> GenerateAuxiliaryPicture(const MainPict
             auxiliaryPictureDecodeInfo.type == AuxiliaryPictureType::DEPTH_MAP) {
             context.pixelFormat = PixelFormat::RGBA_F16;
             context.info.pixelFormat = PixelFormat::RGBA_F16;
+        } else if (auxiliaryPictureDecodeInfo.type == AuxiliaryPictureType::DEPTH_IMAGE ||
+            auxiliaryPictureDecodeInfo.type == AuxiliaryPictureType::LINEAR_IMAGE) {
+            context.pixelFormat = PixelFormat::NV12;
+            context.info.pixelFormat = PixelFormat::NV12;
         }
         if (!extDecoder->DecodeHeifAuxiliaryMap(context, auxiliaryPictureDecodeInfo.type)) {
             errorCode = ERR_IMAGE_DECODE_FAILED;
@@ -425,6 +508,10 @@ static std::unique_ptr<AuxiliaryPicture> GenerateAuxiliaryPicture(const MainPict
         context, extDecoder, encodedFormat, errorCode);
     bool cond = pixelMap == nullptr || errorCode != SUCCESS;
     CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "%{public}s CreatePixelMapByContext failed!", __func__);
+    if (auxiliaryPictureDecodeInfo.type == AuxiliaryPictureType::DEPTH_IMAGE) {
+        pixelMap = ConvertNv12ToY8(pixelMap);
+        CHECK_ERROR_RETURN_RET_LOG(pixelMap == nullptr, nullptr, "Convert depth IMAGE to Y8 failed");
+    }
     context.pixelFormat = pixelMap->GetPixelFormat();
     auto auxPicture = AuxiliaryPicture::Create(pixelMap, auxiliaryPictureDecodeInfo.type, context.outInfo.size);
     CHECK_ERROR_RETURN_RET_LOG(!auxPicture, nullptr, "auxPicture is nullptr");

@@ -82,6 +82,8 @@ public:
     bool IsSupportICCProfile() override;
 #endif
     bool GetHeifMetadataBlob(std::vector<uint8_t>& metadata, Media::MetadataType type) override;
+    bool GetHeifXmpMetadata(std::vector<uint8_t>& xmpData) override;
+    bool GetHeifAuxiliaryXmpMetadata(Media::AuxiliaryPictureType type, std::vector<uint8_t>& xmpData) override;
     void FillYuvInfo(DecodeContext &context, SkImageInfo &dstInfo);
     OHOS::Media::Size GetHeifRegionGridSize() override;
     uint32_t GetJfifProperty(SkCodec *codec, const std::string &key, int32_t &value);
