@@ -112,7 +112,7 @@ const uint32_t *PixelAstc::GetPixel32(int32_t x, int32_t y)
 
 bool PixelAstc::GetARGB32Color(int32_t x, int32_t y, uint32_t &color)
 {
-    IMAGE_LOGE("GetARGB32Color is not support on pixelastc");
+    IMAGE_LOGD("GetARGB32Color is not support on pixelastc");
     return false;
 }
 

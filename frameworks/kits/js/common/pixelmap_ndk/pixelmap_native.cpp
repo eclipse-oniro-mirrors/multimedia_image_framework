@@ -24,6 +24,7 @@
 #include <limits>
 #endif
 #include "common_utils.h"
+#include "image_log.h"
 #include "image_type.h"
 #include "media_errors.h"
 #include "pixel_map_napi.h"
@@ -42,7 +43,6 @@
 #include "securec.h"
 #include "color_utils.h"
 #include "memory.h"
-#include "image_log.h"
 
 #include "native_color_space_manager.h"
 #include "ndk_color_space.h"
@@ -82,6 +82,20 @@ struct OH_Pixelmap_InitializationOptions {
     PIXELMAP_ALPHA_TYPE alphaType = PIXELMAP_ALPHA_TYPE::PIXELMAP_ALPHA_TYPE_UNKNOWN;
     int32_t srcRowStride = 0;
 };
+
+static void LogInsufficientPixelBufferLength(const char *funcName, const InitializationOptions &info, size_t dataLength)
+{
+    int64_t requiredBytes = PixelMap::GetCreateFromPixelsRequiredByteSize(info);
+    if (requiredBytes <= 0 || requiredBytes <= static_cast<int64_t>(dataLength)) {
+        return;
+    }
+    IMAGE_LOGW("%{public}s insufficient source pixel buffer: declared byte length %{public}zu, "
+        "required bytes %{public}lld, width %{public}d, height %{public}d, "
+        "srcPixelFormat %{public}d, srcRowStride %{public}d; "
+        "will read required bytes from caller memory, please pass the byte length of the source pixel buffer.",
+        funcName, dataLength, static_cast<long long>(requiredBytes), info.size.width, info.size.height,
+        static_cast<int32_t>(info.srcPixelFormat), info.srcRowStride);
+}
 
 #ifndef CROSS_PLATFORM
 struct OH_Pixelmap_ImageInfo {
@@ -520,6 +534,7 @@ Image_ErrorCode OH_PixelmapNative_CreatePixelmap(uint8_t *data, size_t dataLengt
     info.srcRowStride = options->srcRowStride;
     info.size.height = static_cast<int32_t>(options->height);
     info.size.width = static_cast<int32_t>(options->width);
+    LogInsufficientPixelBufferLength(__func__, info, dataLength);
 
     auto pixelmap2 = new OH_PixelmapNative(reinterpret_cast<uint32_t*>(data), static_cast<uint32_t>(dataLength), info);
     if (pixelmap2 == nullptr || pixelmap2->GetInnerPixelmap() == nullptr) {
@@ -584,8 +599,8 @@ Image_ErrorCode OH_PixelmapNative_CreatePixelmapUsingAllocator(uint8_t *data, si
             allocator, info.allocatorType);
         return IMAGE_UNSUPPORTED_OPERATION;
     }
-    IMAGE_LOGD("%{public}s allocator type is %{public}d,%{public}d.", __func__,
-        allocator, info.allocatorType);
+    IMAGE_LOGD("%{public}s allocator type is %{public}d,%{public}d.", __func__, allocator, info.allocatorType);
+    LogInsufficientPixelBufferLength(__func__, info, dataLength);
     auto pixelmap2 =
         new OH_PixelmapNative(reinterpret_cast<uint32_t*>(data), static_cast<uint32_t>(dataLength), info, allocator);
     if (pixelmap2 == nullptr || pixelmap2->GetInnerPixelmap() == nullptr) {

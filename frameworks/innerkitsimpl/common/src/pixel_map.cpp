@@ -749,7 +749,8 @@ static bool g_setImageInfoAndValidate(std::unique_ptr<PixelMap> &pixelMap, Image
 }
 
 static PixelFormat ResolveCreateFromPixelsSrcPixelFormat(const InitializationOptions &options);
-static int64_t GetCreateFromPixelsRequiredByteSize(const InitializationOptions &options, PixelFormat srcPixelFormat);
+static int64_t CalculateCreateFromPixelsRequiredByteSize(const InitializationOptions &options,
+    PixelFormat srcPixelFormat);
 
 unique_ptr<PixelMap> PixelMap::Create(const uint32_t *colors, uint32_t colorLength, const InitializationOptions &opts)
 {
@@ -773,7 +774,7 @@ unique_ptr<PixelMap> PixelMap::CreateForApi(const uint32_t *colors, uint32_t col
         return nullptr;
     }
     PixelFormat srcPixelFormat = ResolveCreateFromPixelsSrcPixelFormat(opts);
-    int64_t requiredBytes = GetCreateFromPixelsRequiredByteSize(opts, srcPixelFormat);
+    int64_t requiredBytes = CalculateCreateFromPixelsRequiredByteSize(opts, srcPixelFormat);
     if (requiredBytes <= 0 || requiredBytes > INT32_MAX) {
         IMAGE_LOGE("[PixelMap] CreateForApi: invalid required pixels size: %{public}lld",
             static_cast<long long>(requiredBytes));
@@ -875,7 +876,8 @@ static bool ValidateCreateFromPixelsOptions(const InitializationOptions &options
     return true;
 }
 
-static int64_t GetCreateFromPixelsRequiredByteSize(const InitializationOptions &options, PixelFormat srcPixelFormat)
+static int64_t CalculateCreateFromPixelsRequiredByteSize(const InitializationOptions &options,
+    PixelFormat srcPixelFormat)
 {
     ImageInfo srcImageInfo = MakeImageInfo(options.size.width, options.size.height, srcPixelFormat,
         AlphaType::IMAGE_ALPHA_TYPE_UNPREMUL);
@@ -913,6 +915,11 @@ static int64_t GetCreateFromPixelsRequiredByteSize(const InitializationOptions &
     return (static_cast<int64_t>(height) - 1) * srcRowStride + activeRowBytes;
 }
 
+int64_t PixelMap::GetCreateFromPixelsRequiredByteSize(const InitializationOptions &options)
+{
+    return CalculateCreateFromPixelsRequiredByteSize(options, ResolveCreateFromPixelsSrcPixelFormat(options));
+}
+
 static bool ValidateCreateFromPixelsInput(const uint8_t *pixels, uint32_t byteSize,
     const InitializationOptions &options, PixelFormat srcPixelFormat)
 {
@@ -923,7 +930,7 @@ static bool ValidateCreateFromPixelsInput(const uint8_t *pixels, uint32_t byteSi
         IMAGE_LOGE("[CreateFromPixels] Invalid pixel buffer or size (%{public}u)", byteSize);
         return false;
     }
-    int64_t requiredBytes = GetCreateFromPixelsRequiredByteSize(options, srcPixelFormat);
+    int64_t requiredBytes = CalculateCreateFromPixelsRequiredByteSize(options, srcPixelFormat);
     if (requiredBytes <= 0 || requiredBytes > static_cast<int64_t>(byteSize)) {
         IMAGE_LOGE("[CreateFromPixels] Invalid pixels size: %{public}u", byteSize);
         return false;
@@ -3075,9 +3082,15 @@ uint32_t PixelMap::WritePixels(const uint8_t *source, const uint64_t &bufferSize
         IMAGE_LOGE("write pixels with format get pixel bytes failed, format: %{public}d", srcPixelFormat);
         return ERR_IMAGE_INVALID_PARAMETER;
     }
-    uint32_t stride = static_cast<uint32_t>(imageInfo_.size.width) * static_cast<uint32_t>(pixelBytes);
+    uint64_t stride = static_cast<uint64_t>(imageInfo_.size.width) * static_cast<uint64_t>(pixelBytes);
+    if (imageInfo_.size.width <= 0 || stride > static_cast<uint64_t>(INT32_MAX)) {
+        IMAGE_LOGE("write pixels with format stride overflow, width: %{public}d, pixel bytes: %{public}d",
+            imageInfo_.size.width, pixelBytes);
+        return ERR_IMAGE_INVALID_PARAMETER;
+    }
     Rect region = { 0, 0, imageInfo_.size.width, imageInfo_.size.height };
-    return WritePixelsWithSourceFormat(RWPixelsOptions{source, bufferSize, 0, stride, region, srcPixelFormat});
+    return WritePixelsWithSourceFormat(
+        RWPixelsOptions{source, bufferSize, 0, static_cast<uint32_t>(stride), region, srcPixelFormat});
 }
 
 bool PixelMap::WritePixels(const uint32_t &color)

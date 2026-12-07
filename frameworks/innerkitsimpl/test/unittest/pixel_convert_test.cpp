@@ -3823,5 +3823,38 @@ HWTEST_F(PixelConvertTest, PixelsConvertAlphaF16InvalidRowStrideTest001, TestSiz
     ASSERT_EQ(ret, CONVERT_FAIL);
     GTEST_LOG_(INFO) << "PixelConvertTest: PixelsConvertAlphaF16InvalidRowStrideTest001 end";
 }
+
+/**
+ * @tc.name: PixelsConvertArgbOddSizeOverflowTest001
+ * @tc.desc: Test odd-size ARGB conversion fails when the even-aligned copy size exceeds int32.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelConvertTest, PixelsConvertArgbOddSizeOverflowTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "PixelConvertTest: PixelsConvertArgbOddSizeOverflowTest001 start";
+    // 1 x 536870911 RGBA fits in int32, but the even-aligned 2 x 536870912 copy does not.
+    constexpr int32_t oddHeight = 536870911;
+    std::array<uint8_t, 4> srcPixels = {0};
+    std::array<uint8_t, 4> dstPixels = {0};
+
+    BufferInfo srcBuffer;
+    srcBuffer.pixels = srcPixels.data();
+    srcBuffer.rowStride = 0;
+    srcBuffer.imageInfo.size = {1, oddHeight};
+    srcBuffer.imageInfo.pixelFormat = PixelFormat::RGBA_8888;
+    srcBuffer.length = static_cast<int32_t>(srcPixels.size());
+
+    BufferInfo dstBuffer;
+    dstBuffer.pixels = dstPixels.data();
+    dstBuffer.rowStride = 0;
+    dstBuffer.imageInfo.size = {1, oddHeight};
+    dstBuffer.imageInfo.pixelFormat = PixelFormat::ARGB_8888;
+    dstBuffer.length = static_cast<int32_t>(dstPixels.size());
+
+    int32_t ret = PixelConvert::PixelsConvert(srcBuffer, dstBuffer, srcBuffer.length, false);
+
+    ASSERT_EQ(ret, CONVERT_FAIL);
+    GTEST_LOG_(INFO) << "PixelConvertTest: PixelsConvertArgbOddSizeOverflowTest001 end";
+}
 }
 }

@@ -1760,6 +1760,8 @@ int32_t PixelConvert::CopySrcBufferAndConvert(const BufferInfo &src, BufferInfo 
         ImageUtils::GetAlignedNumber(copySrcInfo.size.height, EVEN_ALIGNMENT);
     CHECK_ERROR_RETURN_RET(!cond, CONVERT_ERROR);
     int32_t copySrcLen = PixelMap::GetAllocatedByteCount(copySrcInfo);
+    CHECK_ERROR_RETURN_RET_LOG((copySrcLen <= 0), CONVERT_ERROR,
+        "[PixelMap]Convert: Get copySrcLen pixels length failed!");
     std::unique_ptr<uint8_t[]> copySrcBuffer = std::make_unique<uint8_t[]>(copySrcLen);
     CHECK_ERROR_RETURN_RET_LOG(copySrcBuffer == nullptr, CONVERT_ERROR, "[PixelMap]Convert: alloc memory failed!");
 
