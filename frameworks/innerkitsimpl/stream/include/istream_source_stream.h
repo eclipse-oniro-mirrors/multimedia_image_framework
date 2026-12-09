@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <istream>
 #include <memory>
-#include <mutex>
 #include "image/input_data_stream.h"
 #include "source_stream.h"
 
@@ -45,10 +44,6 @@ private:
     bool GetData(uint32_t desiredSize, uint8_t *outBuffer, uint32_t bufferSize, uint32_t &readSize);
     bool GetData(uint32_t desiredSize, ImagePlugin::DataStreamBuffer &outData);
     void ResetReadBuffer();
-    // The same stream object is shared by the decode path and the metadata/property paths, which may
-    // run on different threads; every state-touching entry point serializes on this recursive mutex
-    // (recursive because Read/Peek call GetData internally).
-    std::recursive_mutex streamMutex_;
     std::unique_ptr<std::istream> inputStream_;
     size_t streamSize_ = 0;
     size_t streamOriginalOffset_ = 0;

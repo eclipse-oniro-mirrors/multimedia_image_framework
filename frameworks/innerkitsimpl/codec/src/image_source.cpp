@@ -970,20 +970,10 @@ void ImageSource::TransformSizeWithDensity(const Size &srcSize, int32_t srcDensi
     }
 }
 
-// Listeners are registered and removed under listenerMutex_, but callbacks must run outside it. Take a
-// snapshot of the container under the lock so a concurrent RemoveDecodeListener cannot invalidate the
-// iteration (the pointed-to listener lifetime stays the registrar's contract).
-static std::vector<DecodeListener *> SnapshotDecodeListeners(const std::set<DecodeListener *> &listeners,
-    std::mutex &listenerMutex)
-{
-    std::lock_guard<std::mutex> lock(listenerMutex);
-    return std::vector<DecodeListener *>(listeners.begin(), listeners.end());
-}
-
-static void NotifyDecodeEvent(const std::vector<DecodeListener *> &listeners,
+static void NotifyDecodeEvent(set<DecodeListener *> &listeners,
     DecodeEvent event, std::unique_lock<std::recursive_mutex> *guard)
 {
-    CHECK_ERROR_RETURN(listeners.empty());
+    CHECK_ERROR_RETURN(listeners.size() == SIZE_ZERO);
     for (auto listener : listeners) {
         if (guard != nullptr) {
             guard->unlock();
@@ -1419,8 +1409,7 @@ unique_ptr<PixelMap> ImageSource::CreatePixelMapExtended(uint32_t index, const D
         return nullptr;
     }
     if (!context.ifPartialOutput) {
-        NotifyDecodeEvent(SnapshotDecodeListeners(decodeListeners_, listenerMutex_),
-            DecodeEvent::EVENT_COMPLETE_DECODE, nullptr);
+        NotifyDecodeEvent(decodeListeners_, DecodeEvent::EVENT_COMPLETE_DECODE, nullptr);
     }
     const bool isAnimationFormat = "image/gif" == sourceInfo_.encodedFormat ||
         "image/webp" == sourceInfo_.encodedFormat;
@@ -1925,7 +1914,7 @@ unique_ptr<PixelMap> ImageSource::DecodePixelMap(uint32_t index, const DecodeOpt
         return nullptr;
     }
 
-    for (auto listener : SnapshotDecodeListeners(decodeListeners_, listenerMutex_)) {
+    for (auto listener : decodeListeners_) {
         guard.unlock();
         listener->OnEvent((int)DecodeEvent::EVENT_HEADER_DECODE);
         guard.lock();
@@ -1968,7 +1957,7 @@ unique_ptr<PixelMap> ImageSource::DecodePixelMap(uint32_t index, const DecodeOpt
         *isPartialOutput = context.ifPartialOutput;
     }
     if (context.ifPartialOutput) {
-        for (auto partialListener : SnapshotDecodeListeners(decodeListeners_, listenerMutex_)) {
+        for (auto partialListener : decodeListeners_) {
             guard.unlock();
             partialListener->OnEvent((int)DecodeEvent::EVENT_PARTIAL_DECODE);
             guard.lock();
@@ -2031,7 +2020,7 @@ unique_ptr<PixelMap> ImageSource::DecodePixelMap(uint32_t index, const DecodeOpt
     }
 
     if (!context.ifPartialOutput) {
-        for (auto listener : SnapshotDecodeListeners(decodeListeners_, listenerMutex_)) {
+        for (auto listener : decodeListeners_) {
             listener->OnEvent((int)DecodeEvent::EVENT_COMPLETE_DECODE);
         }
     }
@@ -2096,7 +2085,7 @@ uint32_t ImageSource::PromoteDecoding(uint32_t index, const DecodeOptions &opts,
         auto iterator = decodeEventMap_.find((int)DecodeEvent::EVENT_HEADER_DECODE);
         if (iterator == decodeEventMap_.end()) {
             decodeEventMap_.insert(std::pair<int32_t, int32_t>((int)DecodeEvent::EVENT_HEADER_DECODE, 1));
-            for (auto callback : SnapshotDecodeListeners(decodeListeners_, listenerMutex_)) {
+            for (auto callback : decodeListeners_) {
                 guard.unlock();
                 callback->OnEvent((int)DecodeEvent::EVENT_HEADER_DECODE);
                 guard.lock();
@@ -2123,7 +2112,7 @@ uint32_t ImageSource::PromoteDecoding(uint32_t index, const DecodeOptions &opts,
                 auto iter = decodeEventMap_.find((int)DecodeEvent::EVENT_COMPLETE_DECODE);
                 if (iter == decodeEventMap_.end()) {
                     decodeEventMap_.insert(std::pair<int32_t, int32_t>((int)DecodeEvent::EVENT_COMPLETE_DECODE, 1));
-                    for (auto listener : SnapshotDecodeListeners(decodeListeners_, listenerMutex_)) {
+                    for (auto listener : decodeListeners_) {
                         guard.unlock();
                         listener->OnEvent((int)DecodeEvent::EVENT_COMPLETE_DECODE);
                         guard.lock();
@@ -2224,9 +2213,6 @@ uint32_t ImageSource::ModifyImageProperty(const std::string &key, const std::str
 
 uint32_t ImageSource::ModifyImageProperties(const vector<pair<string, string>> &properties, bool isEnhanced)
 {
-    // Writes exifMetadata_/exifUnsupportKeys_ and is reachable from a NAPI worker thread at the same
-    // time as GetExifMetadata() on another one.
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
     uint32_t ret = CreatExifMetadataByImageSource(true);
     bool cond = (ret != SUCCESS);
     CHECK_DEBUG_RETURN_RET_LOG(cond, ret, "Failed to create Exif metadata "
@@ -2253,7 +2239,6 @@ uint32_t ImageSource::ModifyImageProperties(const vector<pair<string, string>> &
 
 uint32_t ImageSource::ModifyImagePropertyBlob(const std::vector<MetadataValue> &properties)
 {
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
     exifUnsupportKeys_.clear();
     uint32_t ret = CreatExifMetadataByImageSource(true);
     bool cond = (ret != SUCCESS);
@@ -2277,9 +2262,6 @@ uint32_t ImageSource::ModifyImageProperty(std::shared_ptr<MetadataAccessor> meta
 uint32_t ImageSource::ModifyImageProperties(std::shared_ptr<MetadataAccessor> metadataAccessor,
     const vector<pair<string, string>> &properties, bool isEnhanced)
 {
-    // Rewrites the source file and replaces sourceStreamPtr_/mainDecoder_ through Reset(); concurrent
-    // metadata/decode readers hold this same lock.
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
     if (srcFd_ != -1) {
         size_t fileSize = 0;
         if (!ImageUtils::GetFileSize(srcFd_, fileSize)) {
@@ -2330,7 +2312,6 @@ uint32_t ImageSource::ModifyImageProperties(std::shared_ptr<MetadataAccessor> me
 uint32_t ImageSource::ModifyImagePropertyBlob(std::shared_ptr<MetadataAccessor> metadataAccessor,
     const vector<MetadataValue> &properties)
 {
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
     if (srcFd_ != -1) {
         size_t fileSize = 0;
         if (!ImageUtils::GetFileSize(srcFd_, fileSize)) {
@@ -2746,10 +2727,6 @@ bool ImageSource::PrereadSourceStream()
 
 uint32_t ImageSource::CreatExifMetadataByImageSource(bool addFlag)
 {
-    // Single choke point for filling exifMetadata_ from the source stream: some callers run on NAPI
-    // worker threads without taking the decode lock, and both the member and the stream are replaced
-    // by ModifyImageProperties()/RefreshImageSourceBy*().
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
     IMAGE_LOGD("CreatExifMetadataByImageSource");
     bool cond = (exifMetadata_ != nullptr);
     CHECK_DEBUG_RETURN_RET_LOG(cond, SUCCESS, "exifMetadata_ exist return SUCCESS");
@@ -3651,9 +3628,6 @@ bool ImageSource::IsDualHdrImage(ImageHdrType type)
 
 NATIVEEXPORT std::shared_ptr<ExifMetadata> ImageSource::GetExifMetadata()
 {
-    // exifMetadata_ is also written by SetExifMetadata() and by the modify entry points below, which
-    // may run on other NAPI worker threads: keep the check-then-create on the same lock.
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
     if (exifMetadata_ != nullptr) {
         return exifMetadata_;
     }
@@ -3667,7 +3641,6 @@ NATIVEEXPORT std::shared_ptr<ExifMetadata> ImageSource::GetExifMetadata()
 
 NATIVEEXPORT void ImageSource::SetExifMetadata(std::shared_ptr<ExifMetadata> &ptr)
 {
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
     exifMetadata_ = ptr;
 }
 
@@ -4127,10 +4100,6 @@ uint32_t ImageSource::DecodeImageInfo(uint32_t index, ImageStatusMap::iterator &
 
 uint32_t ImageSource::InitMainDecoder()
 {
-    // mainDecoder_ is also replaced by Reset() and moved out by AddIncrementalContext under this lock,
-    // while several callers (GetFrameCount, IsHeifWithoutAlpha, IsJpegProgressive, OnSourceRecognized)
-    // invoke this without it: guard the check-then-assign to keep the unique_ptr consistent.
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
     if (mainDecoder_ != nullptr) {
         return SUCCESS;
     }
@@ -6058,12 +6027,10 @@ DecodeContext ImageSource::DecodeImageDataToContextExtended(uint32_t index, Imag
         IMAGE_LOGE("[ImageSource]set decode options error (index:%{public}u), ret:%{public}u.", index, errorCode);
         return {};
     }
-    NotifyDecodeEvent(SnapshotDecodeListeners(decodeListeners_, listenerMutex_),
-        DecodeEvent::EVENT_HEADER_DECODE, &guard);
+    NotifyDecodeEvent(decodeListeners_, DecodeEvent::EVENT_HEADER_DECODE, &guard);
     auto context = DecodeImageDataToContext(index, info, plInfo, errorCode);
     if (context.ifPartialOutput) {
-        NotifyDecodeEvent(SnapshotDecodeListeners(decodeListeners_, listenerMutex_),
-            DecodeEvent::EVENT_PARTIAL_DECODE, &guard);
+        NotifyDecodeEvent(decodeListeners_, DecodeEvent::EVENT_PARTIAL_DECODE, &guard);
     }
     UpdateDecodeInfoOptions(context, imageEvent);
     guard.unlock();
@@ -7060,12 +7027,9 @@ bool ImageSource::IsHeifWithoutAlpha()
 #if !defined(CROSS_PLATFORM)
 std::shared_ptr<ImageMetadata> ImageSource::FindMetadataFromMap(MetadataType type)
 {
-    // metadatas_ is filled by the per-type getters, which may run on different NAPI worker threads.
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
-    auto iter = metadatas_.find(type);
-    CHECK_DEBUG_RETURN_RET_LOG(iter == metadatas_.end(), nullptr, "metadata type(%{public}d) not exist.",
-        static_cast<int32_t>(type));
-    return iter->second;
+    bool cond = (metadatas_.find(type) == metadatas_.end());
+    CHECK_DEBUG_RETURN_RET_LOG(cond, nullptr, "metadata type(%{public}d) not exist.", static_cast<int32_t>(type));
+    return metadatas_[type];
 }
 
 static std::shared_ptr<FragmentMetadata> ParseJpegFragmentMetadata(std::unique_ptr<InputDataStream> &auxStream)
@@ -7119,10 +7083,7 @@ uint32_t ImageSource::CreateFragmentMetadataByImageSource(ImageInfo info)
             fragmentPicture->size);
         auto fragmentMetadata = ParseJpegFragmentMetadata(auxStream);
         CHECK_ERROR_RETURN_RET(fragmentMetadata == nullptr, ERR_IMAGE_DATA_ABNORMAL);
-        {
-            std::lock_guard<std::recursive_mutex> metadataGuard(decodingMutex_);
-            metadatas_[MetadataType::FRAGMENT] = fragmentMetadata;
-        }
+        metadatas_[MetadataType::FRAGMENT] = fragmentMetadata;
         return SUCCESS;
     } else {
         Rect fragmentRect;
@@ -7137,10 +7098,7 @@ uint32_t ImageSource::CreateFragmentMetadataByImageSource(ImageInfo info)
         if (fragmentMetadata == nullptr) {
             return ERR_IMAGE_DATA_ABNORMAL; 
         }
-        {
-            std::lock_guard<std::recursive_mutex> metadataGuard(decodingMutex_);
-            metadatas_[MetadataType::FRAGMENT] = fragmentMetadata;
-        }
+        metadatas_[MetadataType::FRAGMENT] = fragmentMetadata;
         return SUCCESS;
     }
 }
@@ -7210,10 +7168,7 @@ std::shared_ptr<GifMetadata> ImageSource::GetGifMetadata(uint32_t index, uint32_
     metadataTemp->SetValue(GIF_METADATA_KEY_DELAY_TIME, std::to_string(delayTime));
     metadataTemp->SetValue(GIF_METADATA_KEY_DISPOSAL_TYPE, std::to_string(disposalType));
     gifMetadata = std::static_pointer_cast<GifMetadata>(metadataTemp);
-    {
-        std::lock_guard<std::recursive_mutex> metadataGuard(decodingMutex_);
-        metadatas_[MetadataType::GIF] = gifMetadata;
-    }
+    metadatas_[MetadataType::GIF] = gifMetadata;
     errorCode = SUCCESS;
     return gifMetadata;
 }
@@ -7252,10 +7207,7 @@ std::shared_ptr<HeifsMetadata> ImageSource::GetHeifsMetadata(uint32_t index, uin
         metadataTemp->SetValue(key, std::to_string(value));
     }
     heifsMetadata = std::static_pointer_cast<HeifsMetadata>(metadataTemp);
-    {
-        std::lock_guard<std::recursive_mutex> metadataGuard(decodingMutex_);
-        metadatas_[MetadataType::HEIFS] = heifsMetadata;
-    }
+    metadatas_[MetadataType::HEIFS] = heifsMetadata;
     return heifsMetadata;
 }
 
@@ -7296,10 +7248,7 @@ uint32_t ImageSource::GetJfifMetadata (std::shared_ptr<JfifMetadata> &jfifMetada
     }
 
     jfifMetadata = std::static_pointer_cast<JfifMetadata>(metadataTemp);
-    {
-        std::lock_guard<std::recursive_mutex> metadataGuard(decodingMutex_);
-        metadatas_[MetadataType::JFIF] = jfifMetadata;
-    }
+    metadatas_[MetadataType::JFIF] = jfifMetadata;
     return SUCCESS;
 }
 
@@ -7351,19 +7300,13 @@ std::shared_ptr<WebPMetadata> ImageSource::GetWebPMetadata(uint32_t index, uint3
         CHECK_ERROR_RETURN_RET_LOG(!ret, nullptr, "[%{public}s] set loop count failed", __func__);
     }
 
-    {
-        std::lock_guard<std::recursive_mutex> metadataGuard(decodingMutex_);
-        metadatas_[MetadataType::WEBP] = webpMetadata;
-    }
+    metadatas_[MetadataType::WEBP] = webpMetadata;
     errorCode = SUCCESS;
     return webpMetadata;
 }
 
 uint32_t ImageSource::GetPngMetadata(std::shared_ptr<PngMetadata> &pngMetadata)
 {
-    // The parser keeps using sourceStreamPtr_ while parsing, and ModifyImageProperties() may replace
-    // the stream (RefreshImageSourceBy*) on another thread: hold the decode lock for the whole parse.
-    std::lock_guard<std::recursive_mutex> guard(decodingMutex_);
     pngMetadata = std::static_pointer_cast<PngMetadata>(FindMetadataFromMap(MetadataType::PNG));
     if (pngMetadata != nullptr) {
         return SUCCESS;
@@ -7414,10 +7357,7 @@ uint32_t ImageSource::CreateBlobMetadataByImageSource(ImageInfo info, MetadataTy
         std::shared_ptr<BlobMetadata> blobMetadata = std::make_shared<BlobMetadata>(type);
         CHECK_ERROR_RETURN_RET(blobMetadata == nullptr, ERR_IMAGE_DATA_ABNORMAL);
         blobMetadata->SetBlob(blobMetadataValue.data(), blobMetadataValue.size());
-        {
-            std::lock_guard<std::recursive_mutex> metadataGuard(decodingMutex_);
-            metadatas_[type] = blobMetadata;
-        }
+        metadatas_[type] = blobMetadata;
         return SUCCESS;
     }
     return ERR_IMAGE_DATA_ABNORMAL;
@@ -7600,10 +7540,7 @@ std::shared_ptr<AvisMetadata> ImageSource::GetAvisMetadata(uint32_t index, uint3
         return nullptr;
     }
 
-    {
-        std::lock_guard<std::recursive_mutex> metadataGuard(decodingMutex_);
-        metadatas_[MetadataType::AVIS] = avisMetadata;
-    }
+    metadatas_[MetadataType::AVIS] = avisMetadata;
     errorCode = SUCCESS;
     return avisMetadata;
 }

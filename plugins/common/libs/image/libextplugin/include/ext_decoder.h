@@ -18,7 +18,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <mutex>
 #include <string>
 
 #include "abs_image_decoder.h"
@@ -252,9 +251,8 @@ private:
     uint8_t *gifCache_ = nullptr;
     int gifCacheIndex_ = 0;
     FrameCacheInfo frameCacheInfo_ = {0, 0, 0, 0};
-    // Written by the metadata query path and read by the decode path on another thread. The flag is
-    // atomic for lock-free readers; gifParseMutex_ serializes the lazy parse itself (check-then-act).
-    std::mutex gifParseMutex_;
+    // Per-decoder flags written by the lazy GIF metadata parse. The decoder is not used concurrently
+    // (API contract); atomic keeps the flag read/write well defined for the metadata query path.
     std::atomic<bool> gifMetadataParsed_ {false};
     std::atomic<bool> gifHasGlobalColorMap_ {false};
     uint32_t heifParseErr_ = 0;

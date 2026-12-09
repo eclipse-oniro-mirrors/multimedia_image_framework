@@ -570,11 +570,8 @@ void ExtDecoder::Reset()
     dstSubset_ = SkIRect::MakeEmpty();
     info_.reset();
     rawEncodedFormat_.clear();
-    {
-        std::lock_guard<std::mutex> parseLock(gifParseMutex_);
-        gifMetadataParsed_ = false;
-        gifHasGlobalColorMap_ = false;
-    }
+    gifMetadataParsed_ = false;
+    gifHasGlobalColorMap_ = false;
 }
 
 static inline float Max(float a, float b)
@@ -3582,9 +3579,6 @@ uint32_t ExtDecoder::ParseGifMetadata()
         codec_->getEncodedFormat() != SkEncodedImageFormat::kGIF;
     CHECK_ERROR_RETURN_RET(invalidGifMetadata, ERR_MEDIA_INVALID_PARAM);
 
-    // The parse rewinds and reads the shared stream, so the check-then-act must be serialized: the
-    // atomic flag alone only tells other threads that the result is available.
-    std::lock_guard<std::mutex> parseLock(gifParseMutex_);
     CHECK_INFO_RETURN_RET_LOG(gifMetadataParsed_.load(), SUCCESS,
         "[ParseGifMetadata] GIF metadata already parsed");
     std::vector<uint8_t> gifData(GIF_HEADER_AND_SCREEN_SIZE);

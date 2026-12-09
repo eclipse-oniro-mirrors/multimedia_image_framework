@@ -60,7 +60,6 @@ struct PictureAsyncContext {
     uint32_t status;
     std::shared_ptr<Picture> rPicture;
     PictureNapi *nConstructor = nullptr;
-    std::shared_ptr<std::recursive_mutex> opMutex = std::make_shared<std::recursive_mutex>();
     std::shared_ptr<PixelMap> rPixelMap;
     std::shared_ptr<PixelMap> rHdrPixelMap;
     MetadataNapi *metadataNapi;
@@ -228,7 +227,6 @@ static bool prepareNapiEnv(napi_env env, napi_callback_info info, struct NapiVal
     nVal->status = napi_unwrap(env, nVal->thisVar, reinterpret_cast<void**>(&(nVal->context->nConstructor)));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(nVal->status, nVal->context->nConstructor), false,
         IMAGE_LOGE("Fail to unwrap context"));
-    nVal->context->opMutex = nVal->context->nConstructor->opMutex_;
     nVal->context->status = SUCCESS;
     return true;
 }
@@ -471,7 +469,6 @@ napi_value PictureNapi::GetAuxiliaryPicture(napi_env env, napi_callback_info inf
     PictureNapi* pictureNapi = nullptr;
     status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&pictureNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, pictureNapi), result, IMAGE_LOGE("fail to unwrap PictureNapi"));
-    std::lock_guard<std::recursive_mutex> opLock(*pictureNapi->opMutex_);
     status = napi_get_value_uint32(env, argValue[NUM_0], &auxiType);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
         "Fail to get auxiliary picture type!"), IMAGE_LOGE("Fail to get auxiliary picture type."));
@@ -524,7 +521,6 @@ napi_value PictureNapi::SetAuxiliaryPicture(napi_env env, napi_callback_info inf
     PictureNapi* pictureNapi = nullptr;
     status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&pictureNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, pictureNapi), result, IMAGE_LOGE("fail to unwrap PictureNapi"));
-    std::lock_guard<std::recursive_mutex> opLock(*pictureNapi->opMutex_);
 
     status = napi_get_value_uint32(env, argValue[NUM_0], &auxiType);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
@@ -952,7 +948,6 @@ napi_value PictureNapi::GetMainPixelmap(napi_env env, napi_callback_info info)
     nVal.status = napi_unwrap(env, nVal.thisVar, reinterpret_cast<void**>(&pictureNapi));
 
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(nVal.status, pictureNapi), nVal.result, IMAGE_LOGE("Fail to unwrap context"));
-    std::lock_guard<std::recursive_mutex> opLock(*pictureNapi->opMutex_);
     
     if (pictureNapi->nativePicture_ != nullptr) {
         auto pixelmap = pictureNapi->nativePicture_->GetMainPixel();
@@ -981,7 +976,6 @@ napi_value PictureNapi::SetMainPixelmap(napi_env env, napi_callback_info info)
     PictureNapi* pictureNapi = nullptr;
     status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&pictureNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, pictureNapi), result, IMAGE_LOGE("Fail to unwrap context"));
-    std::lock_guard<std::recursive_mutex> opLock(*pictureNapi->opMutex_);
 
     if (ParserImageType(env, argValue[NUM_0]) == ImageType::TYPE_PIXEL_MAP) {
         auto pixelMap = PixelMapNapi::GetPixelMap(env, argValue[NUM_0]);
@@ -1047,7 +1041,6 @@ napi_value PictureNapi::Marshalling(napi_env env, napi_callback_info info)
         return ImageNapiUtils::ThrowExceptionError(
             env, IMAGE_BAD_PARAMETER, "Fail to unwrap context");
     }
-    std::lock_guard<std::recursive_mutex> opLock(*nVal.context->opMutex);
     nVal.context->rPicture = nVal.context->nConstructor->nativePicture_;
     // new image.Picture() yields an instance without a native Picture; the sibling entry points all
     // check this before dereferencing, so marshalling must not be the one that crashes on it.
@@ -1126,7 +1119,6 @@ napi_value PictureNapi::GetHdrComposedPixelMapNapi(napi_env env, napi_callback_i
     status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->nConstructor));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->nConstructor), result,
                          IMAGE_LOGE("Fail to napi_unwrap context"));
-    std::lock_guard<std::recursive_mutex> opLock(*asyncContext->nConstructor->opMutex_);
     asyncContext->withOptions = withOptions;
     asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rPicture), nullptr, IMAGE_LOGE("Empty native pixelmap"));
@@ -1153,11 +1145,9 @@ napi_value PictureNapi::GetHdrComposedPixelMapNapi(napi_env env, napi_callback_i
 
     napi_create_promise(env, &(asyncContext->deferred), &result);
 
-    asyncContext->opMutex = asyncContext->nConstructor->opMutex_;
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "GetHdrComposedPixelMap",
         [](napi_env env, void *data) {
             auto context = static_cast<PictureAsyncContext*>(data);
-            std::lock_guard<std::recursive_mutex> opLock(*context->opMutex);
             auto tmpixel = context->rPicture->GetHdrComposedPixelMap(context->hdrFormat);
             context->rPixelMap = std::move(tmpixel);
             context->status = SUCCESS;
@@ -1191,7 +1181,6 @@ napi_value PictureNapi::GetGainmapPixelmap(napi_env env, napi_callback_info info
     nVal.status = napi_unwrap(env, nVal.thisVar, reinterpret_cast<void**>(&pictureNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(nVal.status, pictureNapi),
         nVal.result, IMAGE_LOGE("Failed to retrieve native pointer"));
-    std::lock_guard<std::recursive_mutex> opLock(*pictureNapi->opMutex_);
 
     if (pictureNapi->nativePicture_ != nullptr) {
         auto gainpixelmap = pictureNapi->nativePicture_->GetGainmapPixelMap();
@@ -1234,7 +1223,6 @@ void CreateGetMetadataAsyncWork(napi_env env, napi_status& status,
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "GetMetadata",
         [](napi_env env, void* data) {
             auto context = static_cast<PictureAsyncContext*>(data);
-            std::lock_guard<std::recursive_mutex> opLock(*context->opMutex);
             context->imageMetadata = context->rPicture->GetMetadata(context->metadataType);
         }, GetMetadataComplete, asyncContext, asyncContext->work);
 }
@@ -1266,7 +1254,6 @@ napi_value PictureNapi::GetMetadata(napi_env env, napi_callback_info info)
         return ImageNapiUtils::ThrowExceptionError(
             env, IMAGE_UNSUPPORTED_METADATA, "Unsupport MetadataType");
     }
-    asyncContext->opMutex = asyncContext->nConstructor->opMutex_;
     CreateGetMetadataAsyncWork(env, status, asyncContext, result, metadataType);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
         nullptr, IMAGE_LOGE("Fail to create async work"));
@@ -1297,7 +1284,6 @@ void CreateSetMetadataAsyncWork(napi_env env, napi_status& status,
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "SetMetadata",
         [](napi_env env, void* data) {
             auto context = static_cast<PictureAsyncContext*>(data);
-            std::lock_guard<std::recursive_mutex> opLock(*context->opMutex);
             context->status = context->rPicture->SetMetadata(context->metadataType, context->imageMetadata);
         }, SetMetadataComplete, asyncContext, asyncContext->work);
 }
@@ -1343,7 +1329,6 @@ napi_value PictureNapi::SetMetadata(napi_env env, napi_callback_info info)
         return ImageNapiUtils::ThrowExceptionError(
             env, IMAGE_BAD_PARAMETER, "Invalid args Metadata");
     }
-    asyncContext->opMutex = asyncContext->nConstructor->opMutex_;
     CreateSetMetadataAsyncWork(env, status, asyncContext, result, metadataType);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
         nullptr, IMAGE_LOGE("Fail to create async work"));
@@ -1391,11 +1376,9 @@ napi_value PictureNapi::GetXMPMetadata(napi_env env, napi_callback_info info)
     asyncContext->metadataType = MetadataType::XMP;
 
     napi_create_promise(env, &(asyncContext->deferred), &result);
-    asyncContext->opMutex = asyncContext->nConstructor->opMutex_;
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "GetXMPMetadata",
         [](napi_env env, void* data) {
             auto context = static_cast<PictureAsyncContext*>(data);
-            std::lock_guard<std::recursive_mutex> opLock(*context->opMutex);
             context->imageMetadata = context->rPicture->GetMetadata(context->metadataType);
         }, GetXMPMetadataComplete, asyncContext, asyncContext->work);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
@@ -1449,11 +1432,9 @@ napi_value PictureNapi::SetXMPMetadata(napi_env env, napi_callback_info info)
         "Invalid args XMPMetadata"), IMAGE_LOGE("Invalid args XMPMetadata"));
 
     napi_create_promise(env, &(asyncContext->deferred), &result);
-    asyncContext->opMutex = asyncContext->nConstructor->opMutex_;
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "SetXMPMetadata",
         [](napi_env env, void* data) {
             auto context = static_cast<PictureAsyncContext*>(data);
-            std::lock_guard<std::recursive_mutex> opLock(*context->opMutex);
             context->status = context->rPicture->SetMetadata(context->metadataType, context->imageMetadata);
         }, SetXMPMetadataComplete, asyncContext, asyncContext->work);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
@@ -1491,7 +1472,6 @@ napi_value PictureNapi::HdrComposeToMainPixelmap(napi_env env, napi_callback_inf
         result, IMAGE_LOGE("Fail to unwrap context"));
     asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rPicture), result, IMAGE_LOGE("Empty native picture"));
-    std::lock_guard<std::recursive_mutex> opLock(*asyncContext->nConstructor->opMutex_);
     if (asyncContext->rPicture->GetAuxiliaryPicture(AuxiliaryPictureType::GAINMAP) == nullptr) {
         return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_OPERATION, "There is no GAINMAP", true);
     }
@@ -1501,11 +1481,9 @@ napi_value PictureNapi::HdrComposeToMainPixelmap(napi_env env, napi_callback_inf
     }
     napi_create_promise(env, &(asyncContext->deferred), &result);
 
-    asyncContext->opMutex = asyncContext->nConstructor->opMutex_;
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "HdrComposeToMainPixelmap",
         [](napi_env env, void* data) {
             auto context = static_cast<PictureAsyncContext*>(data);
-            std::lock_guard<std::recursive_mutex> opLock(*context->opMutex);
             bool result = context->rPicture->HdrComposeToMainPixel();
             context->status = result ? SUCCESS : IMAGE_UNSUPPORTED_OPERATION;
         }, HdrComposeToMainPixelmapComplete, asyncContext, asyncContext->work);
