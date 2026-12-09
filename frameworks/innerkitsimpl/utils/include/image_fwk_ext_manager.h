@@ -64,6 +64,8 @@ public:
     HeifsSoftwareCreateDecoderFunc heifsSoftwareCreateDecoderFunc_;
     HeifsSoftwareDeleteDecoderFunc heifsSoftwareDeleteDecoderFunc_;
 private:
+    // Resolve and publish every entry point from an opened library; false leaves the cache untouched.
+    bool ResolveExtNativeSymbols(void* handle);
     // dlclose the library and invalidate every cached entry point of it.
     void UnloadExtNativeSo();
     bool isImageFwkExtNativeSoOpened_;

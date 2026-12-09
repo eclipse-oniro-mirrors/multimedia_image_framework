@@ -446,63 +446,61 @@ bool HeifHvccBox::ParseSpsVuiParameter(std::vector<uint8_t> &nalUnits)
     return true;
 }
 
+// H.265 inter_ref_pic_set(): the set is predicted from a previous one.
+void HeifHvccBox::ParseInterRefPicSet(std::vector<uint8_t> &nalUnits, bool hasDeltaIdx, RefPicSet &rps)
+{
+    if (hasDeltaIdx) {
+        rps.deltaIdxMinus1 = GetGolombCode(nalUnits);
+    } else {
+        rps.deltaIdxMinus1 = 0;
+    }
+    rps.deltaRpsSign = GetWord(nalUnits, READ_BIT_NUM_FLAG);
+    rps.absDeltaRpsMinus1 = GetGolombCode(nalUnits);
+    rps.usedByCurrPicFlag.resize(HEIF_NUM_DELTA_POCS);
+    rps.usedDeltaFlag.resize(HEIF_NUM_DELTA_POCS);
+    for (uint32_t i = 0; i < HEIF_NUM_DELTA_POCS; i++) {
+        // used_by_curr_pic_flag is read first; use_delta_flag is only present when it is 0, otherwise
+        // the derived value is 1 (reading two bits per iteration desynchronizes the bit reader).
+        rps.usedByCurrPicFlag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
+        if (!rps.usedByCurrPicFlag[i]) {
+            rps.usedDeltaFlag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
+        } else {
+            rps.usedDeltaFlag[i] = HEIF_BASE_DELTA_FlAG;
+        }
+    }
+}
+
+// H.265 non-predicted st_ref_pic_set(): explicit negative/positive picture lists.
+void HeifHvccBox::ParseNonInterRefPicSet(std::vector<uint8_t> &nalUnits, RefPicSet &rps)
+{
+    rps.numNegativePics = GetGolombCode(nalUnits);
+    rps.numPositivePics = GetGolombCode(nalUnits);
+    if (rps.numNegativePics > HEIF_MAX_IMAGE_DPB_SIZE || rps.numPositivePics > HEIF_MAX_IMAGE_DPB_SIZE) {
+        IMAGE_LOGE("HeifParser:: RPS pics-Buffering more than max");
+        return;
+    }
+    rps.deltaPocS0Minus1.resize(rps.numNegativePics);
+    rps.usedBycurrPicS0Flag.resize(rps.numNegativePics);
+    for (uint32_t i = 0; i < rps.numNegativePics; i++) {
+        rps.deltaPocS0Minus1[i] = GetGolombCode(nalUnits);
+        rps.usedBycurrPicS0Flag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
+    }
+    rps.deltaPocS1Minus1.resize(rps.numPositivePics);
+    rps.usedBycurrPicS1Flag.resize(rps.numPositivePics);
+    for (uint32_t i = 0; i < rps.numPositivePics; i++) {
+        rps.deltaPocS1Minus1[i] = GetGolombCode(nalUnits);
+        rps.usedBycurrPicS1Flag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
+    }
+}
+
 void HeifHvccBox::ParseStRefPicSet(std::vector<uint8_t> &nalUnits, uint32_t stRpsIdx, uint32_t numShortTermRefPicSets)
 {
     RefPicSet rps;
-    if (stRpsIdx != 0) {
-        rps.interRefPicSetPredictionFlag = GetWord(nalUnits, READ_BIT_NUM_FLAG);
-    } else {
-        rps.interRefPicSetPredictionFlag = 0;
-    }
+    rps.interRefPicSetPredictionFlag = (stRpsIdx != 0) ? GetWord(nalUnits, READ_BIT_NUM_FLAG) : 0;
     if (rps.interRefPicSetPredictionFlag) {
-        if (stRpsIdx == numShortTermRefPicSets) {
-            rps.deltaIdxMinus1 = GetGolombCode(nalUnits);
-        } else {
-            rps.deltaIdxMinus1 = 0;
-        }
-        rps.deltaRpsSign = GetWord(nalUnits, READ_BIT_NUM_FLAG);
-        rps.absDeltaRpsMinus1 = GetGolombCode(nalUnits);
-
-        uint32_t refRpsIdx = stRpsIdx - (rps.deltaIdxMinus1 + 1);
-        IMAGE_LOGD("HeifParser::SPS refRpsIdx : %{public}d", refRpsIdx);
-
-        rps.usedByCurrPicFlag.resize(HEIF_NUM_DELTA_POCS);
-        rps.usedDeltaFlag.resize(HEIF_NUM_DELTA_POCS);
-
-        for (uint32_t i = 0; i < HEIF_NUM_DELTA_POCS; i++) {
-            // H.265 st_ref_pic_set(): used_by_curr_pic_flag is read first; use_delta_flag is only
-            // present when it is 0, otherwise the derived value is 1. The previous code consumed two
-            // bits per iteration and never filled usedByCurrPicFlag, desynchronizing the bit reader.
-            rps.usedByCurrPicFlag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
-            if (!rps.usedByCurrPicFlag[i]) {
-                rps.usedDeltaFlag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
-            } else {
-                rps.usedDeltaFlag[i] = HEIF_BASE_DELTA_FlAG;
-            }
-        }
+        ParseInterRefPicSet(nalUnits, stRpsIdx == numShortTermRefPicSets, rps);
     } else {
-        rps.numNegativePics = GetGolombCode(nalUnits);
-        rps.numPositivePics = GetGolombCode(nalUnits);
-
-        if (rps.numNegativePics > HEIF_MAX_IMAGE_DPB_SIZE || rps.numPositivePics > HEIF_MAX_IMAGE_DPB_SIZE) {
-            IMAGE_LOGE("HeifParser:: RPS pics-Buffering more than max");
-            return;
-        }
-        rps.deltaPocS0Minus1.resize(rps.numNegativePics);
-        rps.usedBycurrPicS0Flag.resize(rps.numNegativePics);
-
-        for (uint32_t i = 0; i < rps.numNegativePics; i++) {
-            rps.deltaPocS0Minus1[i] = GetGolombCode(nalUnits);
-            rps.usedBycurrPicS0Flag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
-        }
-
-        rps.deltaPocS1Minus1.resize(rps.numPositivePics);
-        rps.usedBycurrPicS1Flag.resize(rps.numPositivePics);
-        
-        for (uint32_t i = 0; i < rps.numPositivePics; i++) {
-            rps.deltaPocS1Minus1[i] = GetGolombCode(nalUnits);
-            rps.usedBycurrPicS1Flag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
-        }
+        ParseNonInterRefPicSet(nalUnits, rps);
     }
 }
 

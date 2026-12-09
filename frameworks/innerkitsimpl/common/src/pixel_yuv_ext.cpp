@@ -157,6 +157,27 @@ void PixelYuvExt::scale(float xAxis, float yAxis, const AntiAliasingOption &opti
         "PixelYuvExt::scale failed, xAxis: %{public}f, yAxis: %{public}f, ret: %{public}u", xAxis, yAxis, errCode);
 }
 
+// Refresh the source plane layout (DMA plane info can differ from the heap layout) and return the size
+// used as the bound check of the scale conversion.
+uint32_t PixelYuvExt::RefreshScaleSourceInfo(YUVDataInfo &yuvDataInfo)
+{
+#if !defined(CROSS_PLATFORM)
+    ImageUtils::UpdateYUVDataInfo(*this);
+#endif
+    GetImageYUVInfo(yuvDataInfo);
+    uint32_t pixelsSize = pixelsSize_;
+#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+    if (allocatorType_ == AllocatorType::DMA_ALLOC) {
+        SurfaceBuffer* sbBuffer = static_cast<SurfaceBuffer*>(GetFd());
+        CHECK_ERROR_PRINT_LOG(sbBuffer == nullptr, "PixelYuvExt scale get SurfaceBuffer failed");
+        if (sbBuffer != nullptr) {
+            pixelsSize = sbBuffer->GetSize();
+        }
+    }
+#endif
+    return pixelsSize;
+}
+
 uint32_t PixelYuvExt::Scale(float xAxis, float yAxis, AntiAliasingOption option)
 {
     CHECK_ERROR_RETURN_RET_LOG(xAxis == 0 || yAxis == 0, ERR_IMAGE_INVALID_PARAMETER, "Invalid scale ratio: 0");
@@ -177,21 +198,8 @@ uint32_t PixelYuvExt::Scale(float xAxis, float yAxis, AntiAliasingOption option)
     CHECK_ERROR_RETURN_RET_LOG(m == nullptr, ERR_IMAGE_MALLOC_ABNORMAL, "scale CreateMemory failed");
 
     uint8_t *dst = reinterpret_cast<uint8_t *>(m->data.data);
-#if !defined(CROSS_PLATFORM)
-    ImageUtils::UpdateYUVDataInfo(*this);
-#endif
     YUVDataInfo yuvDataInfo;
-    GetImageYUVInfo(yuvDataInfo);
-    uint32_t pixelsSize = pixelsSize_;
-#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
-    if (allocatorType_ == AllocatorType::DMA_ALLOC) {
-        SurfaceBuffer* sbBuffer = static_cast<SurfaceBuffer*>(GetFd());
-        CHECK_ERROR_PRINT_LOG(sbBuffer == nullptr, "PixelYuvExt scale get SurfaceBuffer failed");
-        if (sbBuffer != nullptr) {
-            pixelsSize = sbBuffer->GetSize();
-        }
-    }
-#endif
+    uint32_t pixelsSize = RefreshScaleSourceInfo(yuvDataInfo);
     YuvImageInfo yuvInfo = {PixelYuvUtils::ConvertFormat(imageInfo.pixelFormat),
                             imageInfo.size.width, imageInfo.size.height,
                             imageInfo.pixelFormat, yuvDataInfo, pixelsSize};
@@ -240,21 +248,8 @@ uint32_t PixelYuvExt::Scale(int32_t dstW, int32_t dstH, AntiAliasingOption optio
     auto m = CreateMemory(imageInfo.pixelFormat, "Trans ImageData", dstW, dstH, dstStrides);
     CHECK_ERROR_RETURN_RET_LOG(m == nullptr, ERR_IMAGE_MALLOC_ABNORMAL, "scale CreateMemory failed");
     uint8_t *dst = reinterpret_cast<uint8_t *>(m->data.data);
-#if !defined(CROSS_PLATFORM)
-    ImageUtils::UpdateYUVDataInfo(*this);
-#endif
     YUVDataInfo yuvDataInfo;
-    GetImageYUVInfo(yuvDataInfo);
-    uint32_t pixelsSize = pixelsSize_;
-#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
-    if (allocatorType_ == AllocatorType::DMA_ALLOC) {
-        SurfaceBuffer* sbBuffer = static_cast<SurfaceBuffer*>(GetFd());
-        CHECK_ERROR_PRINT_LOG(sbBuffer == nullptr, "PixelYuvExt scale get SurfaceBuffer failed");
-        if (sbBuffer != nullptr) {
-            pixelsSize = sbBuffer->GetSize();
-        }
-    }
-#endif
+    uint32_t pixelsSize = RefreshScaleSourceInfo(yuvDataInfo);
     YuvImageInfo yuvInfo = {PixelYuvUtils::ConvertFormat(imageInfo.pixelFormat),
                             imageInfo.size.width, imageInfo.size.height,
                             imageInfo.pixelFormat, yuvDataInfo, pixelsSize};

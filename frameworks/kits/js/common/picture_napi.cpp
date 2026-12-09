@@ -882,6 +882,21 @@ napi_value PictureNapi::ThrowExceptionError(napi_env env,
     return ImageNapiUtils::ThrowExceptionError(env, ERROR, "Operation failed");
 }
 
+napi_status PictureNapi::NewPictureInstance(napi_env env, std::shared_ptr<Picture> picture, napi_value &result)
+{
+    sPicture_ = std::move(picture);
+    napi_value constructor = nullptr;
+    napi_status status = napi_get_reference_value(env, sConstructor_, &constructor);
+    if (!IMG_IS_OK(status)) {
+        return status;
+    }
+    if (sPicture_ == nullptr) {
+        IMAGE_LOGE("NewPictureNapiInstance picture is nullptr");
+        return napi_invalid_arg;
+    }
+    return napi_new_instance(env, constructor, NUM_0, nullptr, &result);
+}
+
 napi_value PictureNapi::CreatePictureFromParcel(napi_env env, napi_callback_info info)
 {
     if (sConstructor_ == nullptr) {
@@ -918,18 +933,8 @@ napi_value PictureNapi::CreatePictureFromParcel(napi_env env, napi_callback_info
         return ImageNapiUtils::ThrowExceptionError(env, ERR_IPC, "Unmarshalling picture failed");
     }
     std::shared_ptr<OHOS::Media::Picture> picturePtr(picture);
-    sPicture_ = std::move(picturePtr);
-    napi_value constructor = nullptr;
-    status = napi_get_reference_value(env, sConstructor_, &constructor);
-    if (IMG_IS_OK(status)) {
-        if (sPicture_ == nullptr) {
-            status = napi_invalid_arg;
-            IMAGE_LOGE("NewPictureNapiInstance picture is nullptr");
-        } else {
-            status = napi_new_instance(env, constructor, NUM_0, nullptr, &result);
-        }
-    }
-    if (!IMG_IS_OK(status)) {
+    napi_status newStatus = NewPictureInstance(env, std::move(picturePtr), result);
+    if (!IMG_IS_OK(newStatus)) {
         IMAGE_LOGE("New instance could not be obtained");
         return PictureNapi::ThrowExceptionError(env,
             CREATE_PICTURE_FROM_PARCEL, ERR_IMAGE_NAPI_ERROR, "New instance could not be obtained");

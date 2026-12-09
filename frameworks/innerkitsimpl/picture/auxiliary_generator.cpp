@@ -480,18 +480,15 @@ void GetAuxiliaryPictureSize(const AuxiliaryPictureDecodeInfo& auxiliaryPictureD
             auxiliaryPictureDecodeInfo.downSamplingScaleFactor.heightScaleFactor;
     }
 }
-static std::unique_ptr<AuxiliaryPicture> GenerateAuxiliaryPicture(const MainPictureInfo &mainInfo, uint32_t &errorCode,
-    std::unique_ptr<AbsImageDecoder> &extDecoder, const AuxiliaryPictureDecodeInfo& auxiliaryPictureDecodeInfo)
+// Decode the auxiliary image of `auxiliaryPictureDecodeInfo` into `context`.
+static uint32_t DecodeAuxiliaryContext(const MainPictureInfo &mainInfo, std::unique_ptr<AbsImageDecoder> &extDecoder,
+    const AuxiliaryPictureDecodeInfo &auxiliaryPictureDecodeInfo, DecodeContext &context)
 {
-    IMAGE_LOGI("Generate by decoder, type: %{public}d, format: %{public}s",
-        static_cast<int>(auxiliaryPictureDecodeInfo.type), auxiliaryPictureDecodeInfo.imageType.c_str());
-    DecodeContext context;
-    context.allocatorType = AllocatorType::DMA_ALLOC;
-    errorCode = SetAuxiliaryDecodeOption(extDecoder, mainInfo.imageInfo.pixelFormat, context.info,
+    uint32_t errorCode = SetAuxiliaryDecodeOption(extDecoder, mainInfo.imageInfo.pixelFormat, context.info,
         auxiliaryPictureDecodeInfo.type);
     if (errorCode != SUCCESS) {
         IMAGE_LOGE("Set auxiliary decode option failed! errorCode: %{public}u", errorCode);
-        return nullptr;
+        return errorCode;
     }
     if (auxiliaryPictureDecodeInfo.imageType == IMAGE_HEIF_FORMAT) {
 #ifdef HEIF_HW_DECODE_ENABLE
@@ -516,12 +513,14 @@ static std::unique_ptr<AuxiliaryPicture> GenerateAuxiliaryPicture(const MainPict
     } else {
         errorCode = ERR_MEDIA_DATA_UNSUPPORT;
     }
-    if (errorCode != SUCCESS) {
-        IMAGE_LOGE("Decode failed! Format: %{public}s, errorCode: %{public}u",
-            auxiliaryPictureDecodeInfo.imageType.c_str(), errorCode);
-        FreeContextBuffer(context.freeFunc, context.allocatorType, context.pixelsBuffer);
-        return nullptr;
-    }
+    return errorCode;
+}
+
+// Build the AuxiliaryPicture from a decoded context.
+static std::unique_ptr<AuxiliaryPicture> BuildAuxiliaryPicture(DecodeContext &context,
+    std::unique_ptr<AbsImageDecoder> &extDecoder, const AuxiliaryPictureDecodeInfo &auxiliaryPictureDecodeInfo,
+    uint32_t &errorCode)
+{
     GetAuxiliaryPictureSize(auxiliaryPictureDecodeInfo, context);
     std::string encodedFormat = ImageUtils::IsAuxiliaryPictureEncoded(auxiliaryPictureDecodeInfo.type) ?
         auxiliaryPictureDecodeInfo.imageType : "";
@@ -547,6 +546,23 @@ static std::unique_ptr<AuxiliaryPicture> GenerateAuxiliaryPicture(const MainPict
     auxPicture->SetAuxiliaryPictureInfo(MakeAuxiliaryPictureInfo(auxiliaryPictureDecodeInfo.type,
         context.outInfo.size, pixelMap->GetRowStride(), context.pixelFormat, context.outInfo.colorSpace));
     return auxPicture;
+}
+
+static std::unique_ptr<AuxiliaryPicture> GenerateAuxiliaryPicture(const MainPictureInfo &mainInfo, uint32_t &errorCode,
+    std::unique_ptr<AbsImageDecoder> &extDecoder, const AuxiliaryPictureDecodeInfo& auxiliaryPictureDecodeInfo)
+{
+    IMAGE_LOGI("Generate by decoder, type: %{public}d, format: %{public}s",
+        static_cast<int>(auxiliaryPictureDecodeInfo.type), auxiliaryPictureDecodeInfo.imageType.c_str());
+    DecodeContext context;
+    context.allocatorType = AllocatorType::DMA_ALLOC;
+    errorCode = DecodeAuxiliaryContext(mainInfo, extDecoder, auxiliaryPictureDecodeInfo, context);
+    if (errorCode != SUCCESS) {
+        IMAGE_LOGE("Decode failed! Format: %{public}s, errorCode: %{public}u",
+            auxiliaryPictureDecodeInfo.imageType.c_str(), errorCode);
+        FreeContextBuffer(context.freeFunc, context.allocatorType, context.pixelsBuffer);
+        return nullptr;
+    }
+    return BuildAuxiliaryPicture(context, extDecoder, auxiliaryPictureDecodeInfo, errorCode);
 }
 
 std::shared_ptr<AuxiliaryPicture> AuxiliaryGenerator::GenerateHeifAuxiliaryPicture(const MainPictureInfo &mainInfo,

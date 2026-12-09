@@ -1117,81 +1117,75 @@ bool PixelYuvUtils::YuvWritePixel(uint8_t *srcPixels, const YUVDataInfo &yuvData
     }
 }
 
-void PixelYuvUtils::Yuv420SPTranslate(const uint8_t *srcPixels, YUVDataInfo &yuvInfo,
-    uint8_t *dstPixels, XYaxis &xyAxis, ImageInfo &info, YUVStrideInfo &strides)
+// Clip one translate row segment against the destination stride and the source row: returns false when
+// the whole segment falls outside (the axis may be negative, IsLegalAxis only keeps the canvas non-empty).
+static bool ClipTranslateRow(int32_t &dstX, int32_t &srcX, int32_t &copySize, int32_t dstStride, int32_t srcStride)
 {
-    const uint8_t *srcY = srcPixels + yuvInfo.yOffset;
-    const uint8_t *srcUV = srcPixels + yuvInfo.uvOffset;
-    uint8_t *dstY = dstPixels;
-    uint8_t *dstUV = dstPixels + strides.uvOffset;
+    if (dstX < 0) {
+        srcX = -dstX;
+        copySize -= srcX;
+        dstX = 0;
+    }
+    if (copySize > 0 && dstX + copySize > dstStride) {
+        copySize = dstStride - dstX;
+    }
+    return copySize > 0 && srcX + copySize <= srcStride;
+}
 
-    int32_t yCopySize = info.size.width;
-    int32_t yCopyLine = info.size.height;
-    uint8_t *dst = nullptr;
-    const uint8_t *src = nullptr;
-    const int32_t dstYStride = static_cast<int32_t>(strides.yStride);
-    const int32_t srcYStride = static_cast<int32_t>(yuvInfo.yStride);
-    // The axis may be negative (IsLegalAxis only keeps the resulting canvas non-empty), so a row or
-    // column can fall outside the destination: clip it instead of writing at a negative index, which
-    // would land before the destination buffer (P010Translate guards each pixel the same way).
-    const int32_t dstHeight = static_cast<int32_t>(info.size.height) + static_cast<int32_t>(xyAxis.yAxis);
-    for (int32_t y = 0; y < yCopyLine ; y++) {
+static void TranslateYPlane(const uint8_t *srcY, int32_t srcStride, uint8_t *dstY, int32_t dstStride,
+    const XYaxis &xyAxis, int32_t width, int32_t height, int32_t dstHeight)
+{
+    for (int32_t y = 0; y < height; y++) {
         int32_t newY = y + xyAxis.yAxis;
-        int32_t dstX = static_cast<int32_t>(xyAxis.xAxis);
-        int32_t srcX = 0;
-        int32_t copySize = yCopySize;
         if (newY < 0 || newY >= dstHeight) {
             continue;
         }
-        if (dstX < 0) {
-            srcX = -dstX;
-            copySize -= srcX;
-            dstX = 0;
-        }
-        if (copySize > 0 && dstX + copySize > dstYStride) {
-            copySize = dstYStride - dstX;
-        }
-        if (copySize <= 0 || srcX + copySize > srcYStride) {
+        int32_t dstX = xyAxis.xAxis;
+        int32_t srcX = 0;
+        int32_t copySize = width;
+        if (!ClipTranslateRow(dstX, srcX, copySize, dstStride, srcStride)) {
             continue;
         }
-        dst = dstY + newY * dstYStride + dstX;
-        src = srcY + y * srcYStride + srcX;
-        memcpy_s(dst, copySize, src, copySize);
+        memcpy_s(dstY + newY * dstStride + dstX, copySize, srcY + y * srcStride + srcX, copySize);
     }
-    int32_t xOffset = ((int32_t)xyAxis.xAxis % EVEN == 0) ?  xyAxis.xAxis : xyAxis.xAxis - 1;
-    int32_t uvWidth = (info.size.width + ODD) / EVEN * EVEN;
-    int32_t uvHeight = (static_cast<int32_t>(yuvInfo.uvHeight) != 0) ? static_cast<int32_t>(yuvInfo.uvHeight)
-        : ((info.size.height + ODD) / EVEN);
-    int32_t uvCopySize = uvWidth;
-    int32_t uvCopyLine = uvHeight;
-    const int32_t dstUVStride = static_cast<int32_t>(strides.uvStride);
-    const int32_t srcUVStride = static_cast<int32_t>(yuvInfo.uvStride);
-    const int32_t dstUVHeight =
-        (static_cast<int32_t>(info.size.height) + static_cast<int32_t>(xyAxis.yAxis) + ODD) / EVEN;
-    for (int32_t y = 0; y<uvCopyLine ; y++) {
-        int32_t newY = (y + static_cast<int32_t>(xyAxis.yAxis) / EVEN);
+}
+
+static void TranslateUvPlane(const uint8_t *srcUV, int32_t srcStride, uint8_t *dstUV, int32_t dstStride,
+    const XYaxis &xyAxis, int32_t uvWidth, int32_t uvHeight, int32_t dstUvHeight, int32_t xOffset)
+{
+    const int32_t yOffset = static_cast<int32_t>(xyAxis.yAxis) / EVEN;
+    for (int32_t y = 0; y < uvHeight; y++) {
+        int32_t newY = y + yOffset;
+        if (newY < 0 || newY >= dstUvHeight) {
+            continue;
+        }
         int32_t dstX = xOffset;
         int32_t srcX = 0;
-        int32_t copySize = uvCopySize;
-        if (newY < 0 || newY >= dstUVHeight) {
+        int32_t copySize = uvWidth;
+        if (!ClipTranslateRow(dstX, srcX, copySize, dstStride, srcStride)) {
             continue;
         }
-        if (dstX < 0) {
-            // Keep the UV pair alignment: xOffset is even, so the shift is even as well.
-            srcX = -dstX;
-            copySize -= srcX;
-            dstX = 0;
-        }
-        if (copySize > 0 && dstX + copySize > dstUVStride) {
-            copySize = dstUVStride - dstX;
-        }
-        if (copySize <= 0 || srcX + copySize > srcUVStride) {
-            continue;
-        }
-        dst = dstUV + newY * dstUVStride + dstX;
-        src = srcUV + y * srcUVStride + srcX;
-        memcpy_s(dst, copySize, src, copySize);
+        memcpy_s(dstUV + newY * dstStride + dstX, copySize, srcUV + y * srcStride + srcX, copySize);
     }
+}
+
+void PixelYuvUtils::Yuv420SPTranslate(const uint8_t *srcPixels, YUVDataInfo &yuvInfo,
+    uint8_t *dstPixels, XYaxis &xyAxis, ImageInfo &info, YUVStrideInfo &strides)
+{
+    // The axis may be negative, so rows/columns outside the destination canvas are clipped instead of
+    // being written at a negative index (P010Translate guards each pixel the same way).
+    int32_t dstHeight = static_cast<int32_t>(info.size.height) + static_cast<int32_t>(xyAxis.yAxis);
+    TranslateYPlane(srcPixels + yuvInfo.yOffset, static_cast<int32_t>(yuvInfo.yStride), dstPixels,
+        static_cast<int32_t>(strides.yStride), xyAxis, info.size.width, info.size.height, dstHeight);
+
+    int32_t xOffset = ((int32_t)xyAxis.xAxis % EVEN == 0) ? xyAxis.xAxis : xyAxis.xAxis - 1;
+    int32_t uvWidth = (info.size.width + ODD) / EVEN * EVEN;
+    int32_t uvHeight = (static_cast<int32_t>(yuvInfo.uvHeight) != 0) ? static_cast<int32_t>(yuvInfo.uvHeight) :
+        ((info.size.height + ODD) / EVEN);
+    int32_t dstUvHeight = (static_cast<int32_t>(info.size.height) + static_cast<int32_t>(xyAxis.yAxis) + ODD) / EVEN;
+    TranslateUvPlane(srcPixels + yuvInfo.uvOffset, static_cast<int32_t>(yuvInfo.uvStride),
+        dstPixels + strides.uvOffset, static_cast<int32_t>(strides.uvStride), xyAxis, uvWidth, uvHeight,
+        dstUvHeight, xOffset);
 }
 
 static void P010Translate(YuvPixelsP010Translate yuvPixels, YUVDataInfo &yuvInfo,

@@ -1466,6 +1466,34 @@ static bool PackISOExtendInfo(vector<uint8_t>& bytes, uint32_t& offset, const IS
     return true;
 }
 
+// Pack the two headroom rationals (numerator/denominator pairs) of the ISO gainmap header.
+static bool PackISOHeadroom(vector<uint8_t>& bytes, uint32_t& index, const ISOMetadata& meta)
+{
+    uint32_t baseHeadroomNumerator = EMPTY_SIZE;
+    if (meta.baseHeadroom > (float)EMPTY_SIZE) {
+        bool validHeadroom = IsScaledUint32InRange(meta.baseHeadroom);
+        CHECK_ERROR_RETURN_RET_LOG(!validHeadroom, false, "baseHeadroom out of range: %{public}f",
+            meta.baseHeadroom);
+        baseHeadroomNumerator = ScaleToUint32(meta.baseHeadroom);
+    }
+    ImageUtils::Uint32ToBytes(baseHeadroomNumerator, bytes, index);
+    ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, index);
+    uint32_t altHeadroomNumerator = EMPTY_SIZE;
+    uint32_t altHeadroomDenominator = 0x01;
+    if (meta.alternateHeadroom > (float)EMPTY_SIZE) {
+        bool validHeadroom = IsScaledUint32InRange(meta.alternateHeadroom);
+        CHECK_ERROR_RETURN_RET_LOG(!validHeadroom, false, "alternateHeadroom out of range: %{public}f",
+            meta.alternateHeadroom);
+        altHeadroomNumerator = ScaleToUint32(meta.alternateHeadroom);
+        altHeadroomDenominator = DENOMINATOR;
+    }
+    IMAGE_LOGD("HDR-IMAGE baseHeadroom: %{public}d, altHeadroom: %{public}d",
+        baseHeadroomNumerator, altHeadroomNumerator);
+    ImageUtils::Uint32ToBytes(altHeadroomNumerator, bytes, index);
+    ImageUtils::Uint32ToBytes(altHeadroomDenominator, bytes, index);
+    return true;
+}
+
 vector<uint8_t> HdrJpegPackerHelper::PackISOMetadataMarker(HdrMetadata& metadata)
 {
     HDRVividExtendMetadata extendMeta = metadata.extendMeta;
@@ -1495,29 +1523,8 @@ vector<uint8_t> HdrJpegPackerHelper::PackISOMetadataMarker(HdrMetadata& metadata
         bytes[index] |= 0x80;
     }
     index++;
-    uint32_t baseHeadroomNumerator = EMPTY_SIZE;
-    if (extendMeta.metaISO.baseHeadroom > (float)EMPTY_SIZE) {
-        bool validHeadroom = IsScaledUint32InRange(extendMeta.metaISO.baseHeadroom);
-        CHECK_ERROR_RETURN_RET_LOG(!validHeadroom, {}, "baseHeadroom out of range: %{public}f",
-            extendMeta.metaISO.baseHeadroom);
-        baseHeadroomNumerator = ScaleToUint32(extendMeta.metaISO.baseHeadroom);
-    }
-    uint32_t baseHeadroomDenominator = DENOMINATOR;
-    ImageUtils::Uint32ToBytes(baseHeadroomNumerator, bytes, index);
-    ImageUtils::Uint32ToBytes(baseHeadroomDenominator, bytes, index);
-    uint32_t altHeadroomNumerator = EMPTY_SIZE;
-    uint32_t altHeadroomDenominator = 0x01;
-    if (extendMeta.metaISO.alternateHeadroom > (float)EMPTY_SIZE) {
-        bool validHeadroom = IsScaledUint32InRange(extendMeta.metaISO.alternateHeadroom);
-        CHECK_ERROR_RETURN_RET_LOG(!validHeadroom, {}, "alternateHeadroom out of range: %{public}f",
-            extendMeta.metaISO.alternateHeadroom);
-        altHeadroomNumerator = ScaleToUint32(extendMeta.metaISO.alternateHeadroom);
-        altHeadroomDenominator = DENOMINATOR;
-    }
-    IMAGE_LOGD("HDR-IMAGE baseHeadroom: %{public}d, altHeadroom: %{public}d",
-        baseHeadroomNumerator, altHeadroomNumerator);
-    ImageUtils::Uint32ToBytes(altHeadroomNumerator, bytes, index);
-    ImageUtils::Uint32ToBytes(altHeadroomDenominator, bytes, index);
+    bool headroomPacked = PackISOHeadroom(bytes, index, extendMeta.metaISO);
+    CHECK_ERROR_RETURN_RET_LOG(!headroomPacked, {}, "iso headroom pack failed");
     bool packed = PackISOExtendInfo(bytes, index, extendMeta.metaISO);
     CHECK_ERROR_RETURN_RET_LOG(!packed, {}, "iso extend info pack failed");
     return bytes;
@@ -1663,6 +1670,53 @@ std::vector<uint8_t> HdrJpegPackerHelper::SpliceUrnIntoJpeg(const sk_sp<SkData>&
     return result;
 }
 
+// Write the base image together with the vivid/ISO/MPF APP segments that reference the gainmap.
+static uint32_t WriteBaseImageBlock(sk_sp<SkData>& baseImage, uint32_t offset, uint32_t gainmapSize,
+    sk_sp<SkData> depthImage, SkWStream& output)
+{
+    std::vector<uint8_t> baseISOInfo = PackBaseISOMarker();
+    uint32_t baseVividApp8Size = GetBaseVividMarkerSize();
+    uint32_t baseMpfApp2Size = JpegMpfPacker::GetMpfMarkerSize(
+        depthImage != nullptr ? JPEG_IMAGE_NUM_THREE : JPEG_IMAGE_NUM_TWO);
+    uint32_t baseSize = baseImage->size() + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
+    uint32_t allAppSize = offset + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
+    CHECK_ERROR_RETURN_RET(offset > baseSize || allAppSize > baseSize, ERR_IMAGE_ENCODE_FAILED);
+    std::vector<uint8_t> baseVividInfo = PackBaseVividMarker(baseSize, offset, allAppSize);
+    // MPF entry offsets are relative to the TIFF base (after FF E2 + length + "MPF\0") per CIPA DC-007.
+    uint32_t depthSize = depthImage != nullptr ? static_cast<uint32_t>(depthImage->size()) : 0;
+    std::vector<uint8_t> mpfInfo = PackBaseMpfMarker(baseSize, gainmapSize, offset + baseVividApp8Size, depthSize);
+    CHECK_ERROR_RETURN_RET(mpfInfo.empty(), ERR_IMAGE_ENCODE_FAILED);
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseVividInfo.data(), baseVividInfo.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write baseVividInfo failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(mpfInfo.data(), mpfInfo.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write mpfInfo failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseISOInfo.data(), baseISOInfo.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write baseISOInfo failed");
+    const uint8_t* baseBytes = reinterpret_cast<const uint8_t*>(baseImage->data());
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseBytes + offset, baseImage->size() - offset),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write base image failed");
+    return SUCCESS;
+}
+
+// Write the gainmap image with its ISO/vivid/media-type APP segments.
+static uint32_t WriteGainmapImageBlock(sk_sp<SkData>& gainmapImage, const std::vector<uint8_t>& isoPack,
+    const std::vector<uint8_t>& vividPack, const std::vector<uint8_t>& mediaTypeInfo, SkWStream& output)
+{
+    const uint8_t* gainmapBytes = reinterpret_cast<const uint8_t*>(gainmapImage->data());
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes, JPEG_MARKER_TAG_SIZE),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmap SOI failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(isoPack.data(), isoPack.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapISO failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(vividPack.data(), vividPack.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapMetadata failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(mediaTypeInfo.data(), mediaTypeInfo.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapMediaType failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes + JPEG_MARKER_TAG_SIZE,
+        gainmapImage->size() - JPEG_MARKER_TAG_SIZE),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmap image failed");
+    return SUCCESS;
+}
+
 uint32_t HdrJpegPackerHelper::SpliceHdrStream(sk_sp<SkData>& baseImage, sk_sp<SkData>& gainmapImage,
     SkWStream& output, HdrMetadata& metadata, sk_sp<SkData> depthImage)
 {
@@ -1682,49 +1736,12 @@ uint32_t HdrJpegPackerHelper::SpliceHdrStream(sk_sp<SkData>& baseImage, sk_sp<Sk
         "SpliceHdrStream pack vivid/ISO metadata marker failed");
     std::vector<uint8_t> gainmapHdrMediaTypeInfo = PackHdrMediaTypeMarker(metadata);
     uint32_t gainmapSize = gainmapImage->size() + gainmapMetadataPack.size() +
-            gainmapISOMetadataPack.size() + gainmapHdrMediaTypeInfo.size();
-    std::vector<uint8_t> baseISOInfo = PackBaseISOMarker();
-    uint32_t baseVividApp8Size = GetBaseVividMarkerSize();
-    uint32_t baseMpfApp2Size = JpegMpfPacker::GetMpfMarkerSize(
-        depthImage != nullptr ? JPEG_IMAGE_NUM_THREE : JPEG_IMAGE_NUM_TWO); // 3 images: base + gainmap + depth
-    uint32_t baseSize = baseImage->size() + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
-    uint32_t allAppSize = offset + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
-    cond = (offset > baseSize || allAppSize > baseSize);
-    CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_ENCODE_FAILED);
-    std::vector<uint8_t> baseVividInfo = PackBaseVividMarker(baseSize, offset, allAppSize);
-
-    // MPF entry offsets are relative to the TIFF base (after FF E2 + length + "MPF\0")
-    // per CIPA DC-007 (MPF specification).
-    uint32_t depthSize = depthImage != nullptr ? static_cast<uint32_t>(depthImage->size()) : 0;
-    std::vector<uint8_t> mpfInfo = PackBaseMpfMarker(baseSize, gainmapSize, offset + baseVividApp8Size, depthSize);
-    cond = (mpfInfo.empty());
-    CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_ENCODE_FAILED);
-
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseVividInfo.data(), baseVividInfo.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write baseVividInfo failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(mpfInfo.data(), mpfInfo.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write mpfInfo failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseISOInfo.data(), baseISOInfo.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write baseISOInfo failed");
-    const uint8_t* baseBytes = reinterpret_cast<const uint8_t*>(baseImage->data());
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseBytes + offset, baseImage->size() - offset),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write base image failed");
-
-    // write gainmap
-    const uint8_t* gainmapBytes = reinterpret_cast<const uint8_t*>(gainmapImage->data());
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes, JPEG_MARKER_TAG_SIZE),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmap SOI failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapISOMetadataPack.data(), gainmapISOMetadataPack.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapISO failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapMetadataPack.data(), gainmapMetadataPack.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapMetadata failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapHdrMediaTypeInfo.data(), gainmapHdrMediaTypeInfo.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapMediaType failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes + JPEG_MARKER_TAG_SIZE,
-        gainmapImage->size() - JPEG_MARKER_TAG_SIZE),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmap image failed");
-
-    // write depth (if present)
+        gainmapISOMetadataPack.size() + gainmapHdrMediaTypeInfo.size();
+    uint32_t ret = WriteBaseImageBlock(baseImage, offset, gainmapSize, depthImage, output);
+    CHECK_ERROR_RETURN_RET(ret != SUCCESS, ret);
+    ret = WriteGainmapImageBlock(gainmapImage, gainmapISOMetadataPack, gainmapMetadataPack,
+        gainmapHdrMediaTypeInfo, output);
+    CHECK_ERROR_RETURN_RET(ret != SUCCESS, ret);
     if (depthImage != nullptr) {
         const uint8_t* depthBytes = reinterpret_cast<const uint8_t*>(depthImage->data());
         CHECK_ERROR_RETURN_RET_LOG(!output.write(depthBytes, depthImage->size()),

@@ -79,52 +79,55 @@ void ImageFwkExtManager::UnloadExtNativeSo()
 #endif
 }
 
+bool ImageFwkExtManager::ResolveExtNativeSymbols(void* handle)
+{
+    // All symbols are resolved into locals first: other callers read the entry points without the load
+    // lock and treat "non-null" as "library is loaded", so publishing a partial set would let them call
+    // into a library that the failure path then unloads.
+    DoHardWareEncodeFunc doHardWareEncodeFunc =
+        reinterpret_cast<DoHardWareEncodeFunc>(dlsym(handle, "DoHardwareEncode"));
+    HevcSoftwareDecodeFunc hevcSoftwareDecodeFunc =
+        reinterpret_cast<HevcSoftwareDecodeFunc>(dlsym(handle, "HevcSoftwareDecode"));
+    DoHardwareEncodePictureFunc doHardwareEncodePictureFunc =
+        reinterpret_cast<DoHardwareEncodePictureFunc>(dlsym(handle, "DoHardwareEncodePicture"));
+    HeifsSoftwareDecodeFunc heifsSoftwareDecodeFunc =
+        reinterpret_cast<HeifsSoftwareDecodeFunc>(dlsym(handle, "HeifsSoftwareDecode"));
+    HeifsSoftwareCreateDecoderFunc heifsSoftwareCreateDecoderFunc =
+        reinterpret_cast<HeifsSoftwareCreateDecoderFunc>(dlsym(handle, "HeifsSoftwareCreateDecoder"));
+    HeifsSoftwareDeleteDecoderFunc heifsSoftwareDeleteDecoderFunc =
+        reinterpret_cast<HeifsSoftwareDeleteDecoderFunc>(dlsym(handle, "HeifsSoftwareDeleteDecoder"));
+    bool invalidSymbols = doHardWareEncodeFunc == nullptr || hevcSoftwareDecodeFunc == nullptr ||
+        doHardwareEncodePictureFunc == nullptr || heifsSoftwareDecodeFunc == nullptr ||
+        heifsSoftwareCreateDecoderFunc == nullptr || heifsSoftwareDeleteDecoderFunc == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(invalidSymbols, false, "image fwk ext native so dlsym falied");
+    doHardWareEncodeFunc_ = doHardWareEncodeFunc;
+    hevcSoftwareDecodeFunc_ = hevcSoftwareDecodeFunc;
+    doHardwareEncodePictureFunc_ = doHardwareEncodePictureFunc;
+    heifsSoftwareDecodeFunc_ = heifsSoftwareDecodeFunc;
+    heifsSoftwareCreateDecoderFunc_ = heifsSoftwareCreateDecoderFunc;
+    heifsSoftwareDeleteDecoderFunc_ = heifsSoftwareDeleteDecoderFunc;
+    return true;
+}
+
 bool ImageFwkExtManager::LoadImageFwkExtNativeSo()
 {
 #if !defined(_WIN32) && !defined(_APPLE)
     ImageFuncTimer imageFuncTimer(__func__);
-    // Serialize the lazy load: concurrent first callers would otherwise interleave dlopen/dlsym with
-    // the failure-path dlclose and publish an inconsistent handle or stale entry points.
     std::lock_guard<std::mutex> lock(loadMutex_);
-    if (!isImageFwkExtNativeSoOpened_) {
-        // Resolve every symbol into locals first and publish only after all of them succeeded: the
-        // entry points are read without this lock by other threads, which treat "non-null" as
-        // "library is loaded", so a partially published set would let them call a function of a
-        // library that the failure path then unloads.
-        void* handle = dlopen(IMAGE_FWK_EXT_NATIVE_SO.c_str(), RTLD_LAZY);
-        if (handle == nullptr) {
-            IMAGE_LOGE("%{public}s dlopen falied", IMAGE_FWK_EXT_NATIVE_SO.c_str());
-            return false;
-        }
-        DoHardWareEncodeFunc doHardWareEncodeFunc =
-            reinterpret_cast<DoHardWareEncodeFunc>(dlsym(handle, "DoHardwareEncode"));
-        HevcSoftwareDecodeFunc hevcSoftwareDecodeFunc =
-            reinterpret_cast<HevcSoftwareDecodeFunc>(dlsym(handle, "HevcSoftwareDecode"));
-        DoHardwareEncodePictureFunc doHardwareEncodePictureFunc =
-            reinterpret_cast<DoHardwareEncodePictureFunc>(dlsym(handle, "DoHardwareEncodePicture"));
-        HeifsSoftwareDecodeFunc heifsSoftwareDecodeFunc =
-            reinterpret_cast<HeifsSoftwareDecodeFunc>(dlsym(handle, "HeifsSoftwareDecode"));
-        HeifsSoftwareCreateDecoderFunc heifsSoftwareCreateDecoderFunc =
-            reinterpret_cast<HeifsSoftwareCreateDecoderFunc>(dlsym(handle, "HeifsSoftwareCreateDecoder"));
-        HeifsSoftwareDeleteDecoderFunc heifsSoftwareDeleteDecoderFunc =
-            reinterpret_cast<HeifsSoftwareDeleteDecoderFunc>(dlsym(handle, "HeifsSoftwareDeleteDecoder"));
-        bool invalidSymbols = doHardWareEncodeFunc == nullptr || hevcSoftwareDecodeFunc == nullptr ||
-            doHardwareEncodePictureFunc == nullptr || heifsSoftwareDecodeFunc == nullptr ||
-            heifsSoftwareCreateDecoderFunc == nullptr || heifsSoftwareDeleteDecoderFunc == nullptr;
-        if (invalidSymbols) {
-            IMAGE_LOGE("image fwk ext native so dlsym falied");
-            (void)dlclose(handle);
-            return false;
-        }
-        extNativeSoHandle_ = handle;
-        doHardWareEncodeFunc_ = doHardWareEncodeFunc;
-        hevcSoftwareDecodeFunc_ = hevcSoftwareDecodeFunc;
-        doHardwareEncodePictureFunc_ = doHardwareEncodePictureFunc;
-        heifsSoftwareDecodeFunc_ = heifsSoftwareDecodeFunc;
-        heifsSoftwareCreateDecoderFunc_ = heifsSoftwareCreateDecoderFunc;
-        heifsSoftwareDeleteDecoderFunc_ = heifsSoftwareDeleteDecoderFunc;
-        isImageFwkExtNativeSoOpened_ = true;
+    if (isImageFwkExtNativeSoOpened_) {
+        return true;
     }
+    void* handle = dlopen(IMAGE_FWK_EXT_NATIVE_SO.c_str(), RTLD_LAZY);
+    if (handle == nullptr) {
+        IMAGE_LOGE("%{public}s dlopen falied", IMAGE_FWK_EXT_NATIVE_SO.c_str());
+        return false;
+    }
+    if (!ResolveExtNativeSymbols(handle)) {
+        (void)dlclose(handle);
+        return false;
+    }
+    extNativeSoHandle_ = handle;
+    isImageFwkExtNativeSoOpened_ = true;
     return true;
 #else
     return false;
