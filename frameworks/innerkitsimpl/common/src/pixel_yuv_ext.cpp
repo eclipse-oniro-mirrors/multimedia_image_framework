@@ -33,8 +33,7 @@
 #include "image_log.h"
 #include "image_mdk_common.h"
 #include "image_system_properties.h"
-#if !defined(CROSS_PLATFORM) && !defined(_WIN32) && !defined(_APPLE) && \
-    !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+#if !(defined CROSS_PLATFORM || defined _WIN32 || defined _APPLE || defined IOS_PLATFORM || defined ANDROID_PLATFORM)
 #include "surface_buffer.h"
 #endif
 
@@ -162,8 +161,7 @@ void PixelYuvExt::scale(float xAxis, float yAxis, const AntiAliasingOption &opti
 
 static uint32_t GetScalePixelsSize(PixelYuvExt &pixelMap, uint32_t pixelsSize)
 {
-#if !defined(CROSS_PLATFORM) && !defined(_WIN32) && !defined(_APPLE) && \
-    !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+#if !(defined CROSS_PLATFORM || defined _WIN32 || defined _APPLE || defined IOS_PLATFORM || defined ANDROID_PLATFORM)
     if (pixelMap.GetAllocatorType() == AllocatorType::DMA_ALLOC) {
         SurfaceBuffer *sbBuffer = static_cast<SurfaceBuffer *>(pixelMap.GetFd());
         CHECK_ERROR_PRINT_LOG(sbBuffer == nullptr, "PixelYuvExt scale get SurfaceBuffer failed");

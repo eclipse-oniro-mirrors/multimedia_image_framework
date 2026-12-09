@@ -1167,8 +1167,7 @@ static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorTy
         return;
     }
 
-#if !defined(CROSS_PLATFORM) && !defined(_WIN32) && !defined(_APPLE) && \
-    !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+#if !(defined CROSS_PLATFORM || defined _WIN32 || defined _APPLE || defined IOS_PLATFORM || defined ANDROID_PLATFORM)
     if (allocType == AllocatorType::SHARE_MEM_ALLOC) {
         int *fd = static_cast<int *>(buffer.context);
         if (buffer.buffer != nullptr) {
