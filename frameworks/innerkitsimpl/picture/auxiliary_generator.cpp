@@ -88,8 +88,15 @@ static uint32_t SetAuxiliaryDecodeOption(std::unique_ptr<AbsImageDecoder> &decod
 
 static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorType allocType, PlImageBuffer &buffer)
 {
+    if (buffer.buffer == nullptr && buffer.context == nullptr) {
+        // Already released by another path: do not call the application free callback a second time.
+        return;
+    }
     if (func != nullptr) {
         func(buffer.buffer, buffer.context, buffer.bufferSize);
+        buffer.buffer = nullptr;
+        buffer.bufferSize = 0;
+        buffer.context = nullptr;
         return;
     }
 
@@ -101,25 +108,28 @@ static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorTy
         }
         if (fd != nullptr) {
             ::close(*fd);
+            // The decoders allocate this fd wrapper with new int32_t and pass freeFunc == nullptr, so
+            // releasing it here (as PixelMap::ReleaseSharedMemory and image_source do) is required.
+            delete fd;
         }
-        return;
     } else if (allocType == AllocatorType::DMA_ALLOC) {
         if (buffer.buffer != nullptr) {
             ImageUtils::SurfaceBuffer_Unreference(static_cast<SurfaceBuffer *>(buffer.context));
-            buffer.context = nullptr;
         }
     } else if (allocType == AllocatorType::HEAP_ALLOC) {
         if (buffer.buffer != nullptr) {
             free(buffer.buffer);
-            buffer.buffer = nullptr;
         }
     }
 #else
     if (buffer.buffer != nullptr) {
         free(buffer.buffer);
-        buffer.buffer = nullptr;
     }
 #endif
+    // Invalidate the released buffer so a second release path cannot munmap/close it again.
+    buffer.buffer = nullptr;
+    buffer.bufferSize = 0;
+    buffer.context = nullptr;
 }
 
 ImageInfo AuxiliaryGenerator::MakeImageInfo(const Size &size, PixelFormat format, AlphaType alphaType,
@@ -261,8 +271,13 @@ std::unique_ptr<PixelMap> AuxiliaryGenerator::CreatePixelMapByContext(DecodeCont
     ImageSource::ContextToAddrInfos(context, addrInfos);
     pixelMap->SetPixelsAddr(addrInfos.addr, addrInfos.context, addrInfos.size, addrInfos.type, addrInfos.func);
     TrySetYUVDataInfo(pixelMap);
-    CHECK_ERROR_RETURN_RET_LOG(!ResizeAuxPixelMap(pixelMap, context), nullptr,
-        "[ImageSource]Resize auxiliary pixelmap fail.");
+    if (!ResizeAuxPixelMap(pixelMap, context)) {
+        // Propagate the failure: callers gate on errorCode != SUCCESS and would otherwise keep
+        // running with a null pixel map.
+        errorCode = ERR_IMAGE_ADD_PIXEL_MAP_FAILED;
+        IMAGE_LOGE("[ImageSource]Resize auxiliary pixelmap fail.");
+        return nullptr;
+    }
 #ifdef IMAGE_COLORSPACE_FLAG
     if (context.hdrType > ImageHdrType::SDR) {
         pixelMap->InnerSetColorSpace(ColorManager::ColorSpace(context.grColorSpaceName));
@@ -375,8 +390,11 @@ std::shared_ptr<ImageMetadata> AuxiliaryGenerator::MakeFragmentMetadata(Rect fra
 static uint32_t DecodeHeifFragmentMetadata(std::unique_ptr<AbsImageDecoder> &extDecoder,
     std::unique_ptr<AuxiliaryPicture> &auxPicture)
 {
+    bool cond = (auxPicture == nullptr);
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_GET_DATA_ABNORMAL,
+        "DecodeHeifFragmentMetadata: AuxiliaryPicture is null");
     Rect fragmentRect;
-    bool cond = extDecoder->GetHeifFragmentMetadata(fragmentRect);
+    cond = extDecoder->GetHeifFragmentMetadata(fragmentRect);
     CHECK_ERROR_RETURN_RET_LOG(!cond, ERR_IMAGE_GET_DATA_ABNORMAL, "Heif parsing fragment metadata failed");
     auto fragmentMetadata = AuxiliaryGenerator::MakeFragmentMetadata(fragmentRect);
     auxPicture->SetMetadata(MetadataType::FRAGMENT, fragmentMetadata);
@@ -386,10 +404,13 @@ static uint32_t DecodeHeifFragmentMetadata(std::unique_ptr<AbsImageDecoder> &ext
 static uint32_t DecodeJpegFragmentMetadata(std::unique_ptr<InputDataStream> &auxStream,
     std::unique_ptr<AuxiliaryPicture> &auxPicture)
 {
+    bool cond = (auxPicture == nullptr);
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_GET_DATA_ABNORMAL,
+        "DecodeJpegFragmentMetadata: AuxiliaryPicture is null");
     uint8_t *data = auxStream->GetDataPtr();
     uint32_t size = auxStream->GetStreamSize();
     Rect fragmentRect;
-    bool cond = JpegMpfParser::ParsingFragmentMetadata(data, size, fragmentRect);
+    cond = JpegMpfParser::ParsingFragmentMetadata(data, size, fragmentRect);
     CHECK_ERROR_RETURN_RET_LOG(!cond, ERR_IMAGE_GET_DATA_ABNORMAL, "Jpeg parsing fragment metadata failed");
     auto fragmentMetadata = AuxiliaryGenerator::MakeFragmentMetadata(fragmentRect);
     auxPicture->SetMetadata(MetadataType::FRAGMENT, fragmentMetadata);
@@ -510,11 +531,19 @@ static std::unique_ptr<AuxiliaryPicture> GenerateAuxiliaryPicture(const MainPict
     CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "%{public}s CreatePixelMapByContext failed!", __func__);
     if (auxiliaryPictureDecodeInfo.type == AuxiliaryPictureType::DEPTH_IMAGE) {
         pixelMap = ConvertNv12ToY8(pixelMap);
-        CHECK_ERROR_RETURN_RET_LOG(pixelMap == nullptr, nullptr, "Convert depth IMAGE to Y8 failed");
+        if (pixelMap == nullptr) {
+            errorCode = ERR_IMAGE_ADD_PIXEL_MAP_FAILED;
+            IMAGE_LOGE("Convert depth IMAGE to Y8 failed");
+            return nullptr;
+        }
     }
     context.pixelFormat = pixelMap->GetPixelFormat();
     auto auxPicture = AuxiliaryPicture::Create(pixelMap, auxiliaryPictureDecodeInfo.type, context.outInfo.size);
-    CHECK_ERROR_RETURN_RET_LOG(!auxPicture, nullptr, "auxPicture is nullptr");
+    if (!auxPicture) {
+        errorCode = ERR_IMAGE_ADD_PIXEL_MAP_FAILED;
+        IMAGE_LOGE("auxPicture is nullptr");
+        return nullptr;
+    }
     auxPicture->SetAuxiliaryPictureInfo(MakeAuxiliaryPictureInfo(auxiliaryPictureDecodeInfo.type,
         context.outInfo.size, pixelMap->GetRowStride(), context.pixelFormat, context.outInfo.colorSpace));
     return auxPicture;

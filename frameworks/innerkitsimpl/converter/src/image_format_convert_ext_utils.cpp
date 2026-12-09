@@ -50,6 +50,7 @@ namespace OHOS {
 namespace Media {
 static bool I010ToP010(I010Info &i010, DestConvertParam &destParam)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     switch (destParam.format) {
         case PixelFormat::YCBCR_P010:
@@ -72,6 +73,7 @@ static bool I010ToP010(I010Info &i010, DestConvertParam &destParam)
 
 static bool I420ToI010(I420Info &i420, I010Info &i010)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     converter.I420ToI010(i420.I420Y, i420.yStride, i420.I420U, i420.uStride, i420.I420V, i420.vStride,
         i010.I010Y, i010.yStride, i010.I010U, i010.uStride, i010.I010V, i010.vStride,
@@ -81,6 +83,7 @@ static bool I420ToI010(I420Info &i420, I010Info &i010)
 
 static bool RGBToI420(SrcConvertParam &srcParam, I420Info &i420)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     switch (srcParam.format) {
         case PixelFormat::RGB_888:
@@ -107,6 +110,7 @@ static bool RGBToI420(SrcConvertParam &srcParam, I420Info &i420)
 
 static bool I420ToYuv(I420Info &i420, DestConvertParam &destParam)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     switch (destParam.format) {
         case PixelFormat::NV12:
@@ -146,6 +150,7 @@ static void RGBToYuvParam(const RGBDataInfo &rgbInfo, SrcConvertParam &srcParam,
 
 static bool YuvToI420(SrcConvertParam &srcParam, I420Info &i420)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     switch (srcParam.format) {
         case PixelFormat::NV12:
@@ -195,6 +200,7 @@ static OHOS::OpenSourceLibyuv::YuvConstants GetYuvConstantFromParam(const DestCo
 
 static bool I420ToRGB(I420Info &i420, DestConvertParam &destParam, [[maybe_unused]]ColorSpace colorSpace)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     switch (destParam.format) {
         case PixelFormat::RGBA_8888:
@@ -310,6 +316,7 @@ static bool YuvTo420ToRGB(const uint8_t *srcBuffer, const YUVDataInfo &yuvInfo, 
 
 static bool YuvToRGBConverter(SrcConvertParam &srcParam, DestConvertParam &destParam)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     if (srcParam.format == PixelFormat::NV21) {
         switch (destParam.format) {
@@ -373,7 +380,10 @@ static bool I010Param(I010Info &i010Info)
     CHECK_ERROR_RETURN_RET_LOG(overflow, false, "I010 buffer size overflow!");
     size_t i010BufferSize = static_cast<size_t>(i010Info.yStride) * i010Info.height +
         static_cast<size_t>(i010Info.uStride) * i010Info.uvHeight * NUM_2;
-    bool cond = i010BufferSize <= NUM_0 || i010BufferSize > PIXEL_MAP_MAX_RAM_SIZE;
+    // i010BufferSize counts uint16_t elements while PIXEL_MAP_MAX_RAM_SIZE is a byte budget: keep the
+    // actual heap footprint (elements * 2 bytes) inside the limit instead of allowing 2x overshoot.
+    bool cond = i010BufferSize <= NUM_0 ||
+        i010BufferSize > static_cast<size_t>(PIXEL_MAP_MAX_RAM_SIZE) / sizeof(uint16_t);
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "Invalid destination buffer size calculation!");
     uint16_t *i010Buffer = new (std::nothrow) uint16_t[i010BufferSize];
     CHECK_ERROR_RETURN_RET_LOG(i010Buffer == nullptr, false, "apply space for I420 buffer failed!");
@@ -462,6 +472,7 @@ static bool RGBToI420ToI010ToP010(const uint8_t *srcBuffer, const RGBDataInfo &r
 static bool RGB10ToI420ToYuv(SrcConvertParam &srcParam, DestConvertParam &midParam,
                              I420Info &i420, DestConvertParam &destParam)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     switch (destParam.format) {
         case PixelFormat::NV12:
@@ -546,6 +557,7 @@ static bool RGB10ToRGBToI420ToYuv(const uint8_t *srcBuffer, const RGBDataInfo &r
 
 static bool I010ToRGB10(I010Info &i010, DestConvertParam &destParam)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     OHOS::OpenSourceLibyuv::YuvConstants yuvConstants = GetYuvConstantFromParam(destParam);
     bool ret = converter.U010VUToAB30(i010.I010Y, i010.yStride, i010.I010U, i010.uStride, i010.I010V, i010.vStride,
@@ -696,6 +708,7 @@ static bool YuvToI420ToI010ToP010(const uint8_t *srcBuffer, const YUVDataInfo &y
 
 static bool P010ToI010(SrcConvertParam &srcParam, I010Info &i010)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     switch (srcParam.format) {
         case PixelFormat::YCBCR_P010:
@@ -753,6 +766,7 @@ static bool YuvP010ToI420ToYuvParam(const YUVDataInfo &yuvInfo, SrcConvertParam 
 
 static bool I010ToI420(I010Info &i010, I420Info &i420)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto &converter = ConverterHandle::GetInstance().GetHandle();
     converter.I010ToI420(i010.I010Y, i010.yStride, i010.I010U, i010.uStride, i010.I010V, i010.vStride,
         i420.I420Y, i420.yStride, i420.I420U, i420.uStride, i420.I420V, i420.vStride,
@@ -903,7 +917,9 @@ static bool P010ToI010ToRGB10Param(const YUVDataInfo &yuvInfo, SrcConvertParam &
     CHECK_ERROR_RETURN_RET_LOG(overflow, false, "I010 buffer size overflow!");
     size_t i010BufferSize = static_cast<size_t>(i010Info.yStride) * i010Info.height +
         static_cast<size_t>(i010Info.uStride) * i010Info.uvHeight * NUM_2;
-    cond = i010BufferSize <= NUM_0 || i010BufferSize > PIXEL_MAP_MAX_RAM_SIZE;
+    // Element count vs byte budget: see I010Param above.
+    cond = i010BufferSize <= NUM_0 ||
+        i010BufferSize > static_cast<size_t>(PIXEL_MAP_MAX_RAM_SIZE) / sizeof(uint16_t);
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "Invalid destination buffer size calculation!");
     uint16_t *i010Buffer = new (std::nothrow) uint16_t[i010BufferSize];
     CHECK_ERROR_RETURN_RET_LOG(i010Buffer == nullptr, false, "apply space for I420 buffer failed!");

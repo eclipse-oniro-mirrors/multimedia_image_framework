@@ -44,7 +44,9 @@ ani_object ImageSourceTaiheAni::CreateEtsImageSource(ani_env *env, std::shared_p
         return nullptr;
     }
 
-    imageSourceAni.release();
+    // The consumer (ImageSourceImpl(int64_t)) copies nativeImgSrc and keeps no reference to this
+    // wrapper, so the unique_ptr keeps ownership and frees it at scope exit. Releasing it here would
+    // leak the wrapper (and its shared_ptr copy) on every successful call.
     return reinterpret_cast<ani_object>(imageSourceObj);
 }
 

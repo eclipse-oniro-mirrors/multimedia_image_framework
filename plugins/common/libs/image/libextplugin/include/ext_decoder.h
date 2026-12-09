@@ -16,7 +16,9 @@
 #ifndef PLUGINS_COMMON_LIBS_IMAGE_LIBEXTPLUGIN_INCLUDE_EXT_DECODER_H
 #define PLUGINS_COMMON_LIBS_IMAGE_LIBEXTPLUGIN_INCLUDE_EXT_DECODER_H
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 #include "abs_image_decoder.h"
@@ -250,8 +252,11 @@ private:
     uint8_t *gifCache_ = nullptr;
     int gifCacheIndex_ = 0;
     FrameCacheInfo frameCacheInfo_ = {0, 0, 0, 0};
-    bool gifMetadataParsed_ = false;
-    bool gifHasGlobalColorMap_ = false;
+    // Written by the metadata query path and read by the decode path on another thread. The flag is
+    // atomic for lock-free readers; gifParseMutex_ serializes the lazy parse itself (check-then-act).
+    std::mutex gifParseMutex_;
+    std::atomic<bool> gifMetadataParsed_ {false};
+    std::atomic<bool> gifHasGlobalColorMap_ {false};
     uint32_t heifParseErr_ = 0;
     std::shared_ptr<Media::PixelMap> reusePixelmap_ = nullptr;
     OHOS::Media::Rect desiredRegion_ = {0, 0, 0, 0};

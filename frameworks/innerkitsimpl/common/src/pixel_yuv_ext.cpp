@@ -196,7 +196,13 @@ uint32_t PixelYuvExt::Scale(float xAxis, float yAxis, AntiAliasingOption option)
                             imageInfo.size.width, imageInfo.size.height,
                             imageInfo.pixelFormat, yuvDataInfo, pixelsSize};
 
-    PixelYuvExtUtils::ScaleYuv420(xAxis, yAxis, option, yuvInfo, data_, dst, dstStrides);
+    bool scaled = PixelYuvExtUtils::ScaleYuv420(xAxis, yAxis, option, yuvInfo, data_, dst, dstStrides);
+    if (!scaled) {
+        // Same cleanup as the rotate/flip failure paths: the target memory is not handed to the map.
+        m->Release();
+        IMAGE_LOGE("PixelYuvExt scale failed");
+        return ERR_IMAGE_INIT_ABNORMAL;
+    }
     SetPixelsAddr(reinterpret_cast<void *>(dst), m->extend.data, m->data.size, m->GetType(), nullptr);
     imageInfo.size.width = dstW;
     imageInfo.size.height = dstH;
@@ -252,7 +258,13 @@ uint32_t PixelYuvExt::Scale(int32_t dstW, int32_t dstH, AntiAliasingOption optio
     YuvImageInfo yuvInfo = {PixelYuvUtils::ConvertFormat(imageInfo.pixelFormat),
                             imageInfo.size.width, imageInfo.size.height,
                             imageInfo.pixelFormat, yuvDataInfo, pixelsSize};
-    PixelYuvExtUtils::ScaleYuv420(dstW, dstH, option, yuvInfo, data_, dst, dstStrides);
+    bool scaled = PixelYuvExtUtils::ScaleYuv420(dstW, dstH, option, yuvInfo, data_, dst, dstStrides);
+    if (!scaled) {
+        // Same cleanup as the rotate/flip failure paths: the target memory is not handed to the map.
+        m->Release();
+        IMAGE_LOGE("PixelYuvExt scale failed");
+        return ERR_IMAGE_INIT_ABNORMAL;
+    }
     SetPixelsAddr(reinterpret_cast<void *>(dst), m->extend.data, m->data.size, m->GetType(), nullptr);
     imageInfo.size.width = dstW;
     imageInfo.size.height = dstH;

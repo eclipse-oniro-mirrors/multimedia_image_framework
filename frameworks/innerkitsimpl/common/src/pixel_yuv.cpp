@@ -908,7 +908,11 @@ uint32_t PixelYuv::Translate(float xAxis, float yAxis)
 
 uint32_t PixelYuv::ReadPixel(const Position &pos, uint32_t &dst)
 {
-    if (pos.x < 0 || pos.y < 0) {
+    // The base class PixelMap::ReadPixel also rejects coordinates beyond the image, this override must
+    // keep that upper bound or the read indexes arbitrary memory past the buffer.
+    bool outOfRange = pos.x >= static_cast<int32_t>(imageInfo_.size.width) ||
+        pos.y >= static_cast<int32_t>(imageInfo_.size.height);
+    if (pos.x < 0 || pos.y < 0 || outOfRange) {
         IMAGE_LOGE("read pixel by pos input invalid exception. [x(%{public}d), y(%{public}d)]", pos.x, pos.y);
         return ERR_IMAGE_INVALID_PARAMETER;
     }
@@ -935,7 +939,9 @@ bool PixelYuv::WritePixels(const uint32_t &color)
 
 uint32_t PixelYuv::WritePixel(const Position &pos, const uint32_t &color)
 {
-    if (!IsYuvFormat() || (pos.x < 0 || pos.y < 0)) {
+    bool outOfRange = pos.x >= static_cast<int32_t>(imageInfo_.size.width) ||
+        pos.y >= static_cast<int32_t>(imageInfo_.size.height);
+    if (!IsYuvFormat() || pos.x < 0 || pos.y < 0 || outOfRange) {
         IMAGE_LOGE("write pixel by pos but input position is invalid. [x(%{public}d), y(%{public}d)]", pos.x, pos.y);
         return ERR_IMAGE_INVALID_PARAMETER;
     }

@@ -14,6 +14,7 @@
  */
 
 #include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <regex>
 #include <string_view>
@@ -893,6 +894,8 @@ void ExifMetadatFormatter::InitValueTemplateConfig()
 }
 
 const size_t DECIMAL_BASE = 10;
+// A 32-bit EXIF rational denominator holds at most 1e9, so clamp the fractional digits to 9.
+const size_t MAX_DECIMAL_DIGITS = 9;
 const std::string COMMA_REGEX("\\,"), COLON_REGEX("\\:"), DOT_REGEX("\\.");
 const std::set<std::string> UINT16_KEYS = {
     "ImageLength", "ImageWidth", "ISOSpeedRatings", "ISOSpeedRatings",
@@ -1043,19 +1046,30 @@ std::string ExifMetadatFormatter::GetFractionFromStr(const std::string &decimal,
         return "";
     }
 
-    int numerator = decPart * pow(DECIMAL_BASE, decimal.length() - decimal.find(".") - 1);
-    int denominator = pow(DECIMAL_BASE, decimal.length() - decimal.find(".") - 1);
+    const size_t dotPos = decimal.find(".");
+    // The fractional digit count is derived from an untrusted value string: pow(DECIMAL_BASE, digits)
+    // is narrowed to int and padded by the value itself, so bound it before narrowing (1e9 fits int32).
+    const size_t rawDigits = (dotPos == std::string::npos) ? 0 : decimal.length() - dotPos - 1;
+    const size_t scaleDigits = (rawDigits > MAX_DECIMAL_DIGITS) ? MAX_DECIMAL_DIGITS : rawDigits;
+    const double scale = pow(static_cast<double>(DECIMAL_BASE), static_cast<double>(scaleDigits));
+    int numerator = static_cast<int>(std::llround(decPart * scale));
+    int denominator = static_cast<int>(scale);
 
     int gcdVal = ExifMetadatFormatter::Gcd(numerator, denominator);
-    if (gcdVal == 0) {
-        return std::to_string(numerator + intPart * denominator) + "/" + std::to_string(denominator);
+    if (gcdVal != 0) {
+        numerator /= gcdVal;
+        denominator /= gcdVal;
     }
-    numerator /= gcdVal;
-    denominator /= gcdVal;
-
-    numerator += intPart * denominator;
-
-    return std::to_string(numerator) + "/" + std::to_string(denominator);
+    // intPart * denominator can overflow int32 for externally supplied values (e.g. 2147483647.5);
+    // compute in 64 bits and report out of range instead of overflowing.
+    int64_t fraction = static_cast<int64_t>(numerator) + static_cast<int64_t>(intPart) * denominator;
+    bool overflowed = fraction < INT32_MIN || fraction > INT32_MAX;
+    if (overflowed) {
+        IMAGE_LOGE("%{public}s failed, fraction out of 32-bit range", __func__);
+        isOutRange = true;
+        return "";
+    }
+    return std::to_string(fraction) + "/" + std::to_string(denominator);
 }
 
 // convert decimal to rational format. For example 2.5 -> 5/2

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <new>
 #include <sstream>
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
 #include <sys/ioctl.h>
@@ -466,6 +467,14 @@ uint32_t ExtDecoder::UpdateHeifYuvDataInfo(DecodeContext &context, SkImageInfo &
     } else {
         uint32_t uvPlaneIndex = (context.info.pixelFormat == PixelFormat::NV12 ||
                 context.info.pixelFormat == PixelFormat::YCBCR_P010) ? NUM_1 : NUM_2;
+        // The UV plane index is derived from the pixel format while planeCount comes from the HDI
+        // driver, so only indices the driver actually filled may be read. A two-plane interleaved
+        // layout always carries UV in plane 1, whatever the format is named.
+        if (uvPlaneIndex >= planes->planeCount) {
+            IMAGE_LOGW("heif yuv decode, uv plane index %{public}u exceeds planeCount %{public}u, use plane 1",
+                uvPlaneIndex, static_cast<uint32_t>(planes->planeCount));
+            uvPlaneIndex = NUM_1;
+        }
         if (IsHeifRegionDecode()) {
             context.yuvInfo.imageSize = { heifGridRegionInfo_.colCount * static_cast<int32_t>(gridTileWidth) -
                 heifGridRegionInfo_.widthPadding,
@@ -561,8 +570,11 @@ void ExtDecoder::Reset()
     dstSubset_ = SkIRect::MakeEmpty();
     info_.reset();
     rawEncodedFormat_.clear();
-    gifMetadataParsed_ = false;
-    gifHasGlobalColorMap_ = false;
+    {
+        std::lock_guard<std::mutex> parseLock(gifParseMutex_);
+        gifMetadataParsed_ = false;
+        gifHasGlobalColorMap_ = false;
+    }
 }
 
 static inline float Max(float a, float b)
@@ -1159,8 +1171,16 @@ static void UpdateContextYuvInfo(DecodeContext &context, DestConvertInfo &destIn
 
 static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorType allocType, PlImageBuffer &buffer)
 {
+    if (buffer.buffer == nullptr && buffer.context == nullptr) {
+        // Already released by another path: do not call the application free callback a second time.
+        return;
+    }
     if (func != nullptr) {
         func(buffer.buffer, buffer.context, buffer.bufferSize);
+        // Invalidate as well: callers may hand the same context to another release path afterwards.
+        buffer.buffer = nullptr;
+        buffer.bufferSize = 0;
+        buffer.context = nullptr;
         return;
     }
 
@@ -1172,25 +1192,29 @@ static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorTy
         }
         if (fd != nullptr) {
             ::close(*fd);
+            // The fd wrapper is allocated by ShareMemAlloc (make_unique<int32_t>) and released
+            // here, otherwise every internal free path leaks it.
+            delete fd;
         }
-        return;
     } else if (allocType == AllocatorType::DMA_ALLOC) {
         if (buffer.buffer != nullptr) {
             ImageUtils::SurfaceBuffer_Unreference(static_cast<SurfaceBuffer *>(buffer.context));
-            buffer.context = nullptr;
         }
     } else if (allocType == AllocatorType::HEAP_ALLOC) {
         if (buffer.buffer != nullptr) {
             free(buffer.buffer);
-            buffer.buffer = nullptr;
         }
     }
 #else
     if (buffer.buffer != nullptr) {
         free(buffer.buffer);
-        buffer.buffer = nullptr;
     }
 #endif
+    // Invalidate the released buffer so a failure path returning the context cannot hand a
+    // dangling mapping/fd to the framework for a second release.
+    buffer.buffer = nullptr;
+    buffer.bufferSize = 0;
+    buffer.context = nullptr;
 }
 
 static void ResetProgressiveBuffer(DecodeContext &context)
@@ -2291,7 +2315,13 @@ uint32_t ExtDecoder::Decode(uint32_t index, DecodeContext &context)
     uint8_t *dstBuffer = nullptr;
     std::unique_ptr<uint8_t[]> tmpBuffer;
     if (dstInfo_.colorType() == SkColorType::kRGB_888x_SkColorType) {
-        tmpBuffer = make_unique<uint8_t[]>(byteCount);
+        bool invalidTmpBufferSize = byteCount == 0 || byteCount > static_cast<uint64_t>(PIXEL_MAP_MAX_RAM_SIZE);
+        CHECK_ERROR_RETURN_RET_LOG(invalidTmpBufferSize, ERR_IMAGE_TOO_LARGE,
+            "%{public}s invalid tmp buffer byteCount: %{public}llu", __func__,
+            static_cast<unsigned long long>(byteCount));
+        // Use nothrow new so the nullptr check below is effective: a throwing allocation would
+        // escape the plugin boundary as std::bad_alloc and abort the caller process.
+        tmpBuffer = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[byteCount]);
         if (tmpBuffer == nullptr) {
             IMAGE_LOGE("Make unique pointer failed, byteCount: %{public}llu",
                 static_cast<unsigned long long>(byteCount));
@@ -3033,8 +3063,10 @@ bool ExtDecoder::MakeCr3PreviewStream()
     uint32_t offset = static_cast<uint32_t>(previewInfo.fileOffset);
     cond = ImageUtils::HasOverflowed(offset, previewInfo.size) || offset + previewInfo.size > buffer.dataSize;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "%{public}s invalid preview image info", __func__);
+    // Copy the preview bytes: the peeked buffer is owned by the source stream and is released on the
+    // next Read/Peek (IstreamSourceStream) or with the stream object, while previewStream_ outlives it.
     previewStream_ =
-        BufferSourceStream::CreateSourceStream((buffer.inputStreamBuffer + offset), previewInfo.size, true);
+        BufferSourceStream::CreateSourceStream((buffer.inputStreamBuffer + offset), previewInfo.size, false);
     return previewStream_ != nullptr;
 }
 
@@ -3208,8 +3240,11 @@ SkColorType ExtDecoder::ConvertToColorType(PixelFormat format, PixelFormat &outp
 #ifdef IMAGE_COLORSPACE_FLAG
 static uint32_t u8ToU32(const uint8_t* p)
 {
-    return (p[OFFSET_0] << SHIFT_BITS_24) | (p[OFFSET_1] << SHIFT_BITS_16) |
-        (p[OFFSET_2] << SHIFT_BITS_8) | p[OFFSET_3];
+    // Compose in the unsigned domain: (int)p[OFFSET_0] << SHIFT_BITS_24 is undefined for >= 0x80 and
+    // the ICC tag bytes come from untrusted image data.
+    return (static_cast<uint32_t>(p[OFFSET_0]) << SHIFT_BITS_24) |
+        (static_cast<uint32_t>(p[OFFSET_1]) << SHIFT_BITS_16) |
+        (static_cast<uint32_t>(p[OFFSET_2]) << SHIFT_BITS_8) | static_cast<uint32_t>(p[OFFSET_3]);
 }
 
 struct ICCTag {
@@ -3547,7 +3582,11 @@ uint32_t ExtDecoder::ParseGifMetadata()
         codec_->getEncodedFormat() != SkEncodedImageFormat::kGIF;
     CHECK_ERROR_RETURN_RET(invalidGifMetadata, ERR_MEDIA_INVALID_PARAM);
 
-    CHECK_INFO_RETURN_RET_LOG(gifMetadataParsed_, SUCCESS, "[ParseGifMetadata] GIF metadata already parsed");
+    // The parse rewinds and reads the shared stream, so the check-then-act must be serialized: the
+    // atomic flag alone only tells other threads that the result is available.
+    std::lock_guard<std::mutex> parseLock(gifParseMutex_);
+    CHECK_INFO_RETURN_RET_LOG(gifMetadataParsed_.load(), SUCCESS,
+        "[ParseGifMetadata] GIF metadata already parsed");
     std::vector<uint8_t> gifData(GIF_HEADER_AND_SCREEN_SIZE);
     uint32_t ret = ReadGifHeaderAndPalette(stream_, gifData);
     CHECK_ERROR_RETURN_RET(ret != SUCCESS, ret);
@@ -3561,7 +3600,8 @@ uint32_t ExtDecoder::ParseGifMetadata()
     uint8_t packed = data[lsdPackedFieldsOffset];
     gifHasGlobalColorMap_ = (packed & 0x80) != 0;
     gifMetadataParsed_ = true;
-    IMAGE_LOGD("[ParseGifMetadata] hasGlobalColorMap=%{public}d", gifHasGlobalColorMap_);
+    IMAGE_LOGD("[ParseGifMetadata] hasGlobalColorMap=%{public}d",
+        static_cast<int32_t>(gifHasGlobalColorMap_.load()));
     return SUCCESS;
 }
 
@@ -3645,7 +3685,7 @@ uint32_t ExtDecoder::GetGifHasGlobalColorMapInt(int32_t &value)
     CHECK_ERROR_RETURN_RET(invalidGifCodec, ERR_MEDIA_INVALID_PARAM);
     uint32_t parseRet = ParseGifMetadata();
     CHECK_ERROR_RETURN_RET(parseRet != SUCCESS, parseRet);
-    value = gifHasGlobalColorMap_ ? 1 : 0;
+    value = gifHasGlobalColorMap_.load() ? 1 : 0;
     return SUCCESS;
 }
 
@@ -3757,7 +3797,9 @@ void ExtDecoder::MakeRawPreviewStream(uint32_t offset, uint32_t length)
     stream_->Seek(savedPosition);
     CHECK_ERROR_RETURN(!cond);
 
-    previewStream_ = BufferSourceStream::CreateSourceStream(outData.inputStreamBuffer, outData.dataSize, true);
+    // Copy the preview bytes: the peeked buffer is owned by the source stream (IstreamSourceStream
+    // frees it on the next Read/Peek) and previewStream_ must not borrow a buffer with that lifetime.
+    previewStream_ = BufferSourceStream::CreateSourceStream(outData.inputStreamBuffer, outData.dataSize, false);
     if (previewStream_ != nullptr) {
         IMAGE_LOGD("Get Jpeg stream succeed, offset: %{public}u, length: %{public}u", offset, length);
     }
@@ -4508,10 +4550,12 @@ void ExtDecoder::SetHeifParseError()
 
     size_t fileLength = stream_->GetStreamSize();
     if (fileLength <= 0) {
+        stream_->Seek(originOffset);
         return;
     }
     uint8_t *fileMem = reinterpret_cast<uint8_t*>(malloc(fileLength));
     if (fileMem == nullptr) {
+        stream_->Seek(originOffset);
         return;
     }
     readRet = stream_->Read(fileLength, fileMem, fileLength, readSize);

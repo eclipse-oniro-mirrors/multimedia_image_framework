@@ -13,6 +13,8 @@
  * limitations under the License.
  */
 
+#include <mutex>
+
 #include "image_creator_manager.h"
 #include "image_creator_taihe.h"
 #include "image_log.h"
@@ -106,21 +108,31 @@ bool ImageCreatorImpl::AniSendEvent(const std::function<void()> cb, std::string 
         return false;
     }
 
-    if (!mainHandler_) {
-        std::shared_ptr<OHOS::AppExecFwk::EventRunner> runner = OHOS::AppExecFwk::EventRunner::GetMainEventRunner();
-        if (!runner) {
-            IMAGE_LOGE("%{public}s EventRunner is nullptr", __func__);
-            return false;
+    // mainHandler_ is a process-wide static created lazily from surface buffer release threads, so the
+    // check-then-assign must be serialized: concurrent writers on the same shared_ptr object can tear
+    // the control-block pointer and double free it.
+    static std::mutex handlerMutex;
+    std::shared_ptr<OHOS::AppExecFwk::EventHandler> handler;
+    {
+        std::lock_guard<std::mutex> lock(handlerMutex);
+        if (mainHandler_ == nullptr) {
+            std::shared_ptr<OHOS::AppExecFwk::EventRunner> runner =
+                OHOS::AppExecFwk::EventRunner::GetMainEventRunner();
+            if (!runner) {
+                IMAGE_LOGE("%{public}s EventRunner is nullptr", __func__);
+                return false;
+            }
+            mainHandler_ = std::make_shared<OHOS::AppExecFwk::EventHandler>(runner);
         }
-        mainHandler_ = std::make_shared<OHOS::AppExecFwk::EventHandler>(runner);
+        handler = mainHandler_;
     }
 
-    if (mainHandler_ == nullptr) {
+    if (handler == nullptr) {
         IMAGE_LOGE("%{public}s mainHandler_ is still nullptr", __func__);
         return false;
     }
 
-    if (!mainHandler_->PostTask(cb, name, 0, OHOS::AppExecFwk::EventQueue::Priority::IMMEDIATE, {})) {
+    if (!handler->PostTask(cb, name, 0, OHOS::AppExecFwk::EventQueue::Priority::IMMEDIATE, {})) {
         IMAGE_LOGE("%{public}s PostTask failed", __func__);
         return false;
     }
@@ -129,10 +141,8 @@ bool ImageCreatorImpl::AniSendEvent(const std::function<void()> cb, std::string 
 
 static void DoCallBack(std::shared_ptr<ImageCreatorTaiheContext> &context)
 {
-    auto localContext = std::make_unique<std::shared_ptr<ImageCreatorTaiheContext>>(context);
     if (context == nullptr) {
-        IMAGE_LOGE("%{public}s, localContext is nullptr", __func__);
-        localContext.release();
+        IMAGE_LOGE("%{public}s, context is nullptr", __func__);
         return;
     }
 
@@ -140,7 +150,6 @@ static void DoCallBack(std::shared_ptr<ImageCreatorTaiheContext> &context)
         std::reinterpret_pointer_cast<taihe::callback<void(uintptr_t, uintptr_t)>>(context->taiheCallback);
     ani_object err = ImageTaiheUtils::ToBusinessError(taihe::get_env(), 0, "Callback is OK");
     (*cacheCallback)(reinterpret_cast<uintptr_t>(err), ImageTaiheUtils::GetUndefinedPtr(taihe::get_env()));
-    localContext.release();
 }
 
 void ImageCreatorImpl::OnProcessSendEvent(std::shared_ptr<ImageCreatorTaiheContext> &context)
@@ -222,7 +231,9 @@ void ImageCreatorImpl::QueueImageSync(weak::Image image)
         }
 
         if (OHOS::Media::SUCCESS != imageNative->CombineYUVComponents()) {
-            IMAGE_LOGE("QueueImage try to combine componests");
+            IMAGE_LOGE("QueueImage try to combine components failed");
+            context->status = OHOS::Media::ERR_IMAGE_INIT_ABNORMAL;
+            return std::monostate{};
         }
         imageCreatorNative->QueueNativeImage(imageNative);
         context->status = OHOS::Media::SUCCESS;
@@ -403,6 +414,21 @@ void ImageCreatorImpl::OffImageRelease(::taihe::optional_view<::taihe::callback<
 
 ImageCreator CreateImageCreator(Size const& size, ImageFormat format, int32_t capacity)
 {
+    // The kit layer is the trust boundary for the native creator: zero/negative dimensions and a
+    // negative capacity would otherwise be forwarded as-is and wrap when converted to unsigned
+    // (SetQueueSize) or drive absurd graphics allocations. The media layer does no validation.
+    constexpr int32_t MAX_DIMENSION = 8192;
+    constexpr int32_t MAX_CAPACITY = 8;
+    bool invalidSize = size.width <= 0 || size.width > MAX_DIMENSION ||
+        size.height <= 0 || size.height > MAX_DIMENSION;
+    bool invalidCapacity = capacity <= 0 || capacity > MAX_CAPACITY;
+    if (invalidSize || invalidCapacity) {
+        IMAGE_LOGE("%{public}s invalid size %{public}d-%{public}d or capacity %{public}d", __func__,
+            size.width, size.height, capacity);
+        ImageTaiheUtils::ThrowExceptionError(OHOS::Media::COMMON_ERR_INVALID_PARAMETER,
+            "Invalid size or capacity");
+        return make_holder<ImageCreatorImpl, ImageCreator>(std::shared_ptr<OHOS::Media::ImageCreator>());
+    }
     int width = size.width;
     int height = size.height;
     auto imageCreator = OHOS::Media::ImageCreator::CreateImageCreator(width, height, format.get_value(), capacity);

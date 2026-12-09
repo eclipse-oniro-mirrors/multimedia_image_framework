@@ -501,6 +501,13 @@ bool JpegHardwareDecoder::PrepareInputData(SkCodec *codec, ImagePlugin::InputDat
         JPEG_HW_LOGE("failed to get jpeg compress info or invalid input stream");
         return false;
     }
+    // The decoder instance is reused across images (ExtDecoder caches hwDecoderPtr_) and the assemble
+    // steps append with emplace_back, so the per-image tables must be reset: otherwise entries
+    // accumulate and the stale tables of previous images are shipped to the codec driver.
+    decodeInfo_.compInfo.clear();
+    decodeInfo_.dcHuffTbl.clear();
+    decodeInfo_.acHuffTbl.clear();
+    decodeInfo_.quantTbl.clear();
     bool ret = AssembleJpegImgHeader(jpegCompressInfo);
     ret = ret && CopySrcImgToDecodeInputBuffer(srcStream);
     return ret;

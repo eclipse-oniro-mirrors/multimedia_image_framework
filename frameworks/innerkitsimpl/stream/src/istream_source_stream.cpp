@@ -61,6 +61,7 @@ std::unique_ptr<IstreamSourceStream> IstreamSourceStream::CreateSourceStream(uni
 
 bool IstreamSourceStream::Read(uint32_t desiredSize, DataStreamBuffer &outData)
 {
+    std::lock_guard<std::recursive_mutex> streamLock(streamMutex_);
     if (desiredSize == 0) {
         IMAGE_LOGE("[IstreamSourceStream]read stream input parameter exception.");
         return false;
@@ -76,6 +77,7 @@ bool IstreamSourceStream::Read(uint32_t desiredSize, DataStreamBuffer &outData)
 
 bool IstreamSourceStream::Peek(uint32_t desiredSize, DataStreamBuffer &outData)
 {
+    std::lock_guard<std::recursive_mutex> streamLock(streamMutex_);
     if (desiredSize == 0) {
         IMAGE_LOGE("[IstreamSourceStream]peek stream input parameter exception.");
         return false;
@@ -90,6 +92,7 @@ bool IstreamSourceStream::Peek(uint32_t desiredSize, DataStreamBuffer &outData)
 
 bool IstreamSourceStream::Read(uint32_t desiredSize, uint8_t *outBuffer, uint32_t bufferSize, uint32_t &readSize)
 {
+    std::lock_guard<std::recursive_mutex> streamLock(streamMutex_);
     if (desiredSize == 0 || outBuffer == nullptr || desiredSize > bufferSize) {
         IMAGE_LOGE("[IstreamSourceStream]input the parameter exception, desiredSize:%{public}u,"
             "bufferSize:%{public}u.", desiredSize, bufferSize);
@@ -105,6 +108,7 @@ bool IstreamSourceStream::Read(uint32_t desiredSize, uint8_t *outBuffer, uint32_
 
 bool IstreamSourceStream::Peek(uint32_t desiredSize, uint8_t *outBuffer, uint32_t bufferSize, uint32_t &readSize)
 {
+    std::lock_guard<std::recursive_mutex> streamLock(streamMutex_);
     if (desiredSize == 0 || outBuffer == nullptr || desiredSize > bufferSize) {
         IMAGE_LOGE("[IstreamSourceStream]input the parameter exception, desiredSize:%{public}u,"
             "bufferSize:%{public}u.", desiredSize, bufferSize);
@@ -120,6 +124,7 @@ bool IstreamSourceStream::Peek(uint32_t desiredSize, uint8_t *outBuffer, uint32_
 
 bool IstreamSourceStream::Seek(uint32_t position)
 {
+    std::lock_guard<std::recursive_mutex> streamLock(streamMutex_);
     if (position > streamSize_) {
         IMAGE_LOGE("[IstreamSourceStream]Seek the position error, position:%{public}u,"
             "streamSize_:%{public}zu.", position, streamSize_);
@@ -133,11 +138,13 @@ bool IstreamSourceStream::Seek(uint32_t position)
 
 uint32_t IstreamSourceStream::Tell()
 {
+    std::lock_guard<std::recursive_mutex> streamLock(streamMutex_);
     return streamOffset_;
 }
 
 bool IstreamSourceStream::GetData(uint32_t desiredSize, uint8_t *outBuffer, uint32_t bufferSize, uint32_t &readSize)
 {
+    std::lock_guard<std::recursive_mutex> streamLock(streamMutex_);
     if (streamSize_ == 0 || streamOffset_ >= streamSize_) {
         IMAGE_LOGE("[IstreamSourceStream]get source data fail. streamSize:%{public}zu,"
             "streamOffset:%{public}zu.", streamSize_, streamOffset_);
@@ -156,6 +163,7 @@ bool IstreamSourceStream::GetData(uint32_t desiredSize, uint8_t *outBuffer, uint
 
 bool IstreamSourceStream::GetData(uint32_t desiredSize, DataStreamBuffer &outData)
 {
+    std::lock_guard<std::recursive_mutex> streamLock(streamMutex_);
     if (streamSize_ == 0 || streamOffset_ >= streamSize_) {
         IMAGE_LOGE("[IstreamSourceStream]get source data fail. streamSize:%{public}zu,"
             "streamOffset:%{public}zu.", streamSize_, streamOffset_);
@@ -205,6 +213,7 @@ uint32_t IstreamSourceStream::GetStreamType()
 
 void IstreamSourceStream::ResetReadBuffer()
 {
+    std::lock_guard<std::recursive_mutex> streamLock(streamMutex_);
     if (databuffer_ != nullptr) {
         free(databuffer_);
         databuffer_ = nullptr;

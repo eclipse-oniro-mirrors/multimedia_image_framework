@@ -123,12 +123,32 @@ static uint32_t GetImageSize(int32_t width, int32_t height)
     return width * height + ((width + 1) / NUM_2) * ((height + 1) / NUM_2) * NUM_2;
 }
 
+// Same layout as GetImageSize(), evaluated in 64 bit so a huge width/height cannot wrap into a small
+// allocation that the ffmpeg copy helpers then overrun.
+static bool GetImageSizeChecked(int32_t width, int32_t height, uint32_t &out)
+{
+    bool invalid = width <= 0 || height <= 0 || width > INT32_MAX / height;
+    CHECK_ERROR_RETURN_RET(invalid, false);
+    // (width + 1) must not be evaluated in int32: width == INT32_MAX would overflow it.
+    int64_t total = static_cast<int64_t>(width) * height +
+        (static_cast<int64_t>(width) + 1) / NUM_2 * ((static_cast<int64_t>(height) + 1) / NUM_2) * NUM_2;
+    bool overflow = total <= 0 || total > INT32_MAX;
+    CHECK_ERROR_RETURN_RET(overflow, false);
+    out = static_cast<uint32_t>(total);
+    return true;
+}
+
 static uint32_t GetImageSize(int32_t width, int32_t height, PixelFormat format)
 {
+    uint32_t size = 0;
+    bool validSize = GetImageSizeChecked(width, height, size);
+    CHECK_ERROR_RETURN_RET(!validSize, 0);
     if (format == PixelFormat::YCBCR_P010 || format == PixelFormat::YCRCB_P010) {
-        return GetImageSize(width, height) * NUM_2;
+        bool overflow = size > UINT32_MAX / NUM_2;
+        CHECK_ERROR_RETURN_RET(overflow, 0);
+        return size * NUM_2;
     }
-    return GetImageSize(width, height);
+    return size;
 }
 
 std::unique_ptr<AbsMemory> PixelYuvUtils::CreateYuvMemory(PixelFormat pixelFormat, const std::string &memoryTag,
@@ -138,6 +158,7 @@ std::unique_ptr<AbsMemory> PixelYuvUtils::CreateYuvMemory(PixelFormat pixelForma
     bool cond = (ImageUtils::CheckMulOverflow(dstWidth, dstHeight, ImageUtils::GetPixelBytes(pixelFormat)));
     CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "CreateYuvMemory alloc size overflow");
     uint32_t pictureSize = GetImageSize(dstWidth, dstHeight, pixelFormat);
+    CHECK_ERROR_RETURN_RET_LOG(pictureSize == 0, nullptr, "CreateYuvMemory invalid image size");
     int32_t dst_yStride = dstWidth;
     int32_t dst_uvStride = (dstWidth + 1) / NUM_2 * NUM_2;
     int32_t dst_yOffset = 0;
@@ -730,9 +751,13 @@ static bool IsYUVP010Format(PixelFormat format)
 
 bool PixelYuvUtils::YuvReversal(uint8_t *srcData, YuvImageInfo &srcInfo, uint8_t *dstData, YuvImageInfo &dstInfo)
 {
-    uint32_t dataSize = GetImageSize(srcInfo.width, srcInfo.height);
+    uint32_t dataSize = 0;
+    bool validSize = GetImageSizeChecked(srcInfo.width, srcInfo.height, dataSize);
+    CHECK_ERROR_RETURN_RET_LOG(!validSize, false, "YuvReversal invalid image size");
     std::unique_ptr<uint8_t[]> tmpData = nullptr;
     if (IsYUVP010Format(srcInfo.yuvFormat)) {
+        bool overflow = dataSize > UINT32_MAX / NUM_2;
+        CHECK_ERROR_RETURN_RET_LOG(overflow, false, "YuvReversal P010 size overflow");
         tmpData = std::make_unique<uint8_t[]>(dataSize * NUM_2);
     } else {
         tmpData = std::make_unique<uint8_t[]>(dataSize);
@@ -858,12 +883,20 @@ void PixelYuvUtils::SetTranslateDataDefault(uint8_t *srcPixels, int32_t width, i
 
 uint8_t PixelYuvUtils::GetYuv420Y(uint32_t x, uint32_t y, YUVDataInfo &info, const uint8_t *in)
 {
+    // The callers validate the coordinates, but these getters are also reachable from the fuzz entry
+    // points: keep a hard upper bound so a stale/zeroed size cannot turn them into an OOB read.
+    bool invalid = in == nullptr || info.yStride == 0 || x >= info.yStride ||
+        info.yHeight == 0 || y >= info.yHeight;
+    CHECK_ERROR_RETURN_RET(invalid, Y_DEFAULT);
     return *(in + y * info.yStride + x);
 }
 
 uint8_t PixelYuvUtils::GetYuv420U(uint32_t x, uint32_t y, YUVDataInfo &info, PixelFormat format,
     const uint8_t *in)
 {
+    bool invalid = in == nullptr || info.yStride == 0 || x >= info.yStride ||
+        info.uvHeight == 0 || y / NUM_2 >= info.uvHeight;
+    CHECK_ERROR_RETURN_RET(invalid, UV_DEFAULT);
     uint32_t width = info.yStride;
     switch (format) {
         case PixelFormat::NV21:
@@ -885,6 +918,9 @@ uint8_t PixelYuvUtils::GetYuv420U(uint32_t x, uint32_t y, YUVDataInfo &info, Pix
 uint8_t PixelYuvUtils::GetYuv420V(uint32_t x, uint32_t y, YUVDataInfo &info, PixelFormat format,
     const uint8_t *in)
 {
+    bool invalid = in == nullptr || info.yStride == 0 || x >= info.yStride ||
+        info.uvHeight == 0 || y / NUM_2 >= info.uvHeight;
+    CHECK_ERROR_RETURN_RET(invalid, UV_DEFAULT);
     uint32_t width = info.yStride;
     switch (format) {
         case PixelFormat::NV21:
@@ -1034,7 +1070,9 @@ static void P010WritePixel(uint16_t *srcPixels, const YUVDataInfo &yuvDataInfo, 
     const uint32_t &color, bool isYCBCRP010)
 {
     uint16_t *srcY = srcPixels + yuvDataInfo.yOffset;
-    uint16_t *srcUV = srcY + yuvDataInfo.uvOffset;
+    // uvOffset is absolute from the buffer base (see ImageUtils::GetYuvInfoFromDmaBuffer), so adding it
+    // to srcY would shift the UV plane by yOffset and write past it on DMA buffers with a Y offset.
+    uint16_t *srcUV = srcPixels + yuvDataInfo.uvOffset;
     uint16_t colorY = (color >> Y_SHIFT) & YUV_MASK << 8;
     uint16_t colorU = (color >> U_SHIFT) & YUV_MASK << 8;
     uint16_t colorV = (color >> V_SHIFT) & YUV_MASK << 8;
@@ -1053,6 +1091,14 @@ static void P010WritePixel(uint16_t *srcPixels, const YUVDataInfo &yuvDataInfo, 
 bool PixelYuvUtils::YuvWritePixel(uint8_t *srcPixels, const YUVDataInfo &yuvDataInfo, const PixelFormat &format,
     const Position &pos, const uint32_t &color)
 {
+    // PixelMap::WritePixel has this upper bound; this override is reached through the same virtual
+    // entry point, so it must not drop the check (pos.y * yStride + pos.x would index past the buffer).
+    bool hasImageSize = yuvDataInfo.imageSize.width > 0 && yuvDataInfo.imageSize.height > 0;
+    bool outOfRange = hasImageSize && (pos.x >= static_cast<int32_t>(yuvDataInfo.imageSize.width) ||
+        pos.y >= static_cast<int32_t>(yuvDataInfo.imageSize.height));
+    bool invalidPos = srcPixels == nullptr || pos.x < 0 || pos.y < 0 || outOfRange;
+    CHECK_ERROR_RETURN_RET_LOG(invalidPos, false, "invalid write pixel pos, x:%{public}d, y:%{public}d",
+        pos.x, pos.y);
     switch (format) {
         case PixelFormat::NV21:
         case PixelFormat::NV12: {
@@ -1083,11 +1129,34 @@ void PixelYuvUtils::Yuv420SPTranslate(const uint8_t *srcPixels, YUVDataInfo &yuv
     int32_t yCopyLine = info.size.height;
     uint8_t *dst = nullptr;
     const uint8_t *src = nullptr;
+    const int32_t dstYStride = static_cast<int32_t>(strides.yStride);
+    const int32_t srcYStride = static_cast<int32_t>(yuvInfo.yStride);
+    // The axis may be negative (IsLegalAxis only keeps the resulting canvas non-empty), so a row or
+    // column can fall outside the destination: clip it instead of writing at a negative index, which
+    // would land before the destination buffer (P010Translate guards each pixel the same way).
+    const int32_t dstHeight = static_cast<int32_t>(info.size.height) + static_cast<int32_t>(xyAxis.yAxis);
     for (int32_t y = 0; y < yCopyLine ; y++) {
         int32_t newY = y + xyAxis.yAxis;
-        dst = dstY + newY * static_cast<int32_t>(strides.yStride) + static_cast<int32_t>(xyAxis.xAxis);
-        src = srcY + y * static_cast<int32_t>(yuvInfo.yStride);
-        memcpy_s(dst, yCopySize, src, yCopySize);
+        int32_t dstX = static_cast<int32_t>(xyAxis.xAxis);
+        int32_t srcX = 0;
+        int32_t copySize = yCopySize;
+        if (newY < 0 || newY >= dstHeight) {
+            continue;
+        }
+        if (dstX < 0) {
+            srcX = -dstX;
+            copySize -= srcX;
+            dstX = 0;
+        }
+        if (copySize > 0 && dstX + copySize > dstYStride) {
+            copySize = dstYStride - dstX;
+        }
+        if (copySize <= 0 || srcX + copySize > srcYStride) {
+            continue;
+        }
+        dst = dstY + newY * dstYStride + dstX;
+        src = srcY + y * srcYStride + srcX;
+        memcpy_s(dst, copySize, src, copySize);
     }
     int32_t xOffset = ((int32_t)xyAxis.xAxis % EVEN == 0) ?  xyAxis.xAxis : xyAxis.xAxis - 1;
     int32_t uvWidth = (info.size.width + ODD) / EVEN * EVEN;
@@ -1095,11 +1164,33 @@ void PixelYuvUtils::Yuv420SPTranslate(const uint8_t *srcPixels, YUVDataInfo &yuv
         : ((info.size.height + ODD) / EVEN);
     int32_t uvCopySize = uvWidth;
     int32_t uvCopyLine = uvHeight;
+    const int32_t dstUVStride = static_cast<int32_t>(strides.uvStride);
+    const int32_t srcUVStride = static_cast<int32_t>(yuvInfo.uvStride);
+    const int32_t dstUVHeight =
+        (static_cast<int32_t>(info.size.height) + static_cast<int32_t>(xyAxis.yAxis) + ODD) / EVEN;
     for (int32_t y = 0; y<uvCopyLine ; y++) {
-        int32_t newY = (y + xyAxis.yAxis / EVEN);
-        dst = dstUV+ newY * static_cast<int32_t>(strides.uvStride) + xOffset;
-        src = srcUV + y * static_cast<int32_t>(yuvInfo.uvStride);
-        memcpy_s(dst, uvCopySize,  src, uvCopySize);
+        int32_t newY = (y + static_cast<int32_t>(xyAxis.yAxis) / EVEN);
+        int32_t dstX = xOffset;
+        int32_t srcX = 0;
+        int32_t copySize = uvCopySize;
+        if (newY < 0 || newY >= dstUVHeight) {
+            continue;
+        }
+        if (dstX < 0) {
+            // Keep the UV pair alignment: xOffset is even, so the shift is even as well.
+            srcX = -dstX;
+            copySize -= srcX;
+            dstX = 0;
+        }
+        if (copySize > 0 && dstX + copySize > dstUVStride) {
+            copySize = dstUVStride - dstX;
+        }
+        if (copySize <= 0 || srcX + copySize > srcUVStride) {
+            continue;
+        }
+        dst = dstUV + newY * dstUVStride + dstX;
+        src = srcUV + y * srcUVStride + srcX;
+        memcpy_s(dst, copySize, src, copySize);
     }
 }
 

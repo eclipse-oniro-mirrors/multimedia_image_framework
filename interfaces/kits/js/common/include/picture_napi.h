@@ -20,6 +20,7 @@
 #include "napi/native_api.h"
 #include "napi/native_node_api.h"
 #include "pixel_map.h"
+#include <mutex>
 
 namespace OHOS {
 namespace Media {
@@ -34,6 +35,13 @@ public:
     static int32_t CreatePictureNapi(napi_env env, napi_value* result);
     void SetNativePicture(std::shared_ptr<Picture> picture);
     std::shared_ptr<Picture> GetNativePicture();
+    // Serializes the operations that may run on different threads: NAPI sync methods run on the
+    // JS thread, while the promise based ones run their exec on a libuv worker thread. Picture
+    // itself is not thread safe, so every entry point touching its pixel maps, auxiliary picture
+    // map or metadata container takes this mutex (recursive: a locked entry point may call
+    // another one on the same thread). It is shared with the async contexts so a queued work
+    // keeps it alive.
+    std::shared_ptr<std::recursive_mutex> opMutex_ = std::make_shared<std::recursive_mutex>();
     
 private:
     static napi_value Constructor(napi_env env, napi_callback_info info);

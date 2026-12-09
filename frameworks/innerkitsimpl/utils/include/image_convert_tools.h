@@ -17,6 +17,7 @@
 #define FRAMEWORKS_INNERKITSIMPL_UTILS_INCLUDE_IMAGE_CONVERTER_TOOLS_H
 
 #include <atomic>
+#include <mutex>
 
 #ifdef EXT_PIXEL
 #include "image_converter.h"
@@ -30,6 +31,10 @@ public:
     static ConverterHandle& GetInstance();
     void InitConverter();
     void DeInitConverter();
+    // Triggers the lazy load if needed and reports whether converter_ holds valid function pointers.
+    // Callers must check this before GetHandle(): a failed load leaves converter_ zero-initialized and
+    // calling its function pointers would jump to address 0.
+    bool IsReady();
     const OHOS::OpenSourceLibyuv::ImageYuvConverter &GetHandle();
     using DlHandle = void *;
 
@@ -41,6 +46,7 @@ private:
     ConverterHandle() = default;
     ~ConverterHandle() { DeInitConverter(); };
     std::atomic<bool> isInited_ = false;
+    std::mutex initMutex_;
     DlHandle dlHandler_ = nullptr;
     OHOS::OpenSourceLibyuv::ImageYuvConverter converter_ = {0};
 };

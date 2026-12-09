@@ -1030,7 +1030,8 @@ bool HeifDecoderImpl::SwRegionDecode(std::vector<std::shared_ptr<HeifImage>> til
 
 bool HeifDecoderImpl::SwDecodeGrids(std::shared_ptr<HeifImage> &image, HevcSoftDecodeParam &param)
 {
-    bool cond = extManager_.hevcSoftwareDecodeFunc_ == nullptr && !extManager_.LoadImageFwkExtNativeSo();
+    // Load() first so the lock acquires the published pointers before they are checked here.
+    bool cond = !extManager_.LoadImageFwkExtNativeSo() || extManager_.hevcSoftwareDecodeFunc_ == nullptr;
     CHECK_ERROR_RETURN_RET(cond, false);
     cond = param.dstBuffer == nullptr || param.dstStride == 0;
     CHECK_ERROR_RETURN_RET(cond, false);
@@ -1093,7 +1094,7 @@ bool HeifDecoderImpl::SwDecodeIdenImage(std::shared_ptr<HeifImage> &image,
 
 bool HeifDecoderImpl::SwDecodeSingleImage(std::shared_ptr<HeifImage> &image, HevcSoftDecodeParam &param)
 {
-    CHECK_ERROR_RETURN_RET(!extManager_.hevcSoftwareDecodeFunc_ && !extManager_.LoadImageFwkExtNativeSo(), false);
+    CHECK_ERROR_RETURN_RET(!extManager_.LoadImageFwkExtNativeSo() || !extManager_.hevcSoftwareDecodeFunc_, false);
     bool cond = (param.dstBuffer == nullptr || param.dstStride == 0);
     CHECK_ERROR_RETURN_RET(cond, false);
     std::vector<std::vector<uint8_t>> inputs(1);
@@ -1717,7 +1718,7 @@ bool HeifDecoderImpl::SwDecodeHeifsFrameImage(uint32_t index, HevcSoftDecodePara
 {
     CHECK_ERROR_RETURN_RET(!parser_, false);
     bool loadHeifsDecoderFailed =
-        !extManager_.heifsSoftwareDecodeFunc_ && !extManager_.LoadImageFwkExtNativeSo();
+        !extManager_.LoadImageFwkExtNativeSo() || !extManager_.heifsSoftwareDecodeFunc_;
     CHECK_ERROR_RETURN_RET(loadHeifsDecoderFailed, false);
     CHECK_ERROR_RETURN_RET(!CreateHeifsSwDecoder(param), false);
     uint32_t sampleCount = 0;
@@ -1803,7 +1804,7 @@ bool HeifDecoderImpl::CreateHeifsSwDecoder(HevcSoftDecodeParam &refParam)
         return true;
     }
     bool loadHeifsCreateDecoderFailed =
-        !extManager_.heifsSoftwareCreateDecoderFunc_ && !extManager_.LoadImageFwkExtNativeSo();
+        !extManager_.LoadImageFwkExtNativeSo() || !extManager_.heifsSoftwareCreateDecoderFunc_;
     CHECK_ERROR_RETURN_RET_LOG(loadHeifsCreateDecoderFailed, false,
         "CreateHeifsSwDecoder LoadImageFwkExtNativeSo failed.");
     auto ret = extManager_.heifsSoftwareCreateDecoderFunc_(swDecHeifsHandle_, refParam);
@@ -1817,7 +1818,7 @@ void HeifDecoderImpl::DeleteHeifsSwDecoder()
         return;
     }
     bool loadHeifsDeleteDecoderFailed =
-        !extManager_.heifsSoftwareDeleteDecoderFunc_ && !extManager_.LoadImageFwkExtNativeSo();
+        !extManager_.LoadImageFwkExtNativeSo() || !extManager_.heifsSoftwareDeleteDecoderFunc_;
     CHECK_ERROR_RETURN_LOG(loadHeifsDeleteDecoderFailed, "DeleteHeifsSwDecoder LoadImageFwkExtNativeSo failed.");
     auto ret = extManager_.heifsSoftwareDeleteDecoderFunc_(swDecHeifsHandle_);
     CHECK_ERROR_RETURN_LOG(ret != 0, "DeleteHeifsSwDecoder delete decoder failed: %{public}d", ret);

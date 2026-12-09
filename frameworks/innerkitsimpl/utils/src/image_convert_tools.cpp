@@ -65,6 +65,7 @@ void ConverterHandle::InitConverter()
 
 void ConverterHandle::DeInitConverter()
 {
+    std::lock_guard<std::mutex> lock(initMutex_);
     if (dlHandler_) {
         dlclose(dlHandler_);
         dlHandler_ = nullptr;
@@ -72,11 +73,22 @@ void ConverterHandle::DeInitConverter()
     isInited_.store(false);
 }
 
-const OHOS::OpenSourceLibyuv::ImageYuvConverter &ConverterHandle::GetHandle()
+bool ConverterHandle::IsReady()
 {
     if (!isInited_.load()) {
-        InitConverter();
+        // Serialize the lazy load: concurrent first callers would otherwise run dlopen twice and
+        // write converter_ (37 function pointers) concurrently.
+        std::lock_guard<std::mutex> lock(initMutex_);
+        if (!isInited_.load()) {
+            InitConverter();
+        }
     }
+    return isInited_.load();
+}
+
+const OHOS::OpenSourceLibyuv::ImageYuvConverter &ConverterHandle::GetHandle()
+{
+    (void)IsReady();
     return converter_;
 }
 #endif

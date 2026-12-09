@@ -14,6 +14,7 @@
  */
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <charconv>
 
@@ -28,9 +29,14 @@
 extern "C" {
 #endif
 
+// Shared between the native handle and its listeners: Release() sets released under the gate so a
+// callback that is already running finishes first and no later callback receives the freed handle.
+using OHImageReceiverCallbackGate = OHOS::Media::ImageReceiverCallbackGate;
+
 struct OH_ImageReceiverNative {
     std::shared_ptr<OHOS::Media::ImageReceiver> ptrImgRcv;
     std::mutex mutex_;
+    std::shared_ptr<OHImageReceiverCallbackGate> callbackGate_ = std::make_shared<OHImageReceiverCallbackGate>();
 };
 
 struct OH_ImageReceiverOptions {
@@ -48,7 +54,8 @@ namespace OHOS {
 namespace Media {
     class ImageReceiverListener : public SurfaceBufferAvaliableListener {
     public:
-        explicit ImageReceiverListener(OH_ImageReceiverNative* receiver) : receiver_(receiver), callback_(nullptr) {}
+        ImageReceiverListener(OH_ImageReceiverNative* receiver, std::shared_ptr<OHImageReceiverCallbackGate> gate)
+            : receiver_(receiver), gate_(std::move(gate)), callback_(nullptr) {}
 
         ~ImageReceiverListener() override
         {
@@ -58,6 +65,12 @@ namespace Media {
 
         void OnSurfaceBufferAvaliable() __attribute__((no_sanitize("cfi"))) override
         {
+            // The application callback receives the native handle, so it must not start once Release()
+            // has begun (and Release() waits for a callback that is already running).
+            std::lock_guard<std::recursive_mutex> gateLock(gate_->mutex);
+            if (gate_->released) {
+                return;
+            }
             OH_ImageReceiver_OnCallback cb = nullptr;
             {
                 std::lock_guard<std::mutex> lock(callbackMutex_);
@@ -75,6 +88,7 @@ namespace Media {
         }
 
         OH_ImageReceiverNative* receiver_;
+        std::shared_ptr<OHImageReceiverCallbackGate> gate_;
         OH_ImageReceiver_OnCallback callback_;
         std::mutex callbackMutex_;
     };
@@ -337,16 +351,20 @@ Image_ErrorCode OH_ImageReceiverNative_On(OH_ImageReceiverNative* receiver, OH_I
         return IMAGE_BAD_PARAMETER;
     }
     std::shared_ptr<OHOS::Media::ImageReceiver> imgRcv;
+    std::shared_ptr<OHImageReceiverCallbackGate> callbackGate;
     {
         std::lock_guard<std::mutex> lock(receiver->mutex_);
         imgRcv = receiver->ptrImgRcv;
+        // Copy the gate under the handle lock: Release() deletes the handle without holding it, so
+        // dereferencing receiver outside this block would race with the deletion.
+        callbackGate = receiver->callbackGate_;
     }
     if (nullptr == imgRcv) {
         IMAGE_LOGE("Bad parameter: receiver data empty.");
         return IMAGE_BAD_PARAMETER;
     }
 
-    auto listener = std::make_shared<OHOS::Media::ImageReceiverListener>(receiver);
+    auto listener = std::make_shared<OHOS::Media::ImageReceiverListener>(receiver, callbackGate);
     listener->callback_ = callback;
     imgRcv->RegisterBufferAvaliableListener(listener);
     return IMAGE_SUCCESS;
@@ -423,9 +441,28 @@ Image_ErrorCode OH_ImageReceiverNative_Release(OH_ImageReceiverNative* receiver)
         IMAGE_LOGE("Invalid parameter: receiver=null.");
         return IMAGE_BAD_PARAMETER;
     }
+    std::shared_ptr<OHOS::Media::ImageReceiver> imgRcv;
     {
         std::lock_guard<std::mutex> lock(receiver->mutex_);
+        imgRcv = receiver->ptrImgRcv;
         receiver->ptrImgRcv.reset();
+    }
+    // Both callback channels hand this handle to application callbacks. Stop them and wait for a
+    // callback that is already running before the handle memory is freed.
+    {
+        std::lock_guard<std::recursive_mutex> gateLock(receiver->callbackGate_->mutex);
+        receiver->callbackGate_->released = true;
+    }
+    if (imgRcv != nullptr) {
+        imgRcv->UnRegisterBufferAvaliableListener();
+        {
+            // Drop the reference only: an arrival dispatch may be running the application callback on
+            // another thread while holding the listener mutex, and ClearCallback() would deadlock if
+            // that callback called Release() on this very handle. The gate above keeps further
+            // callbacks out, and the in-flight one keeps the listener alive through its shared_ptr.
+            std::lock_guard<std::mutex> lock(imgRcv->imageReceiverMutex_);
+            imgRcv->surfaceBufferAvaliableArriveListener_.reset();
+        }
     }
     IMAGE_LOGI("OH_ImageReceiverNative Release.");
     delete receiver;
@@ -441,9 +478,13 @@ Image_ErrorCode OH_ImageReceiverNative_OnImageArrive(OH_ImageReceiverNative* rec
         return IMAGE_RECEIVER_INVALID_PARAMETER;
     }
     std::shared_ptr<OHOS::Media::ImageReceiver> imgRcv;
+    std::shared_ptr<OHImageReceiverCallbackGate> callbackGate;
     {
         std::lock_guard<std::mutex> lock(receiver->mutex_);
         imgRcv = receiver->ptrImgRcv;
+        // Copy the gate while the handle lock is held: Release() deletes the handle without taking
+        // imageReceiverMutex_, so reading receiver->callbackGate_ outside this block would race with it.
+        callbackGate = receiver->callbackGate_;
     }
     if (nullptr == imgRcv) {
         IMAGE_LOGE("Bad parameter: receiver data empty.");
@@ -454,7 +495,7 @@ Image_ErrorCode OH_ImageReceiverNative_OnImageArrive(OH_ImageReceiverNative* rec
         std::lock_guard<std::mutex> lock(imgRcv->imageReceiverMutex_);
         if (imgRcv->surfaceBufferAvaliableArriveListener_ == nullptr) {
             imgRcv->surfaceBufferAvaliableArriveListener_ =
-                std::make_shared<OHOS::Media::ImageReceiverArriveListener>(receiver);
+                std::make_shared<OHOS::Media::ImageReceiverArriveListener>(receiver, callbackGate);
         }
         arriveListener = imgRcv->surfaceBufferAvaliableArriveListener_;
     }

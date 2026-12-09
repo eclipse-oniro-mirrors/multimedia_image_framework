@@ -395,8 +395,11 @@ bool HeifHvccBox::ParseSpsSyntax(std::vector<uint8_t> &nalUnits)
 
 void HeifHvccBox::ReadGolombCodesForSizeId(std::vector<uint8_t> &nalUnits, uint32_t sizeId)
 {
-    uint8_t minCoefNum = READ_BIT_NUM_FLAG << (GENERAL_PROFILE_SIZE + (static_cast<uint8_t>(sizeId)
-                         << READ_BIT_NUM_FLAG));
+    // coefNum = Min(64, 1 << (4 + (sizeId << 1))) per HEVC scaling_list_data(). The shift result must
+    // not be narrowed to uint8_t: for sizeId 2/3 it would truncate 256/1024 to 0 and skip every
+    // scaling_list_delta_coef, desynchronizing the rest of the SPS.
+    const uint32_t minCoefNum = static_cast<uint32_t>(READ_BIT_NUM_FLAG) <<
+        (GENERAL_PROFILE_SIZE + (sizeId << READ_BIT_NUM_FLAG));
     uint32_t coefNum = MAX_COEF_NUM < minCoefNum ? MAX_COEF_NUM : minCoefNum;
     if (sizeId > READ_BIT_NUM_FLAG) {
         GetGolombCode(nalUnits);
@@ -467,7 +470,10 @@ void HeifHvccBox::ParseStRefPicSet(std::vector<uint8_t> &nalUnits, uint32_t stRp
         rps.usedDeltaFlag.resize(HEIF_NUM_DELTA_POCS);
 
         for (uint32_t i = 0; i < HEIF_NUM_DELTA_POCS; i++) {
-            rps.usedDeltaFlag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
+            // H.265 st_ref_pic_set(): used_by_curr_pic_flag is read first; use_delta_flag is only
+            // present when it is 0, otherwise the derived value is 1. The previous code consumed two
+            // bits per iteration and never filled usedByCurrPicFlag, desynchronizing the bit reader.
+            rps.usedByCurrPicFlag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
             if (!rps.usedByCurrPicFlag[i]) {
                 rps.usedDeltaFlag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
             } else {

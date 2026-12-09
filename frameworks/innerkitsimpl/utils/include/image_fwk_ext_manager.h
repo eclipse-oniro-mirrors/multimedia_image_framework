@@ -17,6 +17,7 @@
 #define FRAMEWORKS_INNERKITSIMPL_UTILS_INCLUDE_IMAGE_FWK_EXT_MANAGER_H
 
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 typedef void* IH265DEC_HANDLE;
@@ -63,9 +64,12 @@ public:
     HeifsSoftwareCreateDecoderFunc heifsSoftwareCreateDecoderFunc_;
     HeifsSoftwareDeleteDecoderFunc heifsSoftwareDeleteDecoderFunc_;
 private:
-    bool LoadImageFwkExtNativeHeifsSwDecodeSo();
+    // dlclose the library and invalidate every cached entry point of it.
+    void UnloadExtNativeSo();
     bool isImageFwkExtNativeSoOpened_;
     void* extNativeSoHandle_;
+    // Instances are process-wide statics reached from application decode/encode threads.
+    std::mutex loadMutex_;
 };
 } // namespace Media
 } // namespace OHOS

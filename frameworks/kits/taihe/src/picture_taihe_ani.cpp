@@ -110,7 +110,8 @@ ani_object PictureTaiheAni::CreateEtsPicture(ani_env *env, std::shared_ptr<Pictu
         return nullptr;
     }
 
-    pictureAni.release();
+    // PictureImpl(int64_t) copies nativePicture_ and keeps no reference to this wrapper, so the
+    // unique_ptr keeps ownership and frees it at scope exit (releasing it here would leak the wrapper).
     return reinterpret_cast<ani_object>(pictureObj);
 }
 } // namespace Media

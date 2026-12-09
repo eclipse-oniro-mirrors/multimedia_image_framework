@@ -16,6 +16,7 @@
 #ifndef FRAMEWORKS_INNERKITSIMPL_RECEIVER_INCLUDE_IMAGE_RECEIVER_H
 #define FRAMEWORKS_INNERKITSIMPL_RECEIVER_INCLUDE_IMAGE_RECEIVER_H
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <securec.h>
@@ -43,9 +44,21 @@ public:
     virtual void ClearCallback() {}
 };
 
+// Lifetime gate shared between an OH_ImageReceiverNative handle and the listeners that hand that
+// handle to application callbacks: Release() marks it released while holding the gate, so a callback
+// that is already running finishes first and no later callback observes the freed handle.
+struct ImageReceiverCallbackGate {
+    std::recursive_mutex mutex;
+    // Read by the dispatch path while holding the listener mutex, written by Release() while holding
+    // this gate: atomic so the two paths do not form a data race.
+    std::atomic<bool> released = false;
+};
+
 class ImageReceiverArriveListener : public SurfaceBufferAvaliableListener {
 public:
-    explicit ImageReceiverArriveListener(OH_ImageReceiverNative* receiver) : receiver_(receiver) {}
+    explicit ImageReceiverArriveListener(OH_ImageReceiverNative* receiver,
+        std::shared_ptr<ImageReceiverCallbackGate> gate = nullptr)
+        : receiver_(receiver), gate_(std::move(gate)) {}
 
     ~ImageReceiverArriveListener() override
     {
@@ -96,15 +109,44 @@ public:
 
     void OnSurfaceBufferAvaliable() __attribute__((no_sanitize("cfi"))) override
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& cbData : callbacks_) {
+        // Snapshot the callbacks under the lock and dispatch outside it: the application callback may
+        // call OnImageArrive/OffImageArrive on this same handle, which locks mutex_ again (it is a
+        // non-recursive std::mutex), so holding it across the callback would deadlock.
+        std::vector<CallbackData> snapshot;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (gate_ != nullptr && gate_->released) {
+                return;
+            }
+            snapshot = callbacks_;
+        }
+        if (gate_ == nullptr) {
+            NotifyAllCallbacks(snapshot);
+            return;
+        }
+        // Holding the gate for the whole dispatch lets Release() wait for an in-flight callback; the
+        // gate is recursive so a callback that calls Release() on this thread does not deadlock.
+        std::lock_guard<std::recursive_mutex> gateLock(gate_->mutex);
+        if (gate_->released) {
+            return;
+        }
+        NotifyAllCallbacks(snapshot);
+    }
+
+private:
+    void NotifyAllCallbacks(const std::vector<CallbackData> &callbacks)
+    {
+        for (const auto& cbData : callbacks) {
+            // Release() may run inside a callback: stop before handing out the freed handle again.
+            if (gate_ != nullptr && gate_->released) {
+                return;
+            }
             if (cbData.callback != nullptr) {
                 cbData.callback(receiver_, cbData.data);
             }
         }
     }
 
-private:
     struct CallbackData {
         OH_ImageReceiver_ImageArriveCallback callback;
         void* data;
@@ -113,6 +155,7 @@ private:
     };
 
     OH_ImageReceiverNative* receiver_ = nullptr;
+    std::shared_ptr<ImageReceiverCallbackGate> gate_ = nullptr;
     std::vector<CallbackData> callbacks_;
     mutable std::mutex mutex_;
 };
