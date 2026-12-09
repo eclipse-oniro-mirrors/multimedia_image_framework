@@ -16,6 +16,9 @@
 #include "pixel_yuv_ext.h"
 #include "pixel_yuv_ext_utils.h"
 
+#include <cmath>
+#include <cstdint>
+
 #include "image_utils.h"
 #include "image_trace.h"
 #include "image_type_converter.h"
@@ -30,7 +33,8 @@
 #include "image_log.h"
 #include "image_mdk_common.h"
 #include "image_system_properties.h"
-#if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+#if !defined(CROSS_PLATFORM) && !defined(_WIN32) && !defined(_APPLE) && \
+    !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
 #include "surface_buffer.h"
 #endif
 
@@ -48,7 +52,6 @@ static const uint8_t NUM_2 = 2;
 static const uint8_t NUM_4 = 4;
 static const uint8_t RGBA_BIT_DEPTH = 4;
 static const int32_t DEGREES360 = 360;
-static const float ROUND_FLOAT_NUMBER = 0.5f;
 
 static SkImageInfo ToSkImageInfo(ImageInfo &info, sk_sp<SkColorSpace> colorSpace)
 {
@@ -157,6 +160,23 @@ void PixelYuvExt::scale(float xAxis, float yAxis, const AntiAliasingOption &opti
         "PixelYuvExt::scale failed, xAxis: %{public}f, yAxis: %{public}f, ret: %{public}u", xAxis, yAxis, errCode);
 }
 
+static uint32_t GetScalePixelsSize(PixelYuvExt &pixelMap, uint32_t pixelsSize)
+{
+#if !defined(CROSS_PLATFORM) && !defined(_WIN32) && !defined(_APPLE) && \
+    !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+    if (pixelMap.GetAllocatorType() == AllocatorType::DMA_ALLOC) {
+        SurfaceBuffer *sbBuffer = static_cast<SurfaceBuffer *>(pixelMap.GetFd());
+        CHECK_ERROR_PRINT_LOG(sbBuffer == nullptr, "PixelYuvExt scale get SurfaceBuffer failed");
+        if (sbBuffer != nullptr) {
+            return sbBuffer->GetSize();
+        }
+    }
+#else
+    (void)pixelMap;
+#endif
+    return pixelsSize;
+}
+
 uint32_t PixelYuvExt::Scale(float xAxis, float yAxis, AntiAliasingOption option)
 {
     CHECK_ERROR_RETURN_RET_LOG(xAxis == 0 || yAxis == 0, ERR_IMAGE_INVALID_PARAMETER, "Invalid scale ratio: 0");
@@ -170,8 +190,11 @@ uint32_t PixelYuvExt::Scale(float xAxis, float yAxis, AntiAliasingOption option)
     ImageTrace imageTrace("PixelMap scale");
     ImageInfo imageInfo;
     GetImageInfo(imageInfo);
-    int32_t dstW = (imageInfo.size.width  * xAxis + ROUND_FLOAT_NUMBER);
-    int32_t dstH = (imageInfo.size.height * yAxis + ROUND_FLOAT_NUMBER);
+    int32_t dstW = 0;
+    int32_t dstH = 0;
+    // xAxis/yAxis come from the application; validate the scaled size before narrowing it to int32_t.
+    uint32_t sizeRet = PixelYuvUtils::CalcScaleSize(imageInfo, xAxis, yAxis, dstW, dstH);
+    CHECK_ERROR_RETURN_RET_LOG(sizeRet != SUCCESS, sizeRet, "Invalid scale ratio");
     YUVStrideInfo dstStrides;
     auto m = CreateMemory(imageInfo.pixelFormat, "Trans ImageData", dstW, dstH, dstStrides);
     CHECK_ERROR_RETURN_RET_LOG(m == nullptr, ERR_IMAGE_MALLOC_ABNORMAL, "scale CreateMemory failed");
@@ -182,21 +205,18 @@ uint32_t PixelYuvExt::Scale(float xAxis, float yAxis, AntiAliasingOption option)
 #endif
     YUVDataInfo yuvDataInfo;
     GetImageYUVInfo(yuvDataInfo);
-    uint32_t pixelsSize = pixelsSize_;
-#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
-    if (allocatorType_ == AllocatorType::DMA_ALLOC) {
-        SurfaceBuffer* sbBuffer = static_cast<SurfaceBuffer*>(GetFd());
-        CHECK_ERROR_PRINT_LOG(sbBuffer == nullptr, "PixelYuvExt scale get SurfaceBuffer failed");
-        if (sbBuffer != nullptr) {
-            pixelsSize = sbBuffer->GetSize();
-        }
-    }
-#endif
+    uint32_t pixelsSize = GetScalePixelsSize(*this, pixelsSize_);
     YuvImageInfo yuvInfo = {PixelYuvUtils::ConvertFormat(imageInfo.pixelFormat),
                             imageInfo.size.width, imageInfo.size.height,
                             imageInfo.pixelFormat, yuvDataInfo, pixelsSize};
 
-    PixelYuvExtUtils::ScaleYuv420(xAxis, yAxis, option, yuvInfo, data_, dst, dstStrides);
+    // Use the validated integer size; passing xAxis/yAxis can recompute with a different rounding.
+    bool scaleRet = PixelYuvExtUtils::ScaleYuv420(dstW, dstH, option, yuvInfo, data_, dst, dstStrides);
+    if (!scaleRet) {
+        IMAGE_LOGE("PixelYuvExt scale failed");
+        m->Release();
+        return ERR_IMAGE_TRANSFORM;
+    }
     SetPixelsAddr(reinterpret_cast<void *>(dst), m->extend.data, m->data.size, m->GetType(), nullptr);
     imageInfo.size.width = dstW;
     imageInfo.size.height = dstH;
@@ -239,20 +259,16 @@ uint32_t PixelYuvExt::Scale(int32_t dstW, int32_t dstH, AntiAliasingOption optio
 #endif
     YUVDataInfo yuvDataInfo;
     GetImageYUVInfo(yuvDataInfo);
-    uint32_t pixelsSize = pixelsSize_;
-#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
-    if (allocatorType_ == AllocatorType::DMA_ALLOC) {
-        SurfaceBuffer* sbBuffer = static_cast<SurfaceBuffer*>(GetFd());
-        CHECK_ERROR_PRINT_LOG(sbBuffer == nullptr, "PixelYuvExt scale get SurfaceBuffer failed");
-        if (sbBuffer != nullptr) {
-            pixelsSize = sbBuffer->GetSize();
-        }
-    }
-#endif
+    uint32_t pixelsSize = GetScalePixelsSize(*this, pixelsSize_);
     YuvImageInfo yuvInfo = {PixelYuvUtils::ConvertFormat(imageInfo.pixelFormat),
                             imageInfo.size.width, imageInfo.size.height,
                             imageInfo.pixelFormat, yuvDataInfo, pixelsSize};
-    PixelYuvExtUtils::ScaleYuv420(dstW, dstH, option, yuvInfo, data_, dst, dstStrides);
+    bool scaleRet = PixelYuvExtUtils::ScaleYuv420(dstW, dstH, option, yuvInfo, data_, dst, dstStrides);
+    if (!scaleRet) {
+        IMAGE_LOGE("PixelYuvExt scale failed");
+        m->Release();
+        return ERR_IMAGE_TRANSFORM;
+    }
     SetPixelsAddr(reinterpret_cast<void *>(dst), m->extend.data, m->data.size, m->GetType(), nullptr);
     imageInfo.size.width = dstW;
     imageInfo.size.height = dstH;
@@ -285,8 +301,10 @@ uint32_t PixelYuvExt::Rotate(float degrees)
     GetImageYUVInfo(yuvDataInfo);
 
     if (degrees < 0) {
-        int n = abs(degrees / DEGREES360);
-        degrees += DEGREES360 * (n + 1);
+        // Normalize with fmod instead of converting abs(degrees / 360) to int: the old conversion is undefined
+        // for large negative values such as -1e20f.
+        double reminder = std::fmod(static_cast<double>(-degrees), static_cast<double>(DEGREES360));
+        degrees = (reminder == 0) ? 0.0f : static_cast<float>(DEGREES360 - reminder);
     }
     OpenSourceLibyuv::RotationMode rotateNum = OpenSourceLibyuv::RotationMode::kRotate0;
     int32_t dstWidth = imageInfo_.size.width;
@@ -418,8 +436,6 @@ int32_t PixelYuvExt::ColorSpaceBGRAToYuv(
 #endif
     YUVDataInfo yuvDataInfo;
     GetImageYUVInfo(yuvDataInfo);
-    uint32_t pictureSize = GetImageSize(dstWidth, dstHeight, format);
-    std::unique_ptr<uint8_t[]> yuvData = std::make_unique<uint8_t[]>(pictureSize);
     bool cond = !PixelYuvExtUtils::BGRAToYuv420(bgraData, data_, dstWidth, dstHeight, format, yuvDataInfo);
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_COLOR_CONVERT, "BGRAToYuv420 failed");
     auto grName = grColorSpace.GetColorSpaceName();
@@ -449,8 +465,12 @@ uint32_t PixelYuvExt::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grCo
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_COLOR_CONVERT,
         "ApplyColorSpace size overflow width(%{public}d), height(%{public}d)", width, height);
     uint8_t *srcData = data_;
-    std::unique_ptr<uint8_t[]> RGBAdata =
-        std::make_unique<uint8_t[]>(width * height * NUM_4);
+    uint64_t rgbaSize = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * NUM_4;
+    CHECK_ERROR_RETURN_RET_LOG(rgbaSize > MAX_YUV_TEMP_BUFFER_SIZE, ERR_IMAGE_COLOR_CONVERT,
+        "ApplyColorSpace buffer size exceeds limit");
+    auto RGBAdata = MakeZeroedYuvBuffer<uint8_t>(static_cast<size_t>(rgbaSize));
+    CHECK_ERROR_RETURN_RET_LOG(RGBAdata == nullptr, ERR_IMAGE_MALLOC_ABNORMAL,
+        "ApplyColorSpace alloc BGRA buffer failed");
     if (!PixelYuvExtUtils::Yuv420ToBGRA(srcData, RGBAdata.get(), imageInfo_.size, format, yuvDataInfo)) {
         IMAGE_LOGE("Yuv420ToBGRA failed");
         return ERR_IMAGE_COLOR_CONVERT;
@@ -470,8 +490,9 @@ uint32_t PixelYuvExt::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grCo
     SkTransYuvInfo dst;
 
     dst.info = ToSkImageInfo(bgraImageInfo, grColorSpace.ToSkColorSpace());
-    std::unique_ptr<uint8_t[]> RGBAdataC =
-        std::make_unique<uint8_t[]>(width * height * NUM_4);
+    auto RGBAdataC = MakeZeroedYuvBuffer<uint8_t>(static_cast<size_t>(rgbaSize));
+    CHECK_ERROR_RETURN_RET_LOG(RGBAdataC == nullptr, ERR_IMAGE_MALLOC_ABNORMAL,
+        "ApplyColorSpace alloc transformed buffer failed");
     // Transfor pixels*by readPixels
     cond = !src.bitmap.readPixels(dst.info, RGBAdataC.get(), rowStride, 0, 0);
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_COLOR_CONVERT, "ReadPixels failed");

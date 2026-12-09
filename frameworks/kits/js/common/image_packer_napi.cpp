@@ -304,7 +304,9 @@ bool SetPicture(ImagePackerAsyncContext *context)
 {
     IMAGE_LOGD("ImagePacker set picture");
     if (context->rPicture == nullptr) {
-        BuildMsgOnError(context, context->rImageSource == nullptr,
+        // The assertion must describe this branch: rImageSource is always null for TYPE_PICTURE, so the old
+        // "rImageSource == nullptr" argument suppressed the error message and error code.
+        BuildMsgOnError(context, false,
             "Picture is nullptr", IMAGE_BAD_PARAMETER);
         return false;
     }

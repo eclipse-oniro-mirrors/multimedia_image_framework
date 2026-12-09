@@ -16,8 +16,10 @@
 #ifndef FRAMEWORKS_INNERKITSIMPL_UTILS_INCLUDE_PIXEL_YUV_UTILS_H
 #define FRAMEWORKS_INNERKITSIMPL_UTILS_INCLUDE_PIXEL_YUV_UTILS_H
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include "image_type.h"
 #include "iosfwd"
@@ -41,6 +43,32 @@ namespace OHOS {
 namespace Media {
 
 class AbsMemory;
+
+// Upper bound for temporary YUV buffers, measured in bytes so uint8_t/uint16_t
+// buffers share one effective limit and cannot be doubled by the element size.
+// Intentionally below the 4GB decode-side source limit: a single transform may hold
+// several full-size temporaries, so this bounds the aggregate peak instead.
+constexpr uint64_t MAX_YUV_TEMP_BUFFER_SIZE = 512ULL * 1024 * 1024;
+
+struct YuvBufferDeleter {
+    void operator()(void *ptr) const
+    {
+        std::free(ptr);
+    }
+};
+
+// calloc returns nullptr on failure (no exception), and the deleter keeps the
+// ownership semantics of std::unique_ptr. This avoids the new->unique_ptr
+// pattern checked by G.RES.09 while preserving the nothrow error path.
+template <typename T>
+static inline std::unique_ptr<T, YuvBufferDeleter> MakeZeroedYuvBuffer(size_t count)
+{
+    if (count == 0 || count > SIZE_MAX / sizeof(T)) {
+        return nullptr;
+    }
+    // CC-OFFNXT(G.RES.09) calloc + custom deleter is the nothrow path; make_unique cannot provide it.
+    return std::unique_ptr<T, YuvBufferDeleter>(static_cast<T *>(std::calloc(count, sizeof(T))));
+}
 
 struct XYaxis {
     float xAxis = 0;
@@ -120,6 +148,9 @@ public:
      * @return true if the axis is legal, false otherwise
      */
     static bool IsLegalAxis(float xAxis, float yAxis, ImageInfo &info);
+
+    static uint32_t CalcScaleSize(const ImageInfo &imageInfo, float xAxis, float yAxis,
+        int32_t &dstWidth, int32_t &dstHeight);
 
     static std::unique_ptr<AbsMemory> CreateYuvMemory(PixelFormat pixelFormat, const std::string &memoryTag,
         int32_t dstWidth, int32_t dstHeight, AllocatorType allocatorType, uint64_t usage, void *srcSurfaceBuffer,

@@ -85,9 +85,13 @@ void AuxiliaryPictureImpl::WritePixelsFromBufferSync(array_view<uint8_t> data)
     if (taiheContext->arrayBuffer == nullptr || taiheContext->arrayBufferSize == 0) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Invalid args.");
         IMAGE_LOGE("Fail to get buffer info");
+        return;
     }
-    taiheContext->rAuxiliaryPicture->WritePixels(
+    uint32_t ret = taiheContext->rAuxiliaryPicture->WritePixels(
         static_cast<uint8_t*>(taiheContext->arrayBuffer), taiheContext->arrayBufferSize);
+    if (ret != OHOS::Media::SUCCESS) {
+        ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(ret), "Failed to write pixels.");
+    }
 }
 
 static bool ReadPixelsToBufferSyncExecute(std::unique_ptr<AuxiliaryPictureTaiheContext> &context)
@@ -180,7 +184,9 @@ void AuxiliaryPictureImpl::SetMetadataSync(MetadataType metadataType, weak::Meta
     }
     context->imageMetadata = metadataImpl->GetNativeMetadata();
     if (context->imageMetadata == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Empty native metadata");
         IMAGE_LOGE("Empty native metadata");
+        return;
     }
     context->rAuxiliaryPicture->SetMetadata(context->metadataType, context->imageMetadata);
     IMAGE_LOGD("[AuxiliaryPicture]SetMetadata OUT");

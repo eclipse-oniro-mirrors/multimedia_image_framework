@@ -71,7 +71,13 @@ ssize_t BufferMetadataStream::Write(uint8_t *data, ssize_t size)
         IMAGE_LOGE("BufferMetadataStream::Write failed, data is nullptr or size less than zero");
         return -1;
     }
-    if (currentOffset_ + static_cast<long>(size) > capacity_) {
+    // Add before comparing so an overflowing offset cannot wrap into a small value and bypass the capacity check.
+    long nextOffset = 0;
+    if (__builtin_add_overflow(currentOffset_, static_cast<long>(size), &nextOffset)) {
+        IMAGE_LOGE("BufferMetadataStream::Write failed, currentOffset + size is overflowed");
+        return -1;
+    }
+    if (nextOffset > capacity_) {
         CHECK_ERROR_RETURN_RET_LOG(memoryMode_ == Fix, -1,
             "BufferMetadataStream::Write failed, data size exceeds buffer capacity, "
             "currentOffset:%{public}ld, size:%{public}ld, capacity:%{public}ld",
@@ -79,12 +85,7 @@ ssize_t BufferMetadataStream::Write(uint8_t *data, ssize_t size)
 
         // Calculate the new capacity, ensuring it is a multiple of
         // BUFFER_IMAGE_STREAM_PAGE_SIZE
-        long newCapacity;
-        if (__builtin_add_overflow(currentOffset_, size, &newCapacity)) {
-            IMAGE_LOGE("New capacity is overflowed!");
-            return -1;
-        }
-        newCapacity = CalculateNewCapacity(currentOffset_, size);
+        long newCapacity = CalculateNewCapacity(currentOffset_, size);
         CHECK_ERROR_RETURN_RET_LOG(newCapacity > METADATA_STREAM_MAX_CAPACITY, -1,
             "BufferMetadataStream::Write failed, new capacity exceeds maximum capacity, "
             "newCapacity:%{public}ld, maxCapacity:%{public}d",

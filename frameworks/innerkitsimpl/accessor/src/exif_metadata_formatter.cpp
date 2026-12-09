@@ -14,6 +14,7 @@
  */
 
 #include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <regex>
 #include <string_view>
@@ -1014,19 +1015,37 @@ void ExifMetadatFormatter::RationalFormat(std::string &value)
 
 static bool ConvertToDouble(const std::string& str, double& value)
 {
+    if (str.empty()) {
+        return false;
+    }
     errno = 0;
     char* endPtr = nullptr;
     value = strtod(str.c_str(), &endPtr);
-    bool isOutOfRange = errno == ERANGE && *endPtr != '\0';
+    // Reject overflow/underflow (ERANGE) as well as partial parses: the old condition only treated ERANGE as
+    // an error when trailing characters remained, so a fully parsed "1e999" was accepted as HUGE_VAL.
+    bool isOutOfRange = (errno == ERANGE) || (endPtr == str.c_str()) || (*endPtr != '\0');
     CHECK_ERROR_RETURN_RET(isOutOfRange, false);
     return true;
+}
+
+static int64_t Gcd64(int64_t a, int64_t b)
+{
+    a = (a < 0) ? -a : a;
+    b = (b < 0) ? -b : b;
+    while (b != 0) {
+        int64_t remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    return a;
 }
 
 // convert decimal to rational string. 2.5 -> 5/2
 std::string ExifMetadatFormatter::GetFractionFromStr(const std::string &decimal, bool &isOutRange)
 {
+    size_t dotPos = decimal.find(".");
     // check int part out of range
-    std::string inPareStr = decimal.substr(0, decimal.find("."));
+    std::string inPareStr = decimal.substr(0, dotPos);
     int intPart = 0;
     auto [p, ec] = std::from_chars(inPareStr.data(), inPareStr.data() + inPareStr.size(), intPart);
     if (ec != std::errc()) {
@@ -1034,28 +1053,48 @@ std::string ExifMetadatFormatter::GetFractionFromStr(const std::string &decimal,
         isOutRange = true;
         return "";
     }
+    // 10^MAX_FRACTION_DIGITS still fits in int32; longer decimals cannot be represented as an EXIF rational
+    // and would make the pow() result overflow the int conversion below.
+    constexpr size_t MAX_FRACTION_DIGITS = 9;
+    size_t digitCount = (dotPos == std::string::npos) ? 0 : decimal.length() - dotPos - 1;
+    if (digitCount == 0 || digitCount > MAX_FRACTION_DIGITS) {
+        IMAGE_LOGE("%{public}s failed, fraction digits:%{public}zu is out of range", __func__, digitCount);
+        isOutRange = true;
+        return "";
+    }
 
     double decPart = 0.0;
-    std::string decPartStr = decimal.substr(decimal.find("."));
+    std::string decPartStr = decimal.substr(dotPos);
     if (!ConvertToDouble(decPartStr, decPart)) {
         IMAGE_LOGE("%{public}s failed, value out of range", __func__);
         isOutRange = true;
         return "";
     }
 
-    int numerator = decPart * pow(DECIMAL_BASE, decimal.length() - decimal.find(".") - 1);
-    int denominator = pow(DECIMAL_BASE, decimal.length() - decimal.find(".") - 1);
-
-    int gcdVal = ExifMetadatFormatter::Gcd(numerator, denominator);
-    if (gcdVal == 0) {
-        return std::to_string(numerator + intPart * denominator) + "/" + std::to_string(denominator);
+    double factor = pow(static_cast<double>(DECIMAL_BASE), static_cast<int>(digitCount));
+    double numeratorValue = decPart * factor;
+    if (!std::isfinite(numeratorValue) || numeratorValue > static_cast<double>(INT32_MAX)) {
+        IMAGE_LOGE("%{public}s failed, numerator is out of range", __func__);
+        isOutRange = true;
+        return "";
     }
-    numerator /= gcdVal;
-    denominator /= gcdVal;
+    int64_t numerator = static_cast<int64_t>(numeratorValue);
+    int64_t denominator = static_cast<int64_t>(factor);
 
-    numerator += intPart * denominator;
+    int64_t gcdVal = Gcd64(numerator, denominator);
+    if (gcdVal != 0) {
+        numerator /= gcdVal;
+        denominator /= gcdVal;
+    }
 
-    return std::to_string(numerator) + "/" + std::to_string(denominator);
+    int64_t resultNumerator = numerator + static_cast<int64_t>(intPart) * denominator;
+    if (denominator > INT32_MAX || resultNumerator > INT32_MAX || resultNumerator < INT32_MIN) {
+        IMAGE_LOGE("%{public}s failed, rational is out of range", __func__);
+        isOutRange = true;
+        return "";
+    }
+
+    return std::to_string(resultNumerator) + "/" + std::to_string(denominator);
 }
 
 // convert decimal to rational format. For example 2.5 -> 5/2
@@ -1673,10 +1712,20 @@ static bool ValidLatLong(const std::string &key, const std::string &value)
 
 static bool IsUint16(const std::string &s)
 {
+    // istringstream silently wraps a negative value into uint16_t (e.g. "-1" becomes 65535) without setting
+    // failbit, so reject anything that is not a pure decimal number first.
+    if (s.empty()) {
+        return false;
+    }
+    for (char c : s) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+    }
     std::istringstream iss(s);
-    uint16_t num;
+    uint32_t num = 0;
     iss >> num;
-    return !iss.fail() && iss.eof();
+    return !iss.fail() && iss.eof() && num <= UINT16_MAX;
 }
 
 // exif validation portal

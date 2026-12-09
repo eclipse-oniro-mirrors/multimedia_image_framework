@@ -40,6 +40,8 @@ public:
     std::vector<uint8_t> GetExifDataIfd0();
     std::vector<uint8_t> GetExifDataIfdExif();
     std::vector<uint8_t> GetExifDataIfdGps();
+    // File offsets of the CMT1/CMT2/CMT4 payload (IFD0/Exif/GPS), in the same order as the GetExifData* calls.
+    std::vector<uint64_t> GetExifDataOffsets() const;
 
 private:
     // Reading functions for boxes

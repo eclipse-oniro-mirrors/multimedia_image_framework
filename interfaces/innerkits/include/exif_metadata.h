@@ -21,6 +21,7 @@
 #include <libexif/huawei/exif-mnote-data-huawei.h>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "image_type.h"
 #include "metadata.h"
@@ -58,6 +59,10 @@ public:
     static ExifMetadata *Unmarshalling(Parcel &parcel);
     static ExifMetadata *Unmarshalling(Parcel &parcel, PICTURE_ERR &error);
     void GetFilterArea(const std::vector<std::string> &exifKeys, std::vector<std::pair<uint32_t, uint32_t>> &ranges);
+    // Containers such as CR3 store each IFD in a separate blob with its own TIFF header, so a single file
+    // offset cannot describe all of them. The three offsets are applied to the IFD0/IFD1, Exif/Interop and GPS
+    // IFDs respectively when filter areas are computed.
+    void SetFilterAreaBaseOffsets(uint32_t ifd0Offset, uint32_t exifIfdOffset, uint32_t gpsIfdOffset);
     MetadataType GetType() const override
     {
         return MetadataType::EXIF;
@@ -131,12 +136,13 @@ private:
     bool RemoveHwEntry(const std::string &key);
     bool SetCommonValue(const std::string &key, const std::string &value);
     void FindRationalRanges(ExifContent *content,
-        std::vector<std::pair<uint32_t, uint32_t>> &ranges, int index);
+        std::vector<std::pair<uint32_t, uint32_t>> &ranges, int index, uint32_t baseOffset);
     void FindRanges(const ExifTag &tag, std::vector<std::pair<uint32_t, uint32_t>> &ranges);
     int GetUserMakerNote(std::string& value) const;
     ExifData *exifData_;
     bool isSystemApi_ = false;
     mutable std::mutex mutex_;
+    std::vector<uint32_t> filterAreaBaseOffsets_;
 };
 } // namespace Media
 } // namespace OHOS

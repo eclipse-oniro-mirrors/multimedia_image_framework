@@ -55,7 +55,6 @@ static const int32_t DEGREES90 = 90;
 static const int32_t DEGREES180 = 180;
 static const int32_t DEGREES270 = 270;
 static const int32_t DEGREES360 = 360;
-static const float ROUND_FLOAT_NUMBER = 0.5f;
 constexpr uint8_t Y_SHIFT = 16;
 constexpr uint8_t U_SHIFT = 8;
 constexpr uint8_t V_SHIFT = 0;
@@ -334,8 +333,10 @@ uint32_t PixelYuv::Rotate(float degrees)
         return ERR_IMAGE_DATA_UNSUPPORT;
     }
     if (degrees < 0) {
-        int n = abs(degrees / DEGREES360);
-        degrees += DEGREES360 * (n + 1);
+        // Normalize with fmod instead of converting abs(degrees / 360) to int: the old conversion is undefined
+        // for large negative values such as -1e20f.
+        double reminder = std::fmod(static_cast<double>(-degrees), static_cast<double>(DEGREES360));
+        degrees = (reminder == 0) ? 0.0f : static_cast<float>(DEGREES360 - reminder);
     }
     OpenSourceLibyuv::RotationMode rotateNum = OpenSourceLibyuv::RotationMode::kRotate0;
 #if !defined(CROSS_PLATFORM)
@@ -509,14 +510,14 @@ uint32_t PixelYuv::Scale(float xAxis, float yAxis, AntiAliasingOption option)
     }
     ImageInfo imageInfo;
     GetImageInfo(imageInfo);
-    int32_t dstW = (imageInfo.size.width * xAxis + ROUND_FLOAT_NUMBER);
-    int32_t dstH = (imageInfo.size.height * yAxis + ROUND_FLOAT_NUMBER);
+    int32_t dstW = 0;
+    int32_t dstH = 0;
+    // xAxis/yAxis come from the application; validate the scaled size before narrowing it to int32_t.
+    uint32_t sizeRet = PixelYuvUtils::CalcScaleSize(imageInfo, xAxis, yAxis, dstW, dstH);
+    CHECK_ERROR_RETURN_RET_LOG(sizeRet != SUCCESS, sizeRet, "Invalid scale ratio");
     YUVStrideInfo dstStrides;
     auto dstMemory = CreateMemory(imageInfo.pixelFormat, "scale ImageData", dstW, dstH, dstStrides);
-    if (dstMemory == nullptr) {
-        IMAGE_LOGE("scale CreateMemory failed");
-        return ERR_IMAGE_MALLOC_ABNORMAL;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(dstMemory == nullptr, ERR_IMAGE_MALLOC_ABNORMAL, "scale CreateMemory failed");
     uint8_t *yuvData = reinterpret_cast<uint8_t *>(dstMemory->data.data);
 #if !defined(CROSS_PLATFORM)
     ImageUtils::UpdateYUVDataInfo(*this);
@@ -571,10 +572,7 @@ uint32_t PixelYuv::Scale(int32_t dstW, int32_t dstH, AntiAliasingOption option)
     }
     YUVStrideInfo dstStrides;
     auto dstMemory = CreateMemory(imageInfo.pixelFormat, "scale ImageData", dstW, dstH, dstStrides);
-    if (dstMemory == nullptr) {
-        IMAGE_LOGE("scale CreateMemory failed");
-        return ERR_IMAGE_MALLOC_ABNORMAL;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(dstMemory == nullptr, ERR_IMAGE_MALLOC_ABNORMAL, "scale CreateMemory failed");
     uint8_t *yuvData = reinterpret_cast<uint8_t *>(dstMemory->data.data);
 #if !defined(CROSS_PLATFORM)
     ImageUtils::UpdateYUVDataInfo(*this);
@@ -908,7 +906,9 @@ uint32_t PixelYuv::Translate(float xAxis, float yAxis)
 
 uint32_t PixelYuv::ReadPixel(const Position &pos, uint32_t &dst)
 {
-    if (pos.x < 0 || pos.y < 0) {
+    // The YUV pixel helpers do raw pointer arithmetic, so the upper bounds must be checked here (the base
+    // class implementation checks x < width and y < height as well).
+    if (pos.x < 0 || pos.y < 0 || pos.x >= imageInfo_.size.width || pos.y >= imageInfo_.size.height) {
         IMAGE_LOGE("read pixel by pos input invalid exception. [x(%{public}d), y(%{public}d)]", pos.x, pos.y);
         return ERR_IMAGE_INVALID_PARAMETER;
     }
@@ -935,7 +935,8 @@ bool PixelYuv::WritePixels(const uint32_t &color)
 
 uint32_t PixelYuv::WritePixel(const Position &pos, const uint32_t &color)
 {
-    if (!IsYuvFormat() || (pos.x < 0 || pos.y < 0)) {
+    bool invalidPos = pos.x < 0 || pos.y < 0 || pos.x >= imageInfo_.size.width || pos.y >= imageInfo_.size.height;
+    if (!IsYuvFormat() || invalidPos) {
         IMAGE_LOGE("write pixel by pos but input position is invalid. [x(%{public}d), y(%{public}d)]", pos.x, pos.y);
         return ERR_IMAGE_INVALID_PARAMETER;
     }

@@ -190,8 +190,13 @@ XMPFd_IO::XMPFd_IO(const std::string &filePath, bool readOnly)
     if (realpath(filePath.c_str(), resolvedPath) == nullptr) {
         this->ThrowErrnoExternalFailure("XMPFd_IO::XMPFd_IO(realpath)", errno);
     }
-    int flags = readOnly_ ? O_RDONLY : O_RDWR;
-    fd_ = open(resolvedPath, flags);
+    // Bitwise open flags are combined on an unsigned type to satisfy G.EXP.23; open() takes int.
+    constexpr unsigned int kOpenNoFollow = O_NOFOLLOW;
+    unsigned int flags = static_cast<unsigned int>(readOnly_ ? O_RDONLY : O_RDWR);
+    // realpath() and open() are not atomic: a file swapped for a symlink in between would be followed. O_NOFOLLOW
+    // makes open() fail with ELOOP instead, closing the TOCTOU window on the final path component.
+    flags |= kOpenNoFollow;
+    fd_ = open(resolvedPath, static_cast<int>(flags));
     if (fd_ < 0) {
         this->ThrowErrnoExternalFailure("XMPFd_IO::XMPFd_IO(open)", errno);
     }

@@ -1530,7 +1530,9 @@ bool ImageUtils::SetInitializationOptionAutoMem(InitializationOptions &option)
         option.useDMA = true;
         return true;
     }
-    if (option.size.width * option.size.height >= DMA_SIZE) {
+    // Compute in 64-bit: width/height come from the application and can overflow the int32 product.
+    int64_t pixelCount = static_cast<int64_t>(option.size.width) * static_cast<int64_t>(option.size.height);
+    if (pixelCount >= DMA_SIZE) {
         if (SetInitializationOptionDmaMem(option)) {
             return true;
         }

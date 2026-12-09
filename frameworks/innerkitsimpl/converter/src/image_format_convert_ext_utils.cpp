@@ -364,6 +364,8 @@ static bool YuvToRGB(const uint8_t *srcBuffer, const YUVDataInfo &yuvInfo, Pixel
 
 static bool I010Param(I010Info &i010Info)
 {
+    bool invalidSize = i010Info.width <= 0 || i010Info.height <= 0;
+    CHECK_ERROR_RETURN_RET_LOG(invalidSize, false, "Invalid I010 width or height!");
     i010Info.yStride = i010Info.width;
     i010Info.uStride = (i010Info.width + NUM_1) / NUM_2;
     i010Info.vStride = (i010Info.width + NUM_1) / NUM_2;
@@ -375,7 +377,7 @@ static bool I010Param(I010Info &i010Info)
         static_cast<size_t>(i010Info.uStride) * i010Info.uvHeight * NUM_2;
     bool cond = i010BufferSize <= NUM_0 || i010BufferSize > PIXEL_MAP_MAX_RAM_SIZE;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "Invalid destination buffer size calculation!");
-    uint16_t *i010Buffer = new (std::nothrow) uint16_t[i010BufferSize];
+    uint16_t *i010Buffer = new (std::nothrow) uint16_t[static_cast<size_t>(i010BufferSize)];
     CHECK_ERROR_RETURN_RET_LOG(i010Buffer == nullptr, false, "apply space for I420 buffer failed!");
     i010Info.I010Y = i010Buffer;
     i010Info.I010U = i010Info.I010Y + i010Info.height * i010Info.yStride;
@@ -495,7 +497,7 @@ static bool RGBAParam(DestConvertParam &srcParam)
     const size_t midBufferSize = static_cast<size_t>(srcParam.width) * srcParam.height * BYTES_PER_PIXEL_RGBA;
     bool cond = midBufferSize <= NUM_0 || midBufferSize > PIXEL_MAP_MAX_RAM_SIZE;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "Invalid destination buffer size calculation!");
-    uint8_t *midBuffer = new (std::nothrow) uint8_t[midBufferSize];
+    uint8_t *midBuffer = new (std::nothrow) uint8_t[static_cast<size_t>(midBufferSize)];
     CHECK_ERROR_RETURN_RET_LOG(midBuffer == nullptr, false, "apply space for I420 buffer failed!");
     srcParam.buffer = midBuffer;
     srcParam.slice[0] = srcParam.buffer;
@@ -905,7 +907,7 @@ static bool P010ToI010ToRGB10Param(const YUVDataInfo &yuvInfo, SrcConvertParam &
         static_cast<size_t>(i010Info.uStride) * i010Info.uvHeight * NUM_2;
     cond = i010BufferSize <= NUM_0 || i010BufferSize > PIXEL_MAP_MAX_RAM_SIZE;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "Invalid destination buffer size calculation!");
-    uint16_t *i010Buffer = new (std::nothrow) uint16_t[i010BufferSize];
+    uint16_t *i010Buffer = new (std::nothrow) uint16_t[static_cast<size_t>(i010BufferSize)];
     CHECK_ERROR_RETURN_RET_LOG(i010Buffer == nullptr, false, "apply space for I420 buffer failed!");
     i010Info.I010Y = i010Buffer;
     i010Info.I010U = i010Info.I010Y + yuvInfo.yHeight * i010Info.yStride;
