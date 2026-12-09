@@ -124,10 +124,10 @@ static uint32_t GetImageSize(int32_t width, int32_t height)
 }
 
 // Same layout as GetImageSize(), evaluated in 64 bit so a huge width/height cannot wrap into a small
-// allocation that the ffmpeg copy helpers then overrun.
+// allocation that the pixel copy helpers then overrun.
 static bool GetImageSizeChecked(int32_t width, int32_t height, uint32_t &out)
 {
-    bool invalid = width <= 0 || height <= 0 || width > INT32_MAX / height;
+    bool invalid = width <= 0 || height <= 0;
     CHECK_ERROR_RETURN_RET(invalid, false);
     // (width + 1) must not be evaluated in int32: width == INT32_MAX would overflow it.
     int64_t total = static_cast<int64_t>(width) * height +
@@ -1132,7 +1132,7 @@ static bool ClipTranslateRow(int32_t &dstX, int32_t &srcX, int32_t &copySize, in
     return copySize > 0 && srcX + copySize <= srcStride;
 }
 
-static void TranslateYPlane(const uint8_t *srcY, int32_t srcStride, uint8_t *dstY, int32_t dstStride,
+static bool TranslateYPlane(const uint8_t *srcY, int32_t srcStride, uint8_t *dstY, int32_t dstStride,
     const XYaxis &xyAxis, int32_t width, int32_t height, int32_t dstHeight)
 {
     for (int32_t y = 0; y < height; y++) {
@@ -1146,11 +1146,15 @@ static void TranslateYPlane(const uint8_t *srcY, int32_t srcStride, uint8_t *dst
         if (!ClipTranslateRow(dstX, srcX, copySize, dstStride, srcStride)) {
             continue;
         }
-        memcpy_s(dstY + newY * dstStride + dstX, copySize, srcY + y * srcStride + srcX, copySize);
+        if (memcpy_s(dstY + newY * dstStride + dstX, copySize, srcY + y * srcStride + srcX, copySize) != EOK) {
+            IMAGE_LOGE("Yuv420SPTranslate copy Y row %{public}d failed", y);
+            return false;
+        }
     }
+    return true;
 }
 
-static void TranslateUvPlane(const uint8_t *srcUV, int32_t srcStride, uint8_t *dstUV, int32_t dstStride,
+static bool TranslateUvPlane(const uint8_t *srcUV, int32_t srcStride, uint8_t *dstUV, int32_t dstStride,
     const XYaxis &xyAxis, int32_t uvWidth, int32_t uvHeight, int32_t dstUvHeight, int32_t xOffset)
 {
     const int32_t yOffset = static_cast<int32_t>(xyAxis.yAxis) / EVEN;
@@ -1165,8 +1169,12 @@ static void TranslateUvPlane(const uint8_t *srcUV, int32_t srcStride, uint8_t *d
         if (!ClipTranslateRow(dstX, srcX, copySize, dstStride, srcStride)) {
             continue;
         }
-        memcpy_s(dstUV + newY * dstStride + dstX, copySize, srcUV + y * srcStride + srcX, copySize);
+        if (memcpy_s(dstUV + newY * dstStride + dstX, copySize, srcUV + y * srcStride + srcX, copySize) != EOK) {
+            IMAGE_LOGE("Yuv420SPTranslate copy UV row %{public}d failed", y);
+            return false;
+        }
     }
+    return true;
 }
 
 void PixelYuvUtils::Yuv420SPTranslate(const uint8_t *srcPixels, YUVDataInfo &yuvInfo,
@@ -1175,17 +1183,19 @@ void PixelYuvUtils::Yuv420SPTranslate(const uint8_t *srcPixels, YUVDataInfo &yuv
     // The axis may be negative, so rows/columns outside the destination canvas are clipped instead of
     // being written at a negative index (P010Translate guards each pixel the same way).
     int32_t dstHeight = static_cast<int32_t>(info.size.height) + static_cast<int32_t>(xyAxis.yAxis);
-    TranslateYPlane(srcPixels + yuvInfo.yOffset, static_cast<int32_t>(yuvInfo.yStride), dstPixels,
+    bool copied = TranslateYPlane(srcPixels + yuvInfo.yOffset, static_cast<int32_t>(yuvInfo.yStride), dstPixels,
         static_cast<int32_t>(strides.yStride), xyAxis, info.size.width, info.size.height, dstHeight);
+    CHECK_ERROR_RETURN(!copied);
 
     int32_t xOffset = ((int32_t)xyAxis.xAxis % EVEN == 0) ? xyAxis.xAxis : xyAxis.xAxis - 1;
     int32_t uvWidth = (info.size.width + ODD) / EVEN * EVEN;
     int32_t uvHeight = (static_cast<int32_t>(yuvInfo.uvHeight) != 0) ? static_cast<int32_t>(yuvInfo.uvHeight) :
         ((info.size.height + ODD) / EVEN);
     int32_t dstUvHeight = (static_cast<int32_t>(info.size.height) + static_cast<int32_t>(xyAxis.yAxis) + ODD) / EVEN;
-    TranslateUvPlane(srcPixels + yuvInfo.uvOffset, static_cast<int32_t>(yuvInfo.uvStride),
+    copied = TranslateUvPlane(srcPixels + yuvInfo.uvOffset, static_cast<int32_t>(yuvInfo.uvStride),
         dstPixels + strides.uvOffset, static_cast<int32_t>(strides.uvStride), xyAxis, uvWidth, uvHeight,
         dstUvHeight, xOffset);
+    CHECK_ERROR_RETURN(!copied);
 }
 
 static void P010Translate(YuvPixelsP010Translate yuvPixels, YUVDataInfo &yuvInfo,

@@ -1242,7 +1242,9 @@ void ImageUtils::DumpHdrExtendMetadataEnabled(sptr<SurfaceBuffer>& buffer, const
     auto copyScalarField = [&dynamicMetadata, copySize](void *dst, size_t offset, size_t size) {
         bool invalid = dst == nullptr || offset > copySize || size > copySize - offset;
         CHECK_ERROR_RETURN(invalid);
-        (void)memcpy_s(dst, size, dynamicMetadata.data() + offset, size);
+        if (memcpy_s(dst, size, dynamicMetadata.data() + offset, size) != EOK) {
+            IMAGE_LOGW("HDR metadata dump: copy field at offset %{public}zu failed", offset);
+        }
     };
     const size_t gainmapOffset = fieldOffset(&LAYOUT.gainmapColorMeta);
     const size_t gainmapIccSize = fieldOffset(&LAYOUT.gainmapColorMeta.enhanceICCSize);

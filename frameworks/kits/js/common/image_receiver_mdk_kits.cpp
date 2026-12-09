@@ -67,8 +67,8 @@ static int32_t ImageReceiverNapiGetReceiverId(ImageReceiverNapi* native, struct 
         return IMAGE_RESULT_BAD_PARAMETER;
     }
     auto sId = receiver->iraContext_->GetReceiverKey();
-    // The NDK hands the receiver key out as an "ID string": the terminator must be written too, so the
-    // buffer must hold size() + 1 bytes. Otherwise callers using C string APIs read past the ID.
+    // The native interface hands the receiver key out as an "ID string": the terminator must be
+    // written too, so the buffer must hold size() + 1 bytes. Otherwise C string callers read past it.
     if (sId.empty() || args->inLen < sId.size() + 1) {
         return IMAGE_RESULT_BAD_PARAMETER;
     }
@@ -208,7 +208,7 @@ ImageReceiverNapi* ImageReceiver_Unwrap(napi_env env, napi_value value)
         return nullptr;
     }
     // Typed unwrap: only objects wrapped with the ImageReceiverNapi type tag are accepted, so passing
-    // another image module's wrapped object to the NDK entry cannot yield a mis-typed native pointer.
+    // another image module's wrapped object to the native entry cannot yield a mis-typed pointer.
     // The result is a borrowed pointer owned by napi (its wrap finalizer deletes it): never wrap it in
     // an owning smart pointer, or a failed tag check could delete an object napi still owns.
     ImageReceiverNapi* receiverNapi = nullptr;

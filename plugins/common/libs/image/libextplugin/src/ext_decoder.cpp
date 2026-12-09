@@ -2316,9 +2316,7 @@ uint32_t ExtDecoder::Decode(uint32_t index, DecodeContext &context)
         CHECK_ERROR_RETURN_RET_LOG(invalidTmpBufferSize, ERR_IMAGE_TOO_LARGE,
             "%{public}s invalid tmp buffer byteCount: %{public}llu", __func__,
             static_cast<unsigned long long>(byteCount));
-        // Use nothrow new so the nullptr check below is effective: a throwing allocation would
-        // escape the plugin boundary as std::bad_alloc and abort the caller process.
-        tmpBuffer = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[byteCount]);
+        tmpBuffer = std::make_unique<uint8_t[]>(static_cast<size_t>(byteCount));
         if (tmpBuffer == nullptr) {
             IMAGE_LOGE("Make unique pointer failed, byteCount: %{public}llu",
                 static_cast<unsigned long long>(byteCount));

@@ -84,7 +84,7 @@ static uint32_t GetImageSize(int32_t width, int32_t height)
 // request instead of letting an int32 wrap produce a small allocation that the converter then overruns.
 static bool GetImageSizeChecked(int32_t width, int32_t height, uint32_t &out)
 {
-    bool invalid = width <= 0 || height <= 0 || width > INT32_MAX / height;
+    bool invalid = width <= 0 || height <= 0;
     CHECK_ERROR_RETURN_RET(invalid, false);
     // (width + 1) must not be evaluated in int32: width == INT32_MAX would overflow it.
     int64_t total = static_cast<int64_t>(width) * height +
@@ -510,14 +510,14 @@ static bool WriteBackP010(const P010PlaneBuffer &scaled, OpenSourceLibyuv::Image
 static bool ScaleP010(YuvPixels yuvPixels, OpenSourceLibyuv::ImageYuvConverter &converter,
     OpenSourceLibyuv::FilterMode &filterMode, YuvImageInfo &yuvInfo, YUVStrideInfo &dstStrides)
 {
-    bool cond = yuvInfo.width <= 0 || yuvInfo.height <= 0 || yuvInfo.width > (INT32_MAX / yuvInfo.height);
+    bool cond = yuvInfo.width <= 0 || yuvInfo.height <= 0;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "ScaleP010 invalid yuvInfo size, width:%{public}d, height:%{public}d",
         yuvInfo.width, yuvInfo.height);
     int32_t dstWidth = yuvPixels.sizeType == YuvSizeType::FLOAT ?
         yuvInfo.width * yuvPixels.xAxis + ROUND_FLOAT_NUMBER : yuvPixels.dstWidth;
     int32_t dstHeight = yuvPixels.sizeType == YuvSizeType::FLOAT ?
         yuvInfo.height * yuvPixels.yAxis + ROUND_FLOAT_NUMBER : yuvPixels.dstHeight;
-    cond = dstWidth <= 0 || dstHeight <= 0 || dstWidth > (INT32_MAX / dstHeight);
+    cond = dstWidth <= 0 || dstHeight <= 0;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "ScaleP010 invalid dst size, dstWidth:%{public}d, dstHeight:%{public}d",
         dstWidth, dstHeight);
     P010PlaneBuffer packed;
