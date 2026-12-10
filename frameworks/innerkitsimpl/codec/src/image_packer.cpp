@@ -421,6 +421,12 @@ uint32_t ImagePacker::DoEncodingFunc(std::function<uint32_t(ImagePlugin::AbsImag
     rets.resize(SIZE_ZERO);
     bool isSuccessOnce = false;
     for (size_t i = SIZE_ZERO; i < encoders_.size(); i++) {
+        if (encoders_.at(i) == nullptr) {
+            // A previous successful FinalizePacking(forAll=false) call resets the non-selected encoders but
+            // keeps the vector size; skip them if the caller reuses the packer without StartPacking.
+            IMAGE_LOGD("DoEncodingFunc skip a released encoder.");
+            continue;
+        }
         if (!forAll && isSuccessOnce) {
             IMAGE_LOGD("DoEncodingFunc encoding successed, reset other encoder.");
             encoders_.at(i).reset();

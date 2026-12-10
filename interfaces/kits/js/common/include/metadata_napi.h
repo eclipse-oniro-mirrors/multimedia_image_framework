@@ -66,6 +66,11 @@ public:
         return nativeMetadata_;
     }
 
+    static constexpr napi_type_tag NAPI_TYPE_TAG = {
+        .lower = 0x6d65746164617461ULL,
+        .upper = 0x6e6170695f746167ULL
+    };
+
 private:
     static napi_value Constructor(napi_env env, napi_callback_info info);
     static void Destructor(napi_env env, void *nativeObject, void *finalize);

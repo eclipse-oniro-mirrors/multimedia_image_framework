@@ -157,6 +157,34 @@ void JpgYuvDecoderTest::DecodeToYUV(std::string srcjpg, int width, int height, J
     delete[] jpegBuffer;
 }
 
+/**
+ * @tc.name: Fast420DecodeRejectsZeroSizeWithMatchingZeroCapacity
+ * @tc.desc: Reject a zero output before passing a null destination to libjpeg.
+ * @tc.type: FUNC
+ */
+HWTEST_F(JpgYuvDecoderTest, Fast420DecodeRejectsZeroSizeWithMatchingZeroCapacity, TestSize.Level3)
+{
+    JpegDecoderYuv decoder;
+    DecodeContext context;
+    decoder.decodeParameter_.yuvBufferSize_ = 0;
+    EXPECT_EQ(decoder.DecodeFrom420To420(context, nullptr, 0, 0),
+        JpegYuvDecodeError_MemoryNotEnoughToSaveResult);
+}
+
+/**
+ * @tc.name: DecompressedYuvSizeRejectsOversizedAndInvalidPlanes
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(JpgYuvDecoderTest, DecompressedYuvSizeRejectsOversizedAndInvalidPlanes, TestSize.Level3)
+{
+    EXPECT_EQ(JpegDecoderYuv::GetJpegDecompressedYuvSize(0, 2, TJSAMP_420), 0);
+    EXPECT_EQ(JpegDecoderYuv::GetJpegDecompressedYuvSize(2, 2, TJSAMP_420), 6);
+    EXPECT_EQ(JpegDecoderYuv::GetJpegDecompressedYuvSize(2, 2, TJSAMP_GRAY), 4);
+    EXPECT_EQ(JpegDecoderYuv::GetJpegDecompressedYuvSize(40000, 40000, TJSAMP_444), 0);
+    EXPECT_EQ(JpegDecoderYuv::GetJpegDecompressedYuvSize(2, 2, -1), 0);
+}
+
 HWTEST_F(JpgYuvDecoderTest, JpgYuvDecoderTest001, TestSize.Level3)
 {
     int32_t jpegwidth = 480;

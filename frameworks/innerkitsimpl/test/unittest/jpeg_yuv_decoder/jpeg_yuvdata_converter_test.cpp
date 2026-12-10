@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 
+#include <cstring>
 #include <gtest/gtest.h>
 #include "jpeg_yuvdata_converter.h"
 
@@ -34,6 +35,41 @@ public:
     JpegYuvdataConverterTest() {}
     ~JpegYuvdataConverterTest() {}
 };
+
+/**
+ * @tc.name: GrayConversionValidatesInterleavedPlaneAndSize
+ * @tc.desc: Reject missing, empty and overflowing UV planes without writing outside a valid Y plane.
+ * @tc.type: FUNC
+ */
+HWTEST_F(JpegYuvdataConverterTest, GrayConversionValidatesInterleavedPlaneAndSize, TestSize.Level3)
+{
+    uint8_t input[4] = {1, 2, 3, 4};
+    uint8_t output[4] = {};
+    uint8_t chroma[2] = {};
+    YuvPlaneInfo src;
+    src.imageWidth = 2;
+    src.imageHeight = 2;
+    src.strides[YCOM] = 2;
+    src.planes[YCOM] = input;
+    YuvPlaneInfo dst;
+    dst.planes[YCOM] = output;
+    dst.strides[YCOM] = 2;
+    dst.planes[UCOM] = chroma;
+    dst.planes[VCOM] = chroma + 1;
+    dst.strides[UCOM] = dst.strides[VCOM] = 1;
+    dst.planeHeight[UCOM] = dst.planeHeight[VCOM] = 1;
+    EXPECT_EQ(I400ToYUV420Sp(src, dst), -1);
+    dst.planes[UVCOM] = chroma;
+    ASSERT_EQ(I400ToYUV420Sp(src, dst), 0);
+    EXPECT_EQ(memcmp(input, output, sizeof(input)), 0);
+    EXPECT_EQ(chroma[0], 0x80);
+    EXPECT_EQ(chroma[1], 0x80);
+    dst.planeHeight[UCOM] = dst.planeHeight[VCOM] = 0;
+    EXPECT_EQ(I400ToYUV420Sp(src, dst), -1);
+    dst.strides[UCOM] = UINT32_MAX;
+    dst.planeHeight[UCOM] = 2;
+    EXPECT_EQ(I400ToYUV420Sp(src, dst), -1);
+}
 
 /**
  * @tc.name: IsValidYuvGrayDataTest001

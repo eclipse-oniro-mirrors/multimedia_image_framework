@@ -14,6 +14,7 @@
 */
 #include "image_common.h"
 #include "image_common_impl.h"
+#include <cstdlib>
 #include "image_utils.h"
 #include "exif_metadata.h"
 #include "image_type.h"
@@ -79,14 +80,16 @@ Image_ErrorCode OH_PictureMetadata_GetProperty(OH_PictureMetadata *metadata, Ima
         return IMAGE_BAD_PARAMETER;
     }
     value->size = (value->size == 0) ? val.size() : value->size;
-    auto uniptrTmp = std::make_unique<char[]>(value->size);
-    if (uniptrTmp == nullptr) {
+    // Match the caller's free() and keep any bytes beyond the property value zero-initialized.
+    char *data = static_cast<char *>(calloc(value->size, sizeof(char)));
+    if (data == nullptr) {
         return IMAGE_ALLOC_FAILED;
     }
-    if (EOK != memcpy_s(uniptrTmp.get(), value->size, val.c_str(), val.size())) {
+    if (EOK != memcpy_s(data, value->size, val.c_str(), val.size())) {
+        free(data);
         return IMAGE_COPY_FAILED;
     }
-    value->data  = uniptrTmp.release();
+    value->data = data;
     return IMAGE_SUCCESS;
 }
 
@@ -135,17 +138,17 @@ Image_ErrorCode OH_PictureMetadata_GetPropertyWithNull(OH_PictureMetadata *metad
     }
 
     size_t allocSize = val.size() + 1;
-    auto uniptrTmp = std::make_unique<char[]>(allocSize);
-    if (uniptrTmp == nullptr) {
+    char *data = static_cast<char *>(malloc(allocSize));
+    if (data == nullptr) {
         return IMAGE_INVALID_PARAMETER;
     }
-
-    if (EOK != memcpy_s(uniptrTmp.get(), allocSize, val.c_str(), val.size())) {
+    if (EOK != memcpy_s(data, allocSize, val.c_str(), val.size())) {
+        free(data);
         return IMAGE_INVALID_PARAMETER;
     }
-    uniptrTmp[val.size()] = '\0';
+    data[val.size()] = '\0';
 
-    value->data = uniptrTmp.release();
+    value->data = data;
     value->size = val.size();
     return IMAGE_SUCCESS;
 }

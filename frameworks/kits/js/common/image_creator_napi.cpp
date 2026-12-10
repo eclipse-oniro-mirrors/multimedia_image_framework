@@ -15,6 +15,7 @@
 
 #include "image_creator_napi.h"
 #include <uv.h>
+#include <cstdint>
 #include "media_errors.h"
 #include "image_log.h"
 #include "image_napi_utils.h"
@@ -96,10 +97,15 @@ static void CommonCallbackRoutine(napi_env env, Contextc &context, const napi_va
             context->callbackRef = nullptr;
         }
 
-        napi_delete_async_work(env, context->work);
+        if (context->work != nullptr) {
+            napi_delete_async_work(env, context->work);
+            context->work = nullptr;
+        }
 
+        ImageCreatorNapi* wrapper = context->constructor_;
         delete context;
         context = nullptr;
+        ImageCreatorNapi::OnAsyncWorkDone(wrapper);
     }
     IMAGE_FUNCTION_OUT();
 }
@@ -181,6 +187,9 @@ napi_value ImageCreatorNapi::Constructor(napi_env env, napi_callback_info info)
         if (reference != nullptr) {
             reference->env_ = env;
             reference->imageCreator_ = staticInstance_;
+            // Consume the staging value so it cannot be rebound and cannot keep the native creator alive after
+            // this wrapper is released.
+            staticInstance_ = nullptr;
             status = napi_wrap(env, thisVar, reinterpret_cast<void *>(reference.get()),
                                ImageCreatorNapi::Destructor, nullptr, nullptr);
             if (status == napi_ok) {
@@ -196,8 +205,36 @@ napi_value ImageCreatorNapi::Constructor(napi_env env, napi_callback_info info)
     return undefineVar;
 }
 
+void ImageCreatorNapi::AddAsyncWork(ImageCreatorNapi* obj)
+{
+    if (obj != nullptr) {
+        obj->asyncWorkCount_.fetch_add(1);
+    }
+}
+
+void ImageCreatorNapi::OnAsyncWorkDone(ImageCreatorNapi* obj)
+{
+    if (obj == nullptr) {
+        return;
+    }
+    if (obj->asyncWorkCount_.fetch_sub(1) == 1 && obj->pendingRelease_.load()) {
+        delete obj;
+    }
+}
+
 void ImageCreatorNapi::Destructor(napi_env env, void *nativeObject, void *finalize)
 {
+    if (nativeObject == nullptr) {
+        return;
+    }
+    auto obj = static_cast<ImageCreatorNapi *>(nativeObject);
+    // Contexts in flight hold a raw constructor_ pointer. Defer deletion until they finish; otherwise a GC
+    // finalizer could free the wrapper while an async callback still dereferences it.
+    if (obj->asyncWorkCount_.load() > 0) {
+        obj->pendingRelease_.store(true);
+        return;
+    }
+    delete obj;
 }
 
 napi_value ImageCreatorNapi::CreateImageCreator(napi_env env, std::shared_ptr<ImageCreator> imageCreator)
@@ -272,6 +309,17 @@ napi_value ImageCreatorNapi::JSCreateImageCreator(napi_env env, napi_callback_in
     if (!ImageNapiUtils::ParseImageCreatorReceiverArgs(env, argc, argv, args, errMsg)) {
         return ImageNapiUtils::ThrowExceptionError(env, COMMON_ERR_INVALID_PARAMETER, errMsg);
     }
+    // Values are passed straight to Surface::SetDefaultWidthAndHeight/SetQueueSize; reject negative or
+    // absurd sizes here instead of letting Surface attempt a multi-GB allocation.
+    constexpr int64_t MAX_CREATOR_PIXELS = INT32_MAX / 4; // one RGBA buffer must fit in int32
+    constexpr int32_t MAX_CREATOR_CAPACITY = 1024;
+    bool invalidArgs = args[PARAM0] <= 0 || args[PARAM1] <= 0 || args[PARAM3] <= 0 ||
+        static_cast<int64_t>(args[PARAM0]) * args[PARAM1] > MAX_CREATOR_PIXELS ||
+        args[PARAM3] > MAX_CREATOR_CAPACITY;
+    if (invalidArgs) {
+        return ImageNapiUtils::ThrowExceptionError(env, COMMON_ERR_INVALID_PARAMETER,
+            "invalid width, height or capacity");
+    }
     status = napi_get_reference_value(env, sConstructor_, &constructor);
     if (IMG_IS_OK(status)) {
         staticInstance_ = ImageCreator::CreateImageCreator(args[PARAM0],
@@ -325,7 +373,7 @@ static bool PrepareOneArg(ImageCreatorCommonArgs &args, struct ImageCreatorInner
     return true;
 }
 
-static void JSCommonProcessSendEvent(ImageCreatorCommonArgs &args, napi_status status,
+static bool JSCommonProcessSendEvent(ImageCreatorCommonArgs &args, napi_status status,
                                      ImageCreatorAsyncContext* context, napi_event_priority prio)
 {
     auto task = [args, status, context]() {
@@ -333,7 +381,9 @@ static void JSCommonProcessSendEvent(ImageCreatorCommonArgs &args, napi_status s
     };
     if (napi_status::napi_ok != napi_send_event(args.env, task, prio, args.taskName)) {
         IMAGE_LOGE("JSCommonProcessSendEvent: failed to SendEvent!");
+        return false;
     }
+    return true;
 }
 
 napi_value ImageCreatorNapi::JSCommonProcess(ImageCreatorCommonArgs &args)
@@ -370,11 +420,25 @@ napi_value ImageCreatorNapi::JSCommonProcess(ImageCreatorCommonArgs &args)
         return ic.result;
     }
     if (args.async == CreatorCallType::ASYNC) {
+        ImageCreatorNapi::AddAsyncWork(ic.context->constructor_);
         if (args.asyncLater) {
-            args.nonAsyncBack(args, ic);
+            ImageCreatorNapi* wrapper = ic.context != nullptr ? ic.context->constructor_ : nullptr;
+            bool registered = args.nonAsyncBack(args, ic);
+            // JsOn moves the context into a listener (which decrements on destruction); JsOffOneArg keeps it
+            // local and destroys it here, so the in-flight count must be dropped now.
+            if ((!registered || ic.context != nullptr) && wrapper != nullptr) {
+                ImageCreatorNapi::OnAsyncWorkDone(wrapper);
+            }
         } else {
-            JSCommonProcessSendEvent(args, ic.status, ic.context.get(), napi_eprio_high);
-            ic.context.release();
+            ImageCreatorAsyncContext* rawContext = ic.context.get();
+            if (JSCommonProcessSendEvent(args, ic.status, rawContext, napi_eprio_high)) {
+                ic.context.release();
+            } else {
+                // The event never runs, so run the completion callback synchronously to release the context,
+                // settle the deferred and decrement the in-flight counter.
+                ic.context.release();
+                args.callBack(args.env, napi_status::napi_error, rawContext);
+            }
         }
     } else {
         args.nonAsyncBack(args, ic);
@@ -410,7 +474,7 @@ napi_value ImageCreatorNapi::JsGetSize(napi_env env, napi_callback_info info)
 
     args.nonAsyncBack = [](ImageCreatorCommonArgs &args, ImageCreatorInnerContext &ic) -> bool {
         napi_get_undefined(args.env, &(ic.result));
-        auto native = ic.context->constructor_->imageCreator_;
+        auto native = ic.context->creator_;
         if (native == nullptr) {
             IMAGE_ERR("Native instance is nullptr");
             return false;
@@ -440,7 +504,7 @@ napi_value ImageCreatorNapi::JsGetCapacity(napi_env env, napi_callback_info info
 
     args.nonAsyncBack = [](ImageCreatorCommonArgs &args, ImageCreatorInnerContext &ic) -> bool {
         napi_get_undefined(args.env, &(ic.result));
-        auto native = ic.context->constructor_->imageCreator_;
+        auto native = ic.context->creator_;
         if (native == nullptr) {
             IMAGE_ERR("Native instance is nullptr");
             return false;
@@ -468,7 +532,7 @@ napi_value ImageCreatorNapi::JsGetFormat(napi_env env, napi_callback_info info)
 
     args.nonAsyncBack = [](ImageCreatorCommonArgs &args, ImageCreatorInnerContext &ic) -> bool {
         napi_get_undefined(args.env, &(ic.result));
-        auto native = ic.context->constructor_->imageCreator_;
+        auto native = ic.context->creator_;
         if (native == nullptr) {
             IMAGE_ERR("Native instance is nullptr");
             return false;
@@ -503,7 +567,7 @@ napi_value ImageCreatorNapi::JsDequeueImage(napi_env env, napi_callback_info inf
         napi_value result = nullptr;
         napi_get_undefined(env, &result);
 
-        auto native = context->constructor_->imageCreator_;
+        auto native = context->creator_;
         if (native != nullptr) {
         result = ImageNapi::Create(env, native->DequeueNativeImage());
         if (result == nullptr) {
@@ -573,7 +637,7 @@ bool ImageCreatorNapi::JsQueueImageSendEvent(napi_env env, ImageCreatorAsyncCont
         IMAGE_FUNCTION_IN();
         napi_value result = nullptr;
         napi_get_undefined(env, &result);
-        auto native = context->constructor_->imageCreator_;
+        auto native = context->creator_;
         if (native == nullptr || context->imageNapi_ == nullptr) {
             IMAGE_ERR("Native instance is nullptr");
             context->status = ERR_IMAGE_INIT_ABNORMAL;
@@ -616,6 +680,11 @@ napi_value ImageCreatorNapi::JsQueueImage(napi_env env, napi_callback_info info)
         IMAGE_ERR("fail to unwrap constructor_ %{public}d", status);
         return result;
     }
+    context->creator_ = context->constructor_->imageCreator_;
+    if (context->creator_ == nullptr) {
+        IMAGE_ERR("native ImageCreator is null");
+        return result;
+    }
 
     if (!JsQueueArgs(env, argc, argv, context->imageNapi_, &(context->callbackRef))) {
         return result;
@@ -624,8 +693,14 @@ napi_value ImageCreatorNapi::JsQueueImage(napi_env env, napi_callback_info info)
         napi_create_promise(env, &(context->deferred), &result);
     }
 
+    ImageCreatorNapi::AddAsyncWork(context->constructor_);
     if (JsQueueImageSendEvent(env, context.get(), napi_eprio_high, "ImageCreator.queueImage")) {
         context.release();
+    } else {
+        // The event never runs; complete synchronously so the promise/callback and native context are released.
+        context->status = ERR_IMAGE_INIT_ABNORMAL;
+        ImageCreatorAsyncContext* rawContext = context.release();
+        CommonCallbackRoutine(env, rawContext, result);
     }
     IMAGE_FUNCTION_OUT();
     return result;
@@ -764,7 +839,7 @@ napi_value ImageCreatorNapi::JsOn(napi_env env, napi_callback_info info)
         IMAGE_LINE_IN();
         napi_get_undefined(args.env, &(ic.result));
 
-        auto native = ic.context->constructor_->imageCreator_;
+        auto native = ic.context->creator_;
         if (native == nullptr) {
             IMAGE_ERR("Native instance is nullptr");
             ic.context->status = ERR_IMAGE_INIT_ABNORMAL;
@@ -824,8 +899,8 @@ napi_value ImageCreatorNapi::JsOffOneArg(napi_env env, napi_callback_info info)
         napi_get_undefined(args.env, &ic.result);
 
         if (ic.context != nullptr && ic.context->constructor_ != nullptr
-            && ic.context->constructor_->imageCreator_ != nullptr) {
-            ic.context->constructor_->imageCreator_->UnRegisterBufferReleaseListener();
+            && ic.context->creator_ != nullptr) {
+            ic.context->creator_->UnRegisterBufferReleaseListener();
         }
         ic.context->status = SUCCESS;
         napi_create_uint32(args.env, ic.context->status, &ic.result);
@@ -850,12 +925,13 @@ napi_value ImageCreatorNapi::JsOffTwoArgs(napi_env env, napi_callback_info info)
     args.callBack = [](napi_env env, napi_status status, Contextc context) {
         IMAGE_LINE_IN();
         napi_value result = nullptr;
-        if (context == nullptr || context->constructor_ == nullptr ||
-            context->constructor_->imageCreator_ == nullptr) {
+        if (context == nullptr || context->constructor_ == nullptr) {
             return;
         }
         napi_get_undefined(env, &result);
-        context->constructor_->imageCreator_->UnRegisterBufferReleaseListener();
+        if (context->creator_ != nullptr) {
+            context->creator_->UnRegisterBufferReleaseListener();
+        }
         context->status = SUCCESS;
         CommonCallbackRoutine(env, context, result);
         IMAGE_LINE_OUT();

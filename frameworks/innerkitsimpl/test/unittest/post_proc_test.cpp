@@ -69,6 +69,21 @@ public:
 };
 
 /**
+ * @tc.name: SLRWeightsRejectNaNAndExcessiveBudget
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PostProcTest, SLRWeightsRejectNaNAndExcessiveBudget, TestSize.Level3)
+{
+    EXPECT_EQ(SLRProc::GetWeights(std::numeric_limits<float>::quiet_NaN(), 1), nullptr);
+    EXPECT_EQ(SLRProc::GetWeights(1.0f, 4 * 1024 * 1024 + 1), nullptr);
+    auto weights = SLRProc::GetWeights(1.0f / 128.0f, 1);
+    ASSERT_NE(weights, nullptr);
+    ASSERT_EQ(weights->size(), 1);
+    EXPECT_EQ(weights->front().size(), 128);
+}
+
+/**
  * @tc.name: SLRMatRejectsInvalidBufferLayout
  * @tc.desc: Reject row strides and buffer capacities that cannot cover the last pixel.
  * @tc.type: FUNC
@@ -108,6 +123,44 @@ HWTEST_F(PostProcTest, SLRProcRejectsInvalidDestinationCapacity, TestSize.Level3
     auto weightY = SLRProc::GetWeights(0.5f, dstSize.height);
 
     EXPECT_FALSE(SLRProc::Serial(src, dst, weightX, weightY));
+}
+
+/**
+ * @tc.name: SLRProcScalesWithBoundedRadius
+ * @tc.desc: Keep weight validation and sampling consistent at and beyond the radius limit.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PostProcTest, SLRProcScalesWithBoundedRadius, TestSize.Level3)
+{
+    const Size srcSizes[] = {{128, 2}, {130, 2}, {256, 2}, {2, 256}, {260, 130}};
+    constexpr Size dstSize = {2, 2};
+    constexpr int32_t dstStride = 3;
+    constexpr uint32_t color = 0x80808080;
+    constexpr uint32_t sentinel = 0x12345678;
+    for (const auto &srcSize : srcSizes) {
+        std::vector<uint32_t> srcPixels(srcSize.width * srcSize.height, color);
+        SLRMat src(srcSize, PixelFormat::RGBA_8888, srcPixels.data(), srcSize.width,
+            srcPixels.size() * sizeof(uint32_t));
+        auto weightX = SLRProc::GetWeights(static_cast<float>(dstSize.width) / srcSize.width, dstSize.width);
+        auto weightY = SLRProc::GetWeights(static_cast<float>(dstSize.height) / srcSize.height, dstSize.height);
+        ASSERT_NE(weightX, nullptr);
+        ASSERT_NE(weightY, nullptr);
+        for (bool parallel : {false, true}) {
+            std::vector<uint32_t> dstPixels(dstStride * dstSize.height + 1, sentinel);
+            SLRMat dst(dstSize, PixelFormat::RGBA_8888, dstPixels.data(), dstStride,
+                dstPixels.size() * sizeof(uint32_t));
+            bool success = parallel ? SLRProc::Parallel(src, dst, weightX, weightY) :
+                SLRProc::Serial(src, dst, weightX, weightY);
+            ASSERT_TRUE(success);
+            for (int32_t row = 0; row < dstSize.height; ++row) {
+                for (int32_t column = 0; column < dstSize.width; ++column) {
+                    EXPECT_EQ(dstPixels[row * dstStride + column], color);
+                }
+                EXPECT_EQ(dstPixels[row * dstStride + dstSize.width], sentinel);
+            }
+            EXPECT_EQ(dstPixels.back(), sentinel);
+        }
+    }
 }
 
 /**

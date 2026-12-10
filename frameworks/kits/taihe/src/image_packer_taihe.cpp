@@ -17,6 +17,8 @@
 #include "image_log.h"
 #include "image_packer.h"
 #include "image_packer_taihe.h"
+
+#include <new>
 #include "image_source_taihe.h"
 #include "image_taihe_utils.h"
 #include "image_trace.h"
@@ -200,8 +202,12 @@ static bool HandlePixelMapList(std::unique_ptr<ImagePackerTaiheContext>& context
 static bool ParsePackOptionOfDelayTimes(std::unique_ptr<ImagePackerTaiheContext>& context,
     PackingOptionsForSequence const& options)
 {
-    int32_t num;
+    int32_t num = 0;
     uint32_t len = options.delayTimeList.size();
+    if (len == 0 && context->frameCount > 0) {
+        IMAGE_LOGE("Invalid delayTimeList, empty");
+        return false;
+    }
     for (size_t i = 0; i < len; i++) {
         num = options.delayTimeList[i];
         if (num <= 0 || num > MASK_16) {
@@ -221,6 +227,11 @@ static bool ParsePackOptionOfDelayTimes(std::unique_ptr<ImagePackerTaiheContext>
 static bool ParsePackOptionOfFrameCount(std::unique_ptr<ImagePackerTaiheContext>& context,
     PackingOptionsForSequence const& options)
 {
+    constexpr uint32_t MAX_FRAME_COUNT = 10000;
+    if (options.frameCount == 0 || options.frameCount > MAX_FRAME_COUNT) {
+        IMAGE_LOGE("Invalid frameCount: %{public}u", options.frameCount);
+        return false;
+    }
     context->frameCount = options.frameCount;
     if (!HandlePixelMapList(context)) {
         return false;
@@ -635,7 +646,7 @@ static bool CopyBufferForTaihe(void *srcData, size_t dataLength,
         return true;
     }
 
-    destBuffer = std::make_unique<uint8_t[]>(dataLength);
+    destBuffer.reset(new (std::nothrow) uint8_t[dataLength]);
     if (destBuffer == nullptr) {
         IMAGE_LOGE("CopyBufferForTaihe: fail to allocate input buffer");
         ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "fail to allocate input buffer");
@@ -689,11 +700,16 @@ void ImagePackerImpl::PackBinaryImageToTiffFileSync(BinaryBufferInfo const& buff
     context->tiffOptions = ParseTiffOptions(options);
     if (!ParseTiffBufferInfo(bufferInfo, context)) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "Parse BinaryBufferInfo failed.");
+        return;
     }
 
     ImageTaiheUtils::HicheckerReport();
 
-    uint32_t ret = nativeImagePacker_->PackBinaryImageToTiffFile(context->pixelBufferInfo,
+    if (context->rImagePacker == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "ImagePacker is released");
+        return;
+    }
+    uint32_t ret = context->rImagePacker->PackBinaryImageToTiffFile(context->pixelBufferInfo,
         context->fd, context->tiffOptions);
     if (ret != OHOS::Media::SUCCESS) {
         uint32_t errorCode = (ret == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER) ?
@@ -712,6 +728,7 @@ array<uint8_t> ImagePackerImpl::PackBinaryImageToTiffDataSync(BinaryBufferInfo c
     context->tiffOptions = ParseTiffOptions(options);
     if (!ParseTiffBufferInfo(bufferInfo, context)) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "Parse BinaryBufferInfo failed.");
+        return array<uint8_t>(0);
     }
     uint32_t rowBytes = (context->pixelBufferInfo.bytesPerRow > 0) ?
                         context->pixelBufferInfo.bytesPerRow :
@@ -720,18 +737,28 @@ array<uint8_t> ImagePackerImpl::PackBinaryImageToTiffDataSync(BinaryBufferInfo c
     constexpr uint32_t TIFF_METADATA_MARGIN = 4096;  // Margin for TIFF header/IFD/metadata
     if (imageDataSize > std::numeric_limits<uint32_t>::max() - TIFF_METADATA_MARGIN) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "Image size too large.");
+        return array<uint8_t>(0);
     }
     uint32_t estimatedSize = static_cast<uint32_t>(imageDataSize) + TIFF_METADATA_MARGIN;
-    context->resultBuffer = std::make_unique<uint8_t[]>(estimatedSize);
+    context->resultBuffer.reset(new (std::nothrow) uint8_t[estimatedSize]);
+    if (context->resultBuffer == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "Alloc TIFF buffer failed");
+        return array<uint8_t>(0);
+    }
     uint32_t outputSize = static_cast<uint32_t>(estimatedSize);
     ImageTaiheUtils::HicheckerReport();
 
-    uint32_t ret = nativeImagePacker_->PackBinaryImageToTiffData(
+    if (context->rImagePacker == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "ImagePacker is released");
+        return array<uint8_t>(0);
+    }
+    uint32_t ret = context->rImagePacker->PackBinaryImageToTiffData(
         context->pixelBufferInfo, context->tiffOptions, context->resultBuffer.get(), outputSize);
     if (ret != OHOS::Media::SUCCESS) {
         uint32_t errorCode = (ret == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER) ?
             IMAGE_PACKER_INVALID_PARAMETER : IMAGE_ENCODE_FAILED;
         ImageTaiheUtils::ThrowExceptionError(errorCode, "PackBinaryImageToTiffData failed.");
+        return array<uint8_t>(0);
     }
 
     array<uint8_t> result(outputSize);
@@ -789,8 +816,15 @@ static bool PackingExec(std::unique_ptr<ImagePackerTaiheContext> &context)
         return false;
     }
     IMAGE_LOGD("ImagePacker BufferSize %{public}" PRId64, context->resultBufferSize);
-    context->resultBuffer = std::make_unique<uint8_t[]>(
-        (context->resultBufferSize <= 0) ? GetDefaultBufferSize(context) : context->resultBufferSize);
+    constexpr int64_t MAX_PACK_BUFFER_SIZE = 1LL * 1024 * 1024 * 1024;
+    int64_t allocSize = (context->resultBufferSize <= 0) ? GetDefaultBufferSize(context) : context->resultBufferSize;
+    if (allocSize <= 0 || allocSize > MAX_PACK_BUFFER_SIZE) {
+        ThrowPackingError(context, OHOS::Media::ERR_IMAGE_INVALID_PARAMETER,
+            "ImagePacker bufferSize exceeds the allowed maximum");
+        return false;
+    }
+    context->resultBuffer.reset(new (std::nothrow) uint8_t[static_cast<size_t>(allocSize)]);
+    context->resultBufferSize = allocSize;
     int32_t innerEncodeErrorCode = static_cast<int32_t>(
         context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : OHOS::Media::ERR_IMAGE_ENCODE_FAILED);
     if (context->resultBuffer == nullptr) {
@@ -1005,6 +1039,10 @@ void ImagePackerImpl::ReleaseSync()
 
 array<string> ImagePackerImpl::GetSupportedFormats()
 {
+    if (nativeImagePacker_ == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "ImagePacker is released");
+        return array<string>(0);
+    }
     std::set<std::string> formats;
     nativeImagePacker_->GetSupportedFormats(formats);
     std::vector<std::string> vec(formats.begin(), formats.end());

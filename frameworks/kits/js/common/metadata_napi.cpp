@@ -14,6 +14,7 @@
  */
 
 #include <map>
+#include <new>
 #include "metadata_napi.h"
 #include "media_errors.h"
 #include "image_log.h"
@@ -103,8 +104,8 @@ struct MetadataNapiAsyncContext {
     std::vector<std::string> keyStrArray;
     std::multimap<int32_t, std::string> errMsgArray;
     std::vector<std::pair<std::string, std::string>> KVSArray;
-    void *arrayBuffer;
-    size_t arrayBufferSize;
+    void *arrayBuffer = nullptr;
+    size_t arrayBufferSize = 0;
     napi_ref arrayBufferRef = nullptr;
     std::vector<std::pair<std::string, napi_ref>> customProperties;
 };
@@ -824,6 +825,9 @@ napi_value MetadataNapi::CreateMetadata(napi_env env, std::shared_ptr<ImageMetad
     if (IMG_IS_OK(status)) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, NUM_0, nullptr, &result);
+        // The constructor is synchronous; the shared stash must not survive this factory call, otherwise a
+        // later JS `new Metadata()` would bind an unrelated metadata instance.
+        sMetadata_ = nullptr;
     }
     if (!IMG_IS_OK(status)) {
         IMAGE_LOGE("CreateMetadata | New instance could not be obtained");
@@ -845,6 +849,8 @@ napi_value MetadataNapi::CreateExifMetadata(napi_env env, std::shared_ptr<ImageM
     if (status == napi_ok) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     }
     if (status != napi_ok) {
         IMAGE_LOGE("CreateExifMetadata Failed to create instance");
@@ -866,6 +872,8 @@ napi_value MetadataNapi::CreateMakerNoteMetadata(napi_env env, std::shared_ptr<I
     if (status == napi_ok) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     }
     if (status != napi_ok) {
         IMAGE_LOGE("CreateMakerNoteMetadata Failed to create instance");
@@ -887,6 +895,8 @@ napi_value MetadataNapi::CreateHeifsMetadata(napi_env env, std::shared_ptr<Image
     if (status == napi_ok) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     }
     if (status != napi_ok) {
         IMAGE_LOGE("CreateHeifsMetadata | Failed to create instance");
@@ -908,6 +918,8 @@ napi_value MetadataNapi::CreateFragmentMetadata(napi_env env, std::shared_ptr<Im
     if (status == napi_ok) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     }
     if (status != napi_ok) {
         IMAGE_LOGE("CreateFragmentMetadata | Failed to create instance");
@@ -929,6 +941,8 @@ napi_value MetadataNapi::CreateGifMetadata(napi_env env, std::shared_ptr<ImageMe
     if (status == napi_ok) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     }
     if (status != napi_ok) {
         IMAGE_LOGE("CreateGifMetadata | Failed to create instance");
@@ -950,6 +964,8 @@ napi_value MetadataNapi::CreateXtStyleMetadata(napi_env env, std::shared_ptr<Ima
     if (status == napi_ok) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     }
     if (status != napi_ok) {
         IMAGE_LOGE("CreateXtStyleMetadata | Failed to create instance");
@@ -971,6 +987,8 @@ napi_value MetadataNapi::CreateRfDataBMetadata(napi_env env, std::shared_ptr<Ima
     if (status == napi_ok) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     }
     if (status != napi_ok) {
         IMAGE_LOGE("CreateRfDataBMetadata | Failed to create instance");
@@ -1007,6 +1025,9 @@ napi_value MetadataNapi::CreateWebPMetadata(napi_env env, std::shared_ptr<ImageM
     if (IMG_IS_OK(status)) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, NUM_0, nullptr, &result);
+        // The constructor is synchronous; the shared stash must not survive this factory call, otherwise a
+        // later JS `new Metadata()` would bind an unrelated metadata instance.
+        sMetadata_ = nullptr;
     }
     if (!IMG_IS_OK(status)) {
         IMAGE_LOGE("CreateWebPMetadata | New instance could not be obtained");
@@ -1041,6 +1062,8 @@ napi_value MetadataNapi::CreateJfifMetadata(napi_env env, std::shared_ptr<ImageM
     if (status == napi_ok) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     }
     if (status != napi_ok) {
         IMAGE_LOGE("CreateJfifMetadata | Failed to create instance");
@@ -1064,6 +1087,9 @@ napi_value MetadataNapi::CreatePngMetadata(napi_env env, std::shared_ptr<ImageMe
     if (IMG_IS_OK(status)) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, NUM_0, nullptr, &result);
+        // The constructor is synchronous; the shared stash must not survive this factory call, otherwise a
+        // later JS `new Metadata()` would bind an unrelated metadata instance.
+        sMetadata_ = nullptr;
     }
     if (!IMG_IS_OK(status)) {
         IMAGE_LOGE("CreatePngMetadata | New instance could not be obtained");
@@ -1087,8 +1113,11 @@ napi_value MetadataNapi::Constructor(napi_env env, napi_callback_info info)
     if (pMetadataNapi != nullptr) {
         pMetadataNapi->env_ = env;
         pMetadataNapi->nativeMetadata_ = sMetadata_;
-        status = napi_wrap(env, thisVar, reinterpret_cast<void *>(pMetadataNapi.get()),
-                           MetadataNapi::Destructor, nullptr, nullptr);
+        // Consume the thread-local stash immediately; it is shared by every metadata type and must never be
+        // visible to a later JS `new`.
+        sMetadata_ = nullptr;
+        status = napi_wrap_s(env, thisVar, reinterpret_cast<void *>(pMetadataNapi.get()),
+                           MetadataNapi::Destructor, nullptr, &MetadataNapi::NAPI_TYPE_TAG, nullptr);
         if (status == napi_ok) {
             pMetadataNapi.release();
             return thisVar;
@@ -1415,16 +1444,17 @@ static void CloneExifMetadataComplete(napi_env env, napi_status status, void *da
     if (context->rMetadata != nullptr) {
         result = MetadataNapi::CreateExifMetadata(env, context->rMetadata);
     }
-    if (result != nullptr) {
-        for (auto& [name, ref] : context->customProperties) {
+    for (auto& [name, ref] : context->customProperties) {
+        if (result != nullptr) {
             napi_value propValue;
             if (napi_get_reference_value(env, ref, &propValue) == napi_ok) {
                 napi_set_named_property(env, result, name.c_str(), propValue);
             }
-            napi_delete_reference(env, ref);
         }
-        context->customProperties.clear();
+        // References must be released on both success and failure paths.
+        napi_delete_reference(env, ref);
     }
+    context->customProperties.clear();
     napi_deferred deferred = context->deferred;
     if (result != nullptr) {
         napi_resolve_deferred(env, deferred, result);
@@ -1447,16 +1477,17 @@ static void CloneMakerNoteMetadataComplete(napi_env env, napi_status status, voi
     if (context->rMetadata != nullptr) {
         result = MetadataNapi::CreateMakerNoteMetadata(env, context->rMetadata);
     }
-    if (result != nullptr) {
-        for (auto& [name, ref] : context->customProperties) {
+    for (auto& [name, ref] : context->customProperties) {
+        if (result != nullptr) {
             napi_value propValue;
             if (napi_get_reference_value(env, ref, &propValue) == napi_ok) {
                 napi_set_named_property(env, result, name.c_str(), propValue);
             }
-            napi_delete_reference(env, ref);
         }
-        context->customProperties.clear();
+        // References must be released on both success and failure paths.
+        napi_delete_reference(env, ref);
     }
+    context->customProperties.clear();
     napi_deferred deferred = context->deferred;
     if (result != nullptr) {
         napi_resolve_deferred(env, deferred, result);
@@ -1479,16 +1510,17 @@ static void CloneHeifsMetadataComplete(napi_env env, napi_status status, void *d
     if (context->rMetadata != nullptr) {
         result = MetadataNapi::CreateHeifsMetadata(env, context->rMetadata);
     }
-    if (result != nullptr) {
-        for (auto& [name, ref] : context->customProperties) {
+    for (auto& [name, ref] : context->customProperties) {
+        if (result != nullptr) {
             napi_value propValue;
             if (napi_get_reference_value(env, ref, &propValue) == napi_ok) {
                 napi_set_named_property(env, result, name.c_str(), propValue);
             }
-            napi_delete_reference(env, ref);
         }
-        context->customProperties.clear();
+        // References must be released on both success and failure paths.
+        napi_delete_reference(env, ref);
     }
+    context->customProperties.clear();
     napi_deferred deferred = context->deferred;
     if (result != nullptr) {
         napi_resolve_deferred(env, deferred, result);
@@ -1760,12 +1792,14 @@ napi_value MetadataNapi::GetExifAllProperties(napi_env env, napi_callback_info i
                 IMAGE_LOGE("Empty context");
                 return;
             }
-            auto exifMetadata = static_cast<ExifMetadata*>(context->rMetadata.get());
-            if (!exifMetadata) {
+            MetadataType metadataType = context->rMetadata->GetType();
+            bool isExif = metadataType == MetadataType::EXIF || metadataType == MetadataType::HW_MAKER_NOTE;
+            if (!isExif) {
                 IMAGE_LOGE("Not an ExifMetadata instance");
                 context->status = ERROR;
                 return;
             }
+            auto exifMetadata = static_cast<ExifMetadata*>(context->rMetadata.get());
             ImageMetadata::PropertyMapPtr allKey = exifMetadata->GetExifAllProperties();
             if (allKey == nullptr) {
                 IMAGE_LOGE("GetExifAllProperties failed");
@@ -1815,12 +1849,16 @@ napi_value MetadataNapi::GetMakerNoteAllProperties(napi_env env, napi_callback_i
                 IMAGE_LOGE("Empty context");
                 return;
             }
-            auto exifMetadata = static_cast<ExifMetadata*>(context->rMetadata.get());
-            if (!exifMetadata) {
-                IMAGE_LOGE("Not an ExifMetadata instance");
+            MetadataType metadataType = context->rMetadata->GetType();
+            // MakerNote data lives on the ExifMetadata object (GetType() is EXIF); accept the dedicated
+            // HW_MAKER_NOTE type as well for callers that expose it separately.
+            bool isMakerNote = metadataType == MetadataType::EXIF || metadataType == MetadataType::HW_MAKER_NOTE;
+            if (!isMakerNote) {
+                IMAGE_LOGE("Not a MakerNote metadata instance");
                 context->status = ERROR;
                 return;
             }
+            auto exifMetadata = static_cast<ExifMetadata*>(context->rMetadata.get());
             ImageMetadata::PropertyMapPtr allKey = exifMetadata->GetMakerNoteAllProperties();
             if (allKey == nullptr) {
                 IMAGE_LOGE("GetMakerNoteAllProperties failed");
@@ -2264,8 +2302,15 @@ napi_value MetadataNapi::GetBlob(napi_env env, napi_callback_info info)
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "GetBlob",
         [](napi_env env, void *data) {
             auto context = static_cast<MetadataNapiAsyncContext*>(data);
-            context->arrayBufferSize = context->rMetadata->GetBlobSize();
-            context->arrayBuffer = new uint8_t[context->arrayBufferSize];
+            constexpr uint32_t MAX_BLOB_READ_SIZE = 20 * 1024 * 1024;
+            uint32_t blobSize = context->rMetadata->GetBlobSize();
+            bool invalidSize = blobSize > MAX_BLOB_READ_SIZE;
+            if (invalidSize) {
+                context->status = ERR_MEDIA_MALLOC_FAILED;
+                return;
+            }
+            context->arrayBufferSize = blobSize;
+            context->arrayBuffer = new (std::nothrow) uint8_t[context->arrayBufferSize];
             if (context->arrayBuffer != nullptr) {
                 context->status = context->rMetadata->GetBlob(
                     context->arrayBufferSize, static_cast<uint8_t*>(context->arrayBuffer));
@@ -2308,6 +2353,9 @@ static void SetBlobComplete(napi_env env, napi_status status, void *data)
         napi_delete_reference(env, context->arrayBufferRef);
         context->arrayBufferRef = nullptr;
     }
+    delete[] static_cast<uint8_t*>(context->arrayBuffer);
+    context->arrayBuffer = nullptr;
+    context->arrayBufferSize = 0;
     napi_delete_async_work(env, context->work);
     delete context;
     context = nullptr;
@@ -2337,6 +2385,21 @@ napi_value MetadataNapi::SetBlob(napi_env env, napi_callback_info info)
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
         ImageNapiUtils::ThrowExceptionError(env, IMAGE_INVALID_PARAMETER,
             "Invalid args."), IMAGE_LOGE("Fail to get blob info"));
+    // Snapshot the JS-owned buffer on the JS thread. napi_create_reference only keeps the object alive; it
+    // does not prevent the backing store from being detached or mutated while the worker thread reads it.
+    constexpr size_t MAX_BLOB_SNAPSHOT_SIZE = 20 * 1024 * 1024;
+    bool invalidSnapshotSize = asyncContext->arrayBufferSize > MAX_BLOB_SNAPSHOT_SIZE;
+    CHECK_ERROR_RETURN_RET_LOG(invalidSnapshotSize, ImageNapiUtils::ThrowExceptionError(env,
+        IMAGE_INVALID_PARAMETER, "Blob buffer is too large"), "Blob buffer is too large");
+    std::unique_ptr<uint8_t[]> snapshot(new (std::nothrow) uint8_t[asyncContext->arrayBufferSize]);
+    bool snapshotFailed = snapshot == nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(snapshotFailed, ImageNapiUtils::ThrowExceptionError(env,
+        IMAGE_INVALID_PARAMETER, "Alloc blob snapshot failed"), "Alloc blob snapshot failed");
+    if (memcpy_s(snapshot.get(), asyncContext->arrayBufferSize, asyncContext->arrayBuffer,
+        asyncContext->arrayBufferSize) != EOK) {
+        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_INVALID_PARAMETER, "Copy blob buffer failed");
+    }
+    asyncContext->arrayBuffer = snapshot.release();
     napi_create_reference(env, argValue[NUM_0], NUM_1, &(asyncContext->arrayBufferRef));
     
     napi_create_promise(env, &(asyncContext->deferred), &result);
@@ -2353,6 +2416,8 @@ napi_value MetadataNapi::SetBlob(napi_env env, napi_callback_info info)
             napi_delete_reference(env, asyncContext->arrayBufferRef);
             asyncContext->arrayBufferRef = nullptr;
         }
+        delete[] static_cast<uint8_t*>(asyncContext->arrayBuffer);
+        asyncContext->arrayBuffer = nullptr;
         IMAGE_LOGE("Fail to create async work");
         return nullptr;
     }
@@ -2442,6 +2507,8 @@ napi_value MetadataNapi::CreateHeifsMetadataInstance(napi_env env, napi_callback
         return result;
     }
     status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     if (status != napi_ok) {
         IMAGE_LOGE("Failed to create new instance, status: %{public}d", status);
         napi_get_undefined(env, &result);
@@ -2479,6 +2546,8 @@ napi_value MetadataNapi::CreateFragmentMetadataInstance(napi_env env, napi_callb
         return result;
     }
     status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     if (status != napi_ok) {
         IMAGE_LOGE("Failed to create new instance, status: %{public}d", status);
         napi_get_undefined(env, &result);
@@ -2516,6 +2585,8 @@ napi_value MetadataNapi::CreateGifMetadataInstance(napi_env env, napi_callback_i
         return result;
     }
     status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     if (status != napi_ok) {
         IMAGE_LOGE("Failed to create new instance, status: %{public}d", status);
         napi_get_undefined(env, &result);
@@ -2553,6 +2624,8 @@ napi_value MetadataNapi::CreateXtStyleMetadataInstance(napi_env env, napi_callba
         return result;
     }
     status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     if (status != napi_ok) {
         IMAGE_LOGE("Failed to create new instance, status: %{public}d", status);
         napi_get_undefined(env, &result);
@@ -2590,6 +2663,8 @@ napi_value MetadataNapi::CreateRfDataBMetadataInstance(napi_env env, napi_callba
         return result;
     }
     status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     if (status != napi_ok) {
         IMAGE_LOGE("Failed to create new instance, status: %{public}d", status);
         napi_get_undefined(env, &result);
@@ -2627,6 +2702,8 @@ napi_value MetadataNapi::CreateWebPMetadataInstance(napi_env env, napi_callback_
         return result;
     }
     status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     if (status != napi_ok) {
         IMAGE_LOGE("Failed to create new instance, status: %{public}d", status);
         napi_get_undefined(env, &result);
@@ -2664,6 +2741,8 @@ napi_value MetadataNapi::CreateJfifMetadataInstance(napi_env env, napi_callback_
         return result;
     }
     status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     if (status != napi_ok) {
         IMAGE_LOGE("Failed to create new instance, status: %{public}d", status);
         napi_get_undefined(env, &result);
@@ -2701,6 +2780,8 @@ napi_value MetadataNapi::CreatePngMetadataInstance(napi_env env, napi_callback_i
         return result;
     }
     status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     if (status != napi_ok) {
         IMAGE_LOGE("Failed to create new instance, status: %{public}d", status);
         napi_get_undefined(env, &result);
@@ -2769,6 +2850,8 @@ napi_value MetadataNapi::CreateAvisMetadata(napi_env env, std::shared_ptr<ImageM
     if (status == napi_ok) {
         sMetadata_ = metadata;
         status = napi_new_instance(env, constructor, 0, nullptr, &result);
+        // See CreateMetadata: clear the shared stash as soon as the constructor has consumed it.
+        sMetadata_ = nullptr;
     }
     if (status != napi_ok) {
         IMAGE_LOGE("CreateAvisMetadata | Failed to create instance");

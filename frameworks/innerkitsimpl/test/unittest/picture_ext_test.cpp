@@ -382,6 +382,60 @@ OH_ComposeOptions *CreateComposeOptions(PIXEL_FORMAT pixelFormat)
 }
 
 /**
+ * @tc.name: PixelYuvSizeRejectsInvalidAndOverflowingDimensions
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PictureExtTest, PixelYuvSizeRejectsInvalidAndOverflowingDimensions, TestSize.Level3)
+{
+    EXPECT_EQ(PixelYuv::GetImageSize(0, 2, PixelFormat::NV12), 0);
+    EXPECT_EQ(PixelYuv::GetImageSize(2, -1, PixelFormat::NV12), 0);
+    EXPECT_EQ(PixelYuv::GetImageSize(3, 3, PixelFormat::NV12), 17);
+    EXPECT_EQ(PixelYuv::GetImageSize(3, 3, PixelFormat::YCBCR_P010), 34);
+    EXPECT_EQ(PixelYuv::GetImageSize(3, 3, PixelFormat::Y8), 9);
+    EXPECT_EQ(PixelYuv::GetImageSize(65536, 65536, PixelFormat::Y8), 0);
+    EXPECT_EQ(PixelYuv::GetImageSize(32768, 65536, PixelFormat::YCBCR_P010), 0);
+    PixelYuv yuv;
+    YUVStrideInfo strides;
+    EXPECT_EQ(yuv.CreateMemory(PixelFormat::YCBCR_P010, "overflow regression", 32768, 65535, strides), nullptr);
+}
+
+/**
+ * @tc.name: PixelYuvResizeReportsScaleFailure
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PictureExtTest, PixelYuvResizeReportsScaleFailure, TestSize.Level3)
+{
+    PixelYuv yuv;
+    EXPECT_FALSE(yuv.resize(0, 1));
+    EXPECT_FALSE(yuv.resize(0.0f, 1.0f));
+    yuv.imageInfo_.size = {2, 2};
+    yuv.imageInfo_.pixelFormat = PixelFormat::NV12;
+    EXPECT_FALSE(yuv.resizeForPicture(1, 1));
+}
+
+/**
+ * @tc.name: PixelYuvWritePixelHonorsBothModificationFlags
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PictureExtTest, PixelYuvWritePixelHonorsBothModificationFlags, TestSize.Level3)
+{
+    PixelYuv yuv;
+    yuv.imageInfo_.size = {2, 2};
+    yuv.imageInfo_.pixelFormat = PixelFormat::NV12;
+    yuv.SetEditable(false);
+    yuv.SetModifiable(true);
+    EXPECT_EQ(yuv.WritePixel({0, 0}, 0), ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY);
+    yuv.SetEditable(true);
+    yuv.SetModifiable(false);
+    EXPECT_EQ(yuv.WritePixel({0, 0}, 0), ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY);
+    yuv.SetModifiable(true);
+    EXPECT_EQ(yuv.WritePixel({0, 0}, 0), ERR_IMAGE_WRITE_PIXELMAP_FAILED);
+}
+
+/**
  * @tc.name: CreatePicture001
  * @tc.desc: Tests whether the ImageSource class can correctly return a null pointer
  *           when creating a Picture object with default parameters.

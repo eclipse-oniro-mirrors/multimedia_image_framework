@@ -18,6 +18,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <iostream>
+#include <new>
 #include "ashmem.h"
 #include "buffer_handle_parcel.h"
 #include "image_log.h"
@@ -286,8 +287,20 @@ bool BlobMetadata::WriteFileDescriptor(Parcel &parcel, int fd)
         IMAGE_LOGE("WriteFileDescriptor dup fd failed, dupFd:[%{public}d].", dupFd);
         return false;
     }
-    sptr<IPCFileDescriptor> descriptor = new IPCFileDescriptor(dupFd);
-    return parcel.WriteObject<IPCFileDescriptor>(descriptor);
+    sptr<IPCFileDescriptor> descriptor = new(std::nothrow) IPCFileDescriptor(dupFd);
+    if (descriptor == nullptr) {
+        IMAGE_LOGE("WriteFileDescriptor create descriptor failed, close dupFd:[%{public}d].", dupFd);
+        ::close(dupFd);
+        return false;
+    }
+    if (!parcel.WriteObject<IPCFileDescriptor>(descriptor)) {
+        // IPCFileDescriptor's destructor only invalidates fd_ but never closes it, and a failed WriteObject
+        // has not handed the descriptor to the kernel, so the caller remains the owner here.
+        IMAGE_LOGE("WriteFileDescriptor write descriptor failed, close dupFd:[%{public}d].", dupFd);
+        ::close(dupFd);
+        return false;
+    }
+    return true;
 }
 
 bool BlobMetadata::Marshalling(Parcel &parcel) const

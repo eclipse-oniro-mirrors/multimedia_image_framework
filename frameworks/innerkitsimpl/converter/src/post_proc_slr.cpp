@@ -16,6 +16,7 @@
 #include "post_proc_slr.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <unistd.h>
@@ -36,6 +37,8 @@ constexpr float PI = 3.14159265;
 constexpr float EPSILON = 1e-6;
 constexpr int FFRT_THREAD_LIMIT = 8;
 constexpr int SLR_MIN_RADIUS = 2;
+constexpr int SLR_MAX_RADIUS = 64;
+constexpr uint64_t SLR_WEIGHT_MAX_ELEMS = 16 * 1024 * 1024; // 64 MB of float weights
 constexpr int SLR_WEIGHT_SPAN_FACTOR = 2;
 constexpr size_t SLR_PIXEL_BYTES = sizeof(uint32_t);
 
@@ -83,12 +86,26 @@ float GetSLRFactor(float x, int a)
     return a * std::sin(x) * std::sin(x / a) / (x * x);
 }
 
+static int GetSLRRadius(float coeff)
+{
+    float tao = 1.0f / coeff;
+    if (tao >= static_cast<float>(SLR_MAX_RADIUS)) {
+        return SLR_MAX_RADIUS;
+    }
+    return std::max(SLR_MIN_RADIUS, static_cast<int>(std::floor(tao)));
+}
+
 SLRWeightMat SLRProc::GetWeights(float coeff, int n)
 {
-    CHECK_ERROR_RETURN_RET(std::fabs(coeff) < EPSILON || coeff < .0f || n <= 0, nullptr);
-    float tao = 1.0f / coeff;
-    int a = std::max(SLR_MIN_RADIUS, static_cast<int>(std::floor(tao)));
-    SLRWeightMat weights = std::make_shared<SLRWeightVec>(n, std::vector<float>(SLR_WEIGHT_SPAN_FACTOR * a, 0));
+    bool invalidCoeff = std::isnan(coeff) || std::fabs(coeff) < EPSILON || coeff < .0f || n <= 0;
+    CHECK_ERROR_RETURN_RET(invalidCoeff, nullptr);
+    // Use the same bounded radius for weight generation, validation and pixel sampling.
+    int radius = GetSLRRadius(coeff);
+    uint64_t totalElems = static_cast<uint64_t>(n) * SLR_WEIGHT_SPAN_FACTOR * static_cast<uint64_t>(radius);
+    CHECK_ERROR_RETURN_RET_LOG(totalElems > SLR_WEIGHT_MAX_ELEMS, nullptr,
+        "SLR weight matrix is too large, n:%{public}d radius:%{public}d", n, radius);
+    SLRWeightMat weights = std::make_shared<SLRWeightVec>(n, std::vector<float>(SLR_WEIGHT_SPAN_FACTOR * radius, 0));
+    int a = radius;
     float beta = 1.0f;
     if (coeff > 0.8999f && coeff < 1.0f) { // 0.8999f adjust low pass filter
         beta = 1.2f; // 1.2f adjust low pass filter
@@ -130,10 +147,8 @@ bool SLRCheck(const SLRMat &src, const SLRMat &dst, const SLRWeightMat &x, const
 
     float coeffX = static_cast<float>(dst.size_.height) / src.size_.height;
     float coeffY = static_cast<float>(dst.size_.width) / src.size_.width;
-    float taoX = 1 / coeffX;
-    float taoY = 1 / coeffY;
-    int aX = std::max(SLR_MIN_RADIUS, static_cast<int>(std::floor(taoX)));
-    int aY = std::max(SLR_MIN_RADIUS, static_cast<int>(std::floor(taoY)));
+    int aX = GetSLRRadius(coeffX);
+    int aY = GetSLRRadius(coeffY);
     const size_t minXWeightSize = static_cast<size_t>(SLR_WEIGHT_SPAN_FACTOR * aY);
     const size_t minYWeightSize = static_cast<size_t>(SLR_WEIGHT_SPAN_FACTOR * aX);
     CHECK_ERROR_RETURN_RET(std::any_of(x->begin(), x->end(),
@@ -174,10 +189,8 @@ bool SLRBoxCheck(const SLRSliceKey &key, const SLRMat &src, const SLRMat &dst, c
     int dstN = dst.size_.width;
     float coeffX = static_cast<float>(dstM) / srcM;
     float coeffY = static_cast<float>(dstN) / srcN;
-    float taoX = 1 / coeffX;
-    float taoY = 1 / coeffY;
-    int aX = std::max(SLR_MIN_RADIUS, static_cast<int>(std::floor(taoX)));
-    int aY = std::max(SLR_MIN_RADIUS, static_cast<int>(std::floor(taoY)));
+    int aX = GetSLRRadius(coeffX);
+    int aY = GetSLRRadius(coeffY);
     if (key.y >= static_cast<int>((*x).size()) ||
         static_cast<int>((*x)[key.y].size()) < SLR_WEIGHT_SPAN_FACTOR * aY) {
         IMAGE_LOGE("SLRBoxCheck h_y error:%{public}zu, %{public}d", (*x).size(), aY);
@@ -207,8 +220,8 @@ void SLRBox(const SLRSliceKey &key, const SLRMat &src, SLRMat &dst, const SLRWei
     float coeffY = static_cast<float>(dstN) / srcN;
     float taoX = 1 / coeffX;
     float taoY = 1 / coeffY;
-    int aX = std::max(SLR_MIN_RADIUS, static_cast<int>(std::floor(taoX)));
-    int aY = std::max(SLR_MIN_RADIUS, static_cast<int>(std::floor(taoY)));
+    int aX = GetSLRRadius(coeffX);
+    int aY = GetSLRRadius(coeffY);
     int etaI = static_cast<int>((key.x + 0.5) * taoX - 0.5); // 0.5 middle index
     int etaJ = static_cast<int>((key.y + 0.5) * taoY - 0.5); // 0.5 middle index
     int rStart = etaI - aX + 1;

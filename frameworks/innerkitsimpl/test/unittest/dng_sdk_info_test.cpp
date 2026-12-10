@@ -87,6 +87,55 @@ protected:
 
 
 /**
+ * @tc.name: ParsedTagLimitRejectsNewKeysButAllowsReplacement
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(DngSdkInfoTest, ParsedTagLimitRejectsNewKeysButAllowsReplacement, TestSize.Level3)
+{
+    DngSdkInfo info;
+    constexpr uint32_t maxTags = 100000;
+    for (uint32_t i = 0; i < maxTags; ++i) {
+        ASSERT_TRUE(info.SaveParsedTag({i / 65536, static_cast<uint16_t>(i)}, ttAscii, 1, 0));
+    }
+    EXPECT_FALSE(info.SaveParsedTag({2, 0}, ttAscii, 1, 0));
+    EXPECT_TRUE(info.SaveParsedTag({0, 0}, ttAscii, 2, 8));
+    EXPECT_EQ(info.parsedTagRecordMap_.size(), maxTags);
+    EXPECT_EQ(info.parsedTagRecordMap_.at({0, 0}).tagCount, 2);
+}
+
+/**
+ * @tc.name: BlackLevelClampsEachUntrustedDimension
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(DngSdkInfoTest, BlackLevelClampsEachUntrustedDimension, TestSize.Level3)
+{
+    dng_ifd ifd;
+    ifd.fBlackLevelRepeatRows = kMaxBlackPattern + 1;
+    ifd.fBlackLevelRepeatCols = kMaxBlackPattern + 1;
+    ifd.fSamplesPerPixel = kMaxSamplesPerPixel + 1;
+    for (uint32_t row = 0; row < kMaxBlackPattern; ++row) {
+        for (uint32_t col = 0; col < kMaxBlackPattern; ++col) {
+            for (uint32_t sample = 0; sample < kMaxSamplesPerPixel; ++sample) {
+                ifd.fBlackLevel[row][col][sample] = 7.0;
+            }
+        }
+    }
+    MetadataValue value;
+    ASSERT_EQ(DngSdkInfo::GetIfdBlackLevel(ifd, value), SUCCESS);
+    EXPECT_EQ(value.doubleArrayValue.size(), kMaxBlackPattern * kMaxBlackPattern * kMaxSamplesPerPixel);
+    EXPECT_TRUE(std::all_of(value.doubleArrayValue.begin(), value.doubleArrayValue.end(),
+        [](double v) { return v == 7.0; }));
+    ifd.fBlackLevelRepeatRows = 1;
+    ifd.fBlackLevelRepeatCols = 1;
+    ifd.fSamplesPerPixel = 1;
+    ASSERT_EQ(DngSdkInfo::GetIfdBlackLevel(ifd, value), SUCCESS);
+    ASSERT_EQ(value.doubleArrayValue.size(), 1);
+    EXPECT_DOUBLE_EQ(value.doubleArrayValue[0], 7.0);
+}
+
+/**
  * @tc.name: GetExifExifVersionTest001
  * @tc.desc: Cover all if/else if branches of GetExifExifVersion (all EXIF versions + default branch)
  * @tc.type: FUNC

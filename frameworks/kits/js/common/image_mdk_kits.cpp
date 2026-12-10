@@ -148,13 +148,13 @@ int32_t ImageNapiNativeCtxCall(int32_t mode, ImageNapi* native, struct ImageNapi
 MIDK_EXPORT
 ImageNapi* ImageNapi_Unwrap(napi_env env, napi_value value)
 {
-    napi_valuetype valueType;
-    napi_typeof(env, value, &valueType);
-    if (valueType != napi_object) {
+    napi_valuetype valueType = napi_undefined;
+    napi_status status = napi_typeof(env, value, &valueType);
+    if (status != napi_ok || valueType != napi_object) {
         return nullptr;
     }
     ImageNapi* rawNapi = nullptr;
-    napi_status status = napi_unwrap(env, value, reinterpret_cast<void**>(&rawNapi));
+    status = napi_unwrap_s(env, value, &ImageNapi::NAPI_TYPE_TAG, reinterpret_cast<void**>(&rawNapi));
     if ((status == napi_ok) && rawNapi != nullptr) {
         return rawNapi;
     }
