@@ -17,7 +17,6 @@
 #define FRAMEWORKS_INNERKITSIMPL_UTILS_INCLUDE_IMAGE_CONVERTER_TOOLS_H
 
 #include <atomic>
-#include <mutex>
 
 #ifdef EXT_PIXEL
 #include "image_converter.h"
@@ -46,7 +45,6 @@ private:
     ConverterHandle() = default;
     ~ConverterHandle() { DeInitConverter(); };
     std::atomic<bool> isInited_ = false;
-    std::mutex initMutex_;
     DlHandle dlHandler_ = nullptr;
     OHOS::OpenSourceLibyuv::ImageYuvConverter converter_ = {0};
 };

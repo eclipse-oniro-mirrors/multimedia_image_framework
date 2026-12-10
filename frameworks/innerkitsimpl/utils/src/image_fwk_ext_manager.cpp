@@ -48,7 +48,6 @@ ImageFwkExtManager::ImageFwkExtManager()
 ImageFwkExtManager::~ImageFwkExtManager()
 {
 #if !defined(_WIN32) && !defined(_APPLE)
-    std::lock_guard<std::mutex> lock(loadMutex_);
     if (extNativeSoHandle_ == nullptr) {
         IMAGE_LOGD("image fwk ext native so is not open when dlclose");
         return;
@@ -81,9 +80,8 @@ void ImageFwkExtManager::UnloadExtNativeSo()
 
 bool ImageFwkExtManager::ResolveExtNativeSymbols(void* handle)
 {
-    // All symbols are resolved into locals first: other callers read the entry points without the load
-    // lock and treat "non-null" as "library is loaded", so publishing a partial set would let them call
-    // into a library that the failure path then unloads.
+    // All symbols are resolved into locals first: callers treat "non-null" as "library is loaded", so
+    // a failed load must not leave a partially published set behind.
     DoHardWareEncodeFunc doHardWareEncodeFunc =
         reinterpret_cast<DoHardWareEncodeFunc>(dlsym(handle, "DoHardwareEncode"));
     HevcSoftwareDecodeFunc hevcSoftwareDecodeFunc =
@@ -113,7 +111,6 @@ bool ImageFwkExtManager::LoadImageFwkExtNativeSo()
 {
 #if !defined(_WIN32) && !defined(_APPLE)
     ImageFuncTimer imageFuncTimer(__func__);
-    std::lock_guard<std::mutex> lock(loadMutex_);
     if (isImageFwkExtNativeSoOpened_) {
         return true;
     }

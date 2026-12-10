@@ -13,8 +13,6 @@
  * limitations under the License.
  */
 
-#include <mutex>
-
 #include "image_creator_manager.h"
 #include "image_creator_taihe.h"
 #include "image_log.h"
@@ -108,31 +106,21 @@ bool ImageCreatorImpl::AniSendEvent(const std::function<void()> cb, std::string 
         return false;
     }
 
-    // mainHandler_ is a process-wide static created lazily from surface buffer release threads, so the
-    // check-then-assign must be serialized: concurrent writers on the same shared_ptr object can tear
-    // the control-block pointer and double free it.
-    static std::mutex handlerMutex;
-    std::shared_ptr<OHOS::AppExecFwk::EventHandler> handler;
-    {
-        std::lock_guard<std::mutex> lock(handlerMutex);
-        if (mainHandler_ == nullptr) {
-            std::shared_ptr<OHOS::AppExecFwk::EventRunner> runner =
-                OHOS::AppExecFwk::EventRunner::GetMainEventRunner();
-            if (!runner) {
-                IMAGE_LOGE("%{public}s EventRunner is nullptr", __func__);
-                return false;
-            }
-            mainHandler_ = std::make_shared<OHOS::AppExecFwk::EventHandler>(runner);
+    if (!mainHandler_) {
+        std::shared_ptr<OHOS::AppExecFwk::EventRunner> runner = OHOS::AppExecFwk::EventRunner::GetMainEventRunner();
+        if (!runner) {
+            IMAGE_LOGE("%{public}s EventRunner is nullptr", __func__);
+            return false;
         }
-        handler = mainHandler_;
+        mainHandler_ = std::make_shared<OHOS::AppExecFwk::EventHandler>(runner);
     }
 
-    if (handler == nullptr) {
+    if (mainHandler_ == nullptr) {
         IMAGE_LOGE("%{public}s mainHandler_ is still nullptr", __func__);
         return false;
     }
 
-    if (!handler->PostTask(cb, name, 0, OHOS::AppExecFwk::EventQueue::Priority::IMMEDIATE, {})) {
+    if (!mainHandler_->PostTask(cb, name, 0, OHOS::AppExecFwk::EventQueue::Priority::IMMEDIATE, {})) {
         IMAGE_LOGE("%{public}s PostTask failed", __func__);
         return false;
     }

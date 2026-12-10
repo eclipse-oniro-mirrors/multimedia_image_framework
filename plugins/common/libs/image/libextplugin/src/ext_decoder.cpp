@@ -3576,7 +3576,7 @@ uint32_t ExtDecoder::ParseGifMetadata()
         codec_->getEncodedFormat() != SkEncodedImageFormat::kGIF;
     CHECK_ERROR_RETURN_RET(invalidGifMetadata, ERR_MEDIA_INVALID_PARAM);
 
-    CHECK_INFO_RETURN_RET_LOG(gifMetadataParsed_.load(), SUCCESS,
+    CHECK_INFO_RETURN_RET_LOG(gifMetadataParsed_, SUCCESS,
         "[ParseGifMetadata] GIF metadata already parsed");
     std::vector<uint8_t> gifData(GIF_HEADER_AND_SCREEN_SIZE);
     uint32_t ret = ReadGifHeaderAndPalette(stream_, gifData);
@@ -3592,7 +3592,7 @@ uint32_t ExtDecoder::ParseGifMetadata()
     gifHasGlobalColorMap_ = (packed & 0x80) != 0;
     gifMetadataParsed_ = true;
     IMAGE_LOGD("[ParseGifMetadata] hasGlobalColorMap=%{public}d",
-        static_cast<int32_t>(gifHasGlobalColorMap_.load()));
+        static_cast<int32_t>(gifHasGlobalColorMap_));
     return SUCCESS;
 }
 
@@ -3676,7 +3676,7 @@ uint32_t ExtDecoder::GetGifHasGlobalColorMapInt(int32_t &value)
     CHECK_ERROR_RETURN_RET(invalidGifCodec, ERR_MEDIA_INVALID_PARAM);
     uint32_t parseRet = ParseGifMetadata();
     CHECK_ERROR_RETURN_RET(parseRet != SUCCESS, parseRet);
-    value = gifHasGlobalColorMap_.load() ? 1 : 0;
+    value = gifHasGlobalColorMap_ ? 1 : 0;
     return SUCCESS;
 }
 

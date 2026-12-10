@@ -876,8 +876,8 @@ bool ExtEncoder::IsHardwareEncodeSupported(const PlEncodeOptions &opts, Media::P
 uint32_t ExtEncoder::DoHardWareEncode(SkWStream* skStream)
 {
     static ImageFwkExtManager imageFwkExtManager;
-    // Load first: the entry points are plain (non atomic) members published under loadMutex_, so the
-    // lock is the only place where a happens-before edge to the reader exists.
+    // Load first, then check the resolved entry point: Load() publishes the pointers only when every
+    // symbol resolved, so a partially loaded library is never called.
     if (imageFwkExtManager.LoadImageFwkExtNativeSo() && imageFwkExtManager.doHardWareEncodeFunc_ != nullptr) {
         int32_t retCode = imageFwkExtManager.doHardWareEncodeFunc_(skStream, opts_, pixelmap_);
         CHECK_DEBUG_RETURN_RET_LOG(retCode == SUCCESS, SUCCESS, "DoHardWareEncode Success return");

@@ -16,7 +16,6 @@
 #ifndef PLUGINS_COMMON_LIBS_IMAGE_LIBEXTPLUGIN_INCLUDE_EXT_DECODER_H
 #define PLUGINS_COMMON_LIBS_IMAGE_LIBEXTPLUGIN_INCLUDE_EXT_DECODER_H
 
-#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -265,10 +264,8 @@ private:
     uint8_t *gifCache_ = nullptr;
     int gifCacheIndex_ = 0;
     FrameCacheInfo frameCacheInfo_ = {0, 0, 0, 0};
-    // Per-decoder flags written by the lazy GIF metadata parse. The decoder is not used concurrently
-    // (API contract); atomic keeps the flag read/write well defined for the metadata query path.
-    std::atomic<bool> gifMetadataParsed_ {false};
-    std::atomic<bool> gifHasGlobalColorMap_ {false};
+    bool gifMetadataParsed_ = false;
+    bool gifHasGlobalColorMap_ = false;
     uint32_t heifParseErr_ = 0;
     std::shared_ptr<Media::PixelMap> reusePixelmap_ = nullptr;
     OHOS::Media::Rect desiredRegion_ = {0, 0, 0, 0};

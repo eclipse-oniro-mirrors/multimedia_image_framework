@@ -25,13 +25,9 @@
 #include "image_error_convert.h"
 #include "media_errors.h"
 
-// Must stay layout-compatible with the production definition in the native wrapper: these tests
-// allocate the type and hand it to the production API, whose Release() deletes the production layout.
 struct OH_ImageReceiverNative {
     std::shared_ptr<OHOS::Media::ImageReceiver> ptrImgRcv;
     std::mutex mutex_;
-    std::shared_ptr<OHOS::Media::ImageReceiverCallbackGate> callbackGate_ =
-        std::make_shared<OHOS::Media::ImageReceiverCallbackGate>();
 };
 
 struct OH_ImageReceiverOptions {

@@ -1042,7 +1042,7 @@ bool HeifDecoderImpl::SwRegionDecode(std::vector<std::shared_ptr<HeifImage>> til
 
 bool HeifDecoderImpl::SwDecodeGrids(std::shared_ptr<HeifImage> &image, HevcSoftDecodeParam &param)
 {
-    // Load() first so the lock acquires the published pointers before they are checked here.
+    // Load() first, then check the resolved entry point.
     bool cond = !extManager_.LoadImageFwkExtNativeSo() || extManager_.hevcSoftwareDecodeFunc_ == nullptr;
     CHECK_ERROR_RETURN_RET(cond, false);
     cond = param.dstBuffer == nullptr || param.dstStride == 0;
