@@ -894,8 +894,6 @@ void ExifMetadatFormatter::InitValueTemplateConfig()
 }
 
 const size_t DECIMAL_BASE = 10;
-// A 32-bit EXIF rational denominator holds at most 1e9, so clamp the fractional digits to 9.
-const size_t MAX_DECIMAL_DIGITS = 9;
 const std::string COMMA_REGEX("\\,"), COLON_REGEX("\\:"), DOT_REGEX("\\.");
 const std::set<std::string> UINT16_KEYS = {
     "ImageLength", "ImageWidth", "ISOSpeedRatings", "ISOSpeedRatings",

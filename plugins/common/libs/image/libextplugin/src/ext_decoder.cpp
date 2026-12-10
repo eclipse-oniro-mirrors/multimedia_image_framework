@@ -2311,7 +2311,10 @@ uint32_t ExtDecoder::Decode(uint32_t index, DecodeContext &context)
     uint8_t *dstBuffer = nullptr;
     std::unique_ptr<uint8_t[]> tmpBuffer;
     if (dstInfo_.colorType() == SkColorType::kRGB_888x_SkColorType) {
-        bool invalidTmpBufferSize = byteCount == 0 || byteCount > static_cast<uint64_t>(PIXEL_MAP_MAX_RAM_SIZE);
+        // byteCount is the RGBX staging buffer (4 bytes per pixel) while the RGB_888 image it produces is
+        // 3 bytes per pixel: keep the limit on the image size, not on the staging buffer.
+        uint64_t rgbByteCount = byteCount / NUM_4 * NUM_3;
+        bool invalidTmpBufferSize = byteCount == 0 || rgbByteCount > static_cast<uint64_t>(PIXEL_MAP_MAX_RAM_SIZE);
         CHECK_ERROR_RETURN_RET_LOG(invalidTmpBufferSize, ERR_IMAGE_TOO_LARGE,
             "%{public}s invalid tmp buffer byteCount: %{public}llu", __func__,
             static_cast<unsigned long long>(byteCount));

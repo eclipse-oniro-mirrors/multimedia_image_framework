@@ -404,12 +404,10 @@ ImageCreator CreateImageCreator(Size const& size, ImageFormat format, int32_t ca
 {
     // The kit layer is the trust boundary for the native creator: zero/negative dimensions and a
     // negative capacity would otherwise be forwarded as-is and wrap when converted to unsigned
-    // (SetQueueSize) or drive absurd graphics allocations. The media layer does no validation.
-    constexpr int32_t MAX_DIMENSION = 8192;
-    constexpr int32_t MAX_CAPACITY = 8;
-    bool invalidSize = size.width <= 0 || size.width > MAX_DIMENSION ||
-        size.height <= 0 || size.height > MAX_DIMENSION;
-    bool invalidCapacity = capacity <= 0 || capacity > MAX_CAPACITY;
+    // (SetQueueSize) or drive absurd graphics allocations. The media layer does no validation, and it
+    // does not document an upper bound either, so only the non-positive values are rejected here.
+    bool invalidSize = size.width <= 0 || size.height <= 0;
+    bool invalidCapacity = capacity <= 0;
     if (invalidSize || invalidCapacity) {
         IMAGE_LOGE("%{public}s invalid size %{public}d-%{public}d or capacity %{public}d", __func__,
             size.width, size.height, capacity);

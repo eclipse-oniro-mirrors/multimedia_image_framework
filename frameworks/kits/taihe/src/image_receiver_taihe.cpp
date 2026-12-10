@@ -535,14 +535,12 @@ void ImageReceiverImpl::ReleaseSync()
     ReleaseSyncProcess(args, this);
 }
 
-// Same trust-boundary limits as createImageCreator: the media layer forwards these int32 values to
-// Surface as-is, so negative or unbounded values must be rejected here.
+// Same trust-boundary check as createImageCreator: the media layer forwards these int32 values to
+// Surface as-is, so non-positive values must be rejected here (no upper bound is documented).
 static bool IsValidReceiverOptions(int32_t width, int32_t height, int32_t capacity)
 {
-    constexpr int32_t MAX_DIMENSION = 8192;
-    constexpr int32_t MAX_CAPACITY = 8;
-    bool invalidSize = width <= 0 || width > MAX_DIMENSION || height <= 0 || height > MAX_DIMENSION;
-    bool invalidCapacity = capacity <= 0 || capacity > MAX_CAPACITY;
+    bool invalidSize = width <= 0 || height <= 0;
+    bool invalidCapacity = capacity <= 0;
     bool invalid = invalidSize || invalidCapacity;
     CHECK_ERROR_RETURN_RET_LOG(invalid, false, "invalid size %{public}d-%{public}d or capacity %{public}d",
         width, height, capacity);

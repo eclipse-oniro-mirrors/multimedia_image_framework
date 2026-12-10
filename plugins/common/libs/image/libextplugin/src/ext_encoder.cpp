@@ -13,6 +13,8 @@
  * limitations under the License.
  */
 
+#include <mutex>
+
 #include "ext_encoder.h"
 #include <algorithm>
 #include <map>

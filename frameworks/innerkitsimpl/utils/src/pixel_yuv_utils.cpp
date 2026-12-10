@@ -891,8 +891,10 @@ uint8_t PixelYuvUtils::GetYuv420Y(uint32_t x, uint32_t y, YUVDataInfo &info, con
 uint8_t PixelYuvUtils::GetYuv420U(uint32_t x, uint32_t y, YUVDataInfo &info, PixelFormat format,
     const uint8_t *in)
 {
-    bool invalid = in == nullptr || info.yStride == 0 || x >= info.yStride ||
-        info.uvHeight == 0 || y / NUM_2 >= info.uvHeight;
+    // uvHeight is not filled by every producer (Y8, externally set info), so fall back to the half
+    // height of the image instead of rejecting the read.
+    uint32_t uvHeight = (info.uvHeight != 0) ? info.uvHeight : ((info.imageSize.height + NUM_2 - 1) / NUM_2);
+    bool invalid = in == nullptr || info.yStride == 0 || x >= info.yStride || y / NUM_2 >= uvHeight;
     CHECK_ERROR_RETURN_RET(invalid, UV_DEFAULT);
     uint32_t width = info.yStride;
     switch (format) {
@@ -915,8 +917,10 @@ uint8_t PixelYuvUtils::GetYuv420U(uint32_t x, uint32_t y, YUVDataInfo &info, Pix
 uint8_t PixelYuvUtils::GetYuv420V(uint32_t x, uint32_t y, YUVDataInfo &info, PixelFormat format,
     const uint8_t *in)
 {
-    bool invalid = in == nullptr || info.yStride == 0 || x >= info.yStride ||
-        info.uvHeight == 0 || y / NUM_2 >= info.uvHeight;
+    // uvHeight is not filled by every producer (Y8, externally set info), so fall back to the half
+    // height of the image instead of rejecting the read.
+    uint32_t uvHeight = (info.uvHeight != 0) ? info.uvHeight : ((info.imageSize.height + NUM_2 - 1) / NUM_2);
+    bool invalid = in == nullptr || info.yStride == 0 || x >= info.yStride || y / NUM_2 >= uvHeight;
     CHECK_ERROR_RETURN_RET(invalid, UV_DEFAULT);
     uint32_t width = info.yStride;
     switch (format) {
@@ -1154,9 +1158,11 @@ static bool TranslateYPlane(const uint8_t *srcY, int32_t srcStride, uint8_t *dst
 static bool TranslateUvPlane(const uint8_t *srcUV, int32_t srcStride, uint8_t *dstUV, int32_t dstStride,
     const XYaxis &xyAxis, int32_t uvWidth, int32_t uvHeight, int32_t dstUvHeight, int32_t xOffset)
 {
-    const int32_t yOffset = static_cast<int32_t>(xyAxis.yAxis) / EVEN;
+    // Same arithmetic as the previous implementation: the half-row offset is added in float and only
+    // then truncated, otherwise a negative odd axis maps to a different UV row.
+    const float uvYOffset = xyAxis.yAxis / EVEN;
     for (int32_t y = 0; y < uvHeight; y++) {
-        int32_t newY = y + yOffset;
+        int32_t newY = static_cast<int32_t>(y + uvYOffset);
         if (newY < 0 || newY >= dstUvHeight) {
             continue;
         }
