@@ -232,7 +232,9 @@ uint32_t TiffDecoder::Decode(uint32_t index, DecodeContext& context)
 
 uint32_t TiffDecoder::PromoteIncrementalDecode(uint32_t index, ProgDecodeContext& progContext)
 {
-    return SUCCESS;
+    // TIFF has no incremental decode support; returning SUCCESS would make the caller treat an empty
+    // progContext as decoded data. Keep consistent with the SVG/RAW plugins.
+    return ERR_IMAGE_DATA_UNSUPPORT;
 }
 
 uint32_t TiffDecoder::GetTopLevelImageNum(uint32_t& num)

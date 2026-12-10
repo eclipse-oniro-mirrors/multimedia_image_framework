@@ -46,6 +46,9 @@ constexpr int32_t IMAGE_BASE = 62980096;
 constexpr size_t SIZE_ZERO = 0;
 constexpr int32_t MASK_2 = 0x3;
 constexpr int32_t MASK_16 = 0xffff;
+// GIF frame count is bounded by the 16-bit delay/disposal fields and keeps the
+// fill loop from expanding an application-provided value without limit.
+constexpr uint32_t MAX_SEQUENCE_FRAME_COUNT = 65535;
 #endif
 static constexpr int32_t IMAGE_BASE_19 = 19;
 static constexpr int32_t IMAGE_BASE_16 = 16;
@@ -516,8 +519,22 @@ Image_ErrorCode OH_PackingOptions_GetDelayTimes(OH_PackingOptions *options, uint
     if (options == nullptr || delayTimes == nullptr || delayTimesSize == nullptr) {
         return IMAGE_BAD_PARAMETER;
     }
-    delayTimes = options->delayTimes;
-    *delayTimesSize = options->delayTimesSize;
+    if (options->delayTimes == nullptr || options->delayTimesSize == 0) {
+        *delayTimesSize = 0;
+        return IMAGE_SUCCESS;
+    }
+    // A zero size is a query: report how many elements are stored, as the previous implementation did.
+    if (*delayTimesSize == 0) {
+        *delayTimesSize = options->delayTimesSize;
+        return IMAGE_SUCCESS;
+    }
+    // This is a getter: copy the stored values into the caller buffer instead of reassigning the local pointer.
+    uint32_t copyCount = std::min(*delayTimesSize, options->delayTimesSize);
+    if (memcpy_s(delayTimes, static_cast<size_t>(*delayTimesSize) * sizeof(uint16_t),
+        options->delayTimes, static_cast<size_t>(copyCount) * sizeof(uint16_t)) != 0) {
+        return IMAGE_COPY_FAILED;
+    }
+    *delayTimesSize = copyCount;
     return IMAGE_SUCCESS;
 }
 
@@ -540,8 +557,22 @@ Image_ErrorCode OH_PackingOptions_GetDisposalTypes(OH_PackingOptions *options, u
     if (options == nullptr || disposalTypes == nullptr || disposalTypesSize == nullptr) {
         return IMAGE_BAD_PARAMETER;
     }
-    disposalTypes = options->disposalTypes;
-    *disposalTypesSize = options->disposalTypesSize;
+    if (options->disposalTypes == nullptr || options->disposalTypesSize == 0) {
+        *disposalTypesSize = 0;
+        return IMAGE_SUCCESS;
+    }
+    // A zero size is a query: report how many elements are stored, as the previous implementation did.
+    if (*disposalTypesSize == 0) {
+        *disposalTypesSize = options->disposalTypesSize;
+        return IMAGE_SUCCESS;
+    }
+    // This is a getter: copy the stored values into the caller buffer instead of reassigning the local pointer.
+    uint32_t copyCount = std::min(*disposalTypesSize, options->disposalTypesSize);
+    if (memcpy_s(disposalTypes, static_cast<size_t>(*disposalTypesSize) * sizeof(uint16_t),
+        options->disposalTypes, static_cast<size_t>(copyCount) * sizeof(uint16_t)) != 0) {
+        return IMAGE_COPY_FAILED;
+    }
+    *disposalTypesSize = copyCount;
     return IMAGE_SUCCESS;
 }
 #endif
@@ -579,7 +610,7 @@ MIDK_EXPORT
 Image_ErrorCode OH_PackingOptionsForSequence_SetFrameCount(OH_PackingOptionsForSequence *options,
     uint32_t frameCount)
 {
-    if (options == nullptr) {
+    if (options == nullptr || frameCount > MAX_SEQUENCE_FRAME_COUNT) {
         return IMAGE_BAD_PARAMETER;
     }
     options->frameCount = static_cast<int32_t>(frameCount);
@@ -601,7 +632,8 @@ MIDK_EXPORT
 Image_ErrorCode OH_PackingOptionsForSequence_SetDelayTimeList(OH_PackingOptionsForSequence *options,
     int32_t *delayTimeList, size_t delayTimeListLength)
 {
-    if (options == nullptr) {
+    // A null list with a non-zero length would be dereferenced later by HandlePackingOptionsForSequence.
+    if (options == nullptr || (delayTimeList == nullptr && delayTimeListLength > 0)) {
         return IMAGE_BAD_PARAMETER;
     }
     options->delayTimeList = delayTimeList;
@@ -628,7 +660,8 @@ MIDK_EXPORT
 Image_ErrorCode OH_PackingOptionsForSequence_SetDisposalTypes(OH_PackingOptionsForSequence *options,
     uint32_t *disposalTypes, size_t disposalTypesLength)
 {
-    if (options == nullptr) {
+    // A null list with a non-zero length would be dereferenced later by HandlePackingOptionsForSequence.
+    if (options == nullptr || (disposalTypes == nullptr && disposalTypesLength > 0)) {
         return IMAGE_BAD_PARAMETER;
     }
     options->disposalTypes = disposalTypes;
@@ -823,7 +856,16 @@ Image_ErrorCode OH_ImagePackerNative_PackToFileFromPicture(OH_ImagePackerNative 
 
 static bool HandlePackingOptionsForSequence(OH_PackingOptionsForSequence *options, PackOption *packOption)
 {
-    if (options == nullptr || packOption == nullptr) {
+    if (options == nullptr || packOption == nullptr || options->frameCount < 0 ||
+        static_cast<uint32_t>(options->frameCount) > MAX_SEQUENCE_FRAME_COUNT) {
+        return false;
+    }
+    // The lists and lengths are stored as-is by the Set interfaces, so validate them before indexing.
+    bool invalidDelayTimeList = options->delayTimeListLength > MAX_SEQUENCE_FRAME_COUNT ||
+        (options->delayTimeListLength > 0 && options->delayTimeList == nullptr);
+    bool invalidDisposalTypes = options->disposalTypesLength > MAX_SEQUENCE_FRAME_COUNT ||
+        (options->disposalTypesLength > 0 && options->disposalTypes == nullptr);
+    if (invalidDelayTimeList || invalidDisposalTypes) {
         return false;
     }
     packOption->format = "image/gif";
@@ -835,7 +877,8 @@ static bool HandlePackingOptionsForSequence(OH_PackingOptionsForSequence *option
         packOption->delayTimes.push_back(
             static_cast<uint16_t>(options->delayTimeList[i]) & static_cast<uint16_t>(MASK_16));
     }
-    if (options->delayTimeListLength < static_cast<size_t>(options->frameCount)) {
+    if (options->delayTimeListLength > 0 &&
+        options->delayTimeListLength < static_cast<size_t>(options->frameCount)) {
         for (size_t i = options->delayTimeListLength; i < static_cast<size_t>(options->frameCount); i++) {
             packOption->delayTimes.push_back(
                 static_cast<uint16_t>(options->delayTimeList[options->delayTimeListLength - 1]) &

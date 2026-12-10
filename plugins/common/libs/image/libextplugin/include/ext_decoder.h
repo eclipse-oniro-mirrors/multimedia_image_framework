@@ -198,6 +198,20 @@ private:
         const GainmapRegionCropInput& input);
     bool CropHeifGainmapRegionPixels(GainmapCropParam& param, uint32_t gainmapWidth,
         uint32_t gainmapHeight, int32_t cropWidth, int32_t cropHeight);
+    struct GainmapRegionLayout {
+        int32_t rowStride = 0;
+        uint8_t* dstBuffer = nullptr;
+        uint32_t gainmapWidth = 0;
+        uint32_t gainmapHeight = 0;
+        OHOS::Media::PixelFormat pixelFormat = OHOS::Media::PixelFormat::UNKNOWN;
+        int32_t regionWidth = 0;
+        int32_t regionHeight = 0;
+        int32_t gridWidth = 0;
+        int32_t gridHeight = 0;
+        int32_t widthRatio = 0;
+        int32_t heightRatio = 0;
+    };
+    bool PrepareGainmapRegion(const GainmapRegionCropInput& input, GainmapRegionLayout& layout);
     int32_t GetGainmapPixelBytes(OHOS::Media::PixelFormat format);
     bool CopyGainmapPlaneRows(const PlaneCopyInfo& src, const PlaneCopyInfo& dst,
         int32_t rowBytes, int32_t rowCount);

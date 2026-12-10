@@ -1408,9 +1408,11 @@ int ExifMetadata::GetValueByType(const std::string &key, MetadataValue &value) c
         IMAGE_LOGD("Using exif_entry_get_value for key: %{public}s, tag: %{public}d", key.c_str(), entry->tag);
         unsigned int tagValueSize = CalculateTagValueSize(entry);
         if (IsSpecialKey(key)) {
-            char tagValueChar[tagValueSize];
-            exif_entry_get_value(entry, tagValueChar, sizeof(tagValueChar));
-            value.stringValue = tagValueChar;
+            // Use heap storage instead of a 64KB variable-length array on the stack; zero initialize so
+            // exif_entry_get_value always sees a terminated buffer.
+            std::vector<char> tagValueChar(tagValueSize, 0);
+            exif_entry_get_value(entry, tagValueChar.data(), tagValueChar.size());
+            value.stringValue = tagValueChar.data();
             return SUCCESS;
         }
         GetValueByExifType(entry, tmpValue, tagValueSize);
@@ -2328,6 +2330,23 @@ bool ExifMetadata::IsSpecialHwKey(const std::string &key) const
     return (iter != HW_SPECIAL_KEYS.end());
 }
 
+void ExifMetadata::SetFilterAreaBaseOffsets(uint32_t ifd0Offset, uint32_t exifIfdOffset, uint32_t gpsIfdOffset)
+{
+    if (ifd0Offset == 0 && exifIfdOffset == 0 && gpsIfdOffset == 0) {
+        filterAreaBaseOffsets_.clear();
+        return;
+    }
+    // libexif orders the IFDs as 0, 1, Exif, GPS, Interoperability, so index by the enum instead of by the
+    // order in which CR3 stores the blobs.
+    filterAreaBaseOffsets_.assign(EXIF_IFD_COUNT, 0);
+    filterAreaBaseOffsets_[EXIF_IFD_0] = ifd0Offset;
+    // IFD1 (thumbnail) is stored in the same CMT1 blob as IFD0; Interoperability lives with the Exif IFD.
+    filterAreaBaseOffsets_[EXIF_IFD_1] = ifd0Offset;
+    filterAreaBaseOffsets_[EXIF_IFD_EXIF] = exifIfdOffset;
+    filterAreaBaseOffsets_[EXIF_IFD_INTEROPERABILITY] = exifIfdOffset;
+    filterAreaBaseOffsets_[EXIF_IFD_GPS] = gpsIfdOffset;
+}
+
 void ExifMetadata::GetFilterArea(const std::vector<std::string> &exifKeys,
                                  std::vector<std::pair<uint32_t, uint32_t>> &ranges)
 {
@@ -2341,13 +2360,26 @@ void ExifMetadata::GetFilterArea(const std::vector<std::string> &exifKeys,
 
 // If the tag is a rational or srational, we need to store the offset and size of the numerator
 void ExifMetadata::FindRationalRanges(ExifContent *content,
-    std::vector<std::pair<uint32_t, uint32_t>> &ranges, int index)
+    std::vector<std::pair<uint32_t, uint32_t>> &ranges, int index, uint32_t baseOffset)
 {
-    for (unsigned long i = 0; i < content->entries[index]->components; i++) {
-        std::pair<uint32_t, uint32_t> range =
-            std::make_pair(content->entries[index]->offset +
-            static_cast<unsigned long>(exif_format_get_size(content->entries[index]->format)) * i, NUMERATOR_SIZE);
-        ranges.push_back(range);
+    ExifEntry *entry = content->entries[index];
+    CHECK_DEBUG_RETURN_LOG(entry == nullptr, "EXIF entry is null");
+    unsigned long formatSize = exif_format_get_size(entry->format);
+    // The entry must actually contain the declared number of components; otherwise a
+    // malformed EXIF can drive an unbounded loop and unbounded range growth.
+    unsigned long maxComponents = (formatSize > 0) ? entry->size / formatSize : 0;
+    bool overflowLogged = false;
+    for (unsigned long i = 0; i < entry->components && i < maxComponents; i++) {
+        uint64_t absoluteOffset = static_cast<uint64_t>(baseOffset) +
+            static_cast<uint64_t>(entry->offset) + static_cast<uint64_t>(formatSize) * i;
+        if (absoluteOffset > UINT32_MAX) {
+            if (!overflowLogged) {
+                IMAGE_LOGE("%{public}s offset exceeds UINT32_MAX, skip remaining", __func__);
+                overflowLogged = true;
+            }
+            continue;
+        }
+        ranges.emplace_back(static_cast<uint32_t>(absoluteOffset), NUMERATOR_SIZE);
     }
     return;
 }
@@ -2355,24 +2387,32 @@ void ExifMetadata::FindRationalRanges(ExifContent *content,
 void ExifMetadata::FindRanges(const ExifTag &tag, std::vector<std::pair<uint32_t, uint32_t>> &ranges)
 {
     bool hasRange = false;
-
-    int ifd = 0;
-    while (ifd < EXIF_IFD_COUNT && !hasRange) {
+    for (int ifd = 0; ifd < EXIF_IFD_COUNT && !hasRange; ++ifd) {
         ExifContent *content = exifData_->ifd[ifd];
         CHECK_DEBUG_RETURN_LOG(content == nullptr, "IFD content is null, ifd: %{public}d.", ifd);
-
-        int i = 0;
-        while (i < static_cast<int>(content->count) && !hasRange) {
-            if (tag == content->entries[i]->tag) {
-                (content->entries[i]->format == EXIF_FORMAT_RATIONAL ||
-                    content->entries[i]->format == EXIF_FORMAT_SRATIONAL)
-                    ? FindRationalRanges(content, ranges, i)
-                    : ranges.push_back(std::make_pair(content->entries[i]->offset, content->entries[i]->size));
-                hasRange = true;
+        // Entry offsets are relative to the TIFF header of the blob they were parsed from. Most containers use
+        // one blob (base 0 here, added later from tiffOffset_), CR3 uses one blob per IFD.
+        uint32_t baseOffset = (static_cast<size_t>(ifd) < filterAreaBaseOffsets_.size()) ?
+            filterAreaBaseOffsets_[static_cast<size_t>(ifd)] : 0;
+        for (int i = 0; i < static_cast<int>(content->count) && !hasRange; ++i) {
+            ExifEntry *entry = content->entries[i];
+            if (entry == nullptr || entry->tag != tag) {
+                continue;
             }
-            ++i;
+            if (entry->format == EXIF_FORMAT_RATIONAL || entry->format == EXIF_FORMAT_SRATIONAL) {
+                FindRationalRanges(content, ranges, i, baseOffset);
+                hasRange = true;
+                continue;
+            }
+            uint64_t absoluteOffset = static_cast<uint64_t>(baseOffset) +
+                static_cast<uint64_t>(entry->offset);
+            if (absoluteOffset > UINT32_MAX || entry->size > UINT32_MAX) {
+                IMAGE_LOGE("%{public}s range exceeds UINT32_MAX, skip", __func__);
+                continue;
+            }
+            ranges.emplace_back(static_cast<uint32_t>(absoluteOffset), static_cast<uint32_t>(entry->size));
+            hasRange = true;
         }
-        ++ifd;
     }
 }
 
@@ -2458,6 +2498,9 @@ int ExifMetadata::GetUserMakerNote(std::string& value) const
     cond = entry->size >= MAX_TAG_VALUE_SIZE_FOR_STR;
     CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_DECODE_EXIF_UNSUPPORT);
     exif_entry_get_value(entry, userValueChar.data(), userValueChar.size());
+    // entry->size is the raw MakerNote byte count (binary blob, may contain embedded NULs), and the check
+    // above guarantees entry->size < userValueChar.size(), so copying by length stays in bounds and keeps
+    // the binary MakerNote semantics. Truncating at the first NUL would corrupt the MakerNote content.
     value.assign(userValueChar.data(), entry->size);
     return SUCCESS;
 }

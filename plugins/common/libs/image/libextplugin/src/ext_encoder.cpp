@@ -1492,7 +1492,7 @@ sptr<SurfaceBuffer> ExtEncoder::ConvertToSurfaceBuffer(PixelMap* pixelmap)
         uint8_t* src = const_cast<uint8_t*>(pixelmap->GetPixels());
         uint8_t* dst = static_cast<uint8_t*>(surfaceBuffer->GetVirAddr());
         uint32_t dstSize = surfaceBuffer->GetSize();
-        uint64_t srcStride = static_cast<uint64_t>(width * NUM_4);
+        uint64_t srcStride = static_cast<uint64_t>(width) * NUM_4;
         cond = static_cast<uint64_t>(dstSize) < static_cast<uint64_t>(dstStride) * height;
         CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "SurfaceBuffer capacity insufficient.");
 
@@ -3508,13 +3508,17 @@ uint32_t ExtEncoder::WriteJpegUncodedData(std::shared_ptr<AuxiliaryPicture>& aux
         imageSize.width = surfaceBuffer->GetWidth();
         imageSize.height = surfaceBuffer->GetHeight();
     }
-    uint32_t writeSize = (uint32_t)imageSize.width * (uint32_t)imageSize.height;
+    uint64_t writeSizeValue = static_cast<uint64_t>(static_cast<uint32_t>(imageSize.width)) *
+        static_cast<uint64_t>(static_cast<uint32_t>(imageSize.height));
     AuxiliaryPictureInfo auxInfo = auxPicture->GetAuxiliaryPictureInfo();
     if (auxInfo.auxiliaryPictureType == AuxiliaryPictureType::DEPTH_MAP) {
-        writeSize *= DEPTH_MAP_BYTES;
+        writeSizeValue *= DEPTH_MAP_BYTES;
     } else if (auxInfo.auxiliaryPictureType == AuxiliaryPictureType::LINEAR_MAP) {
-        writeSize *= LINEAR_MAP_BYTES;
+        writeSizeValue *= LINEAR_MAP_BYTES;
     }
+    CHECK_ERROR_RETURN_RET_LOG(writeSizeValue > UINT32_MAX, ERR_IMAGE_DATA_ABNORMAL,
+        "auxiliary picture write size overflow");
+    uint32_t writeSize = static_cast<uint32_t>(writeSizeValue);
     IMAGE_LOGD("%{public}s auxType: %{public}d, width: %{public}d, height: %{public}d, buffer size: %{public}u,"
         " write size: %{public}u", __func__, auxInfo.auxiliaryPictureType, imageSize.width, imageSize.height,
         size, writeSize);
@@ -3917,11 +3921,19 @@ bool ExtEncoder::AssembleExifMetaItem(std::vector<MetaItem>& metaItems)
     size_t memSize = propertyAshmem->data.size;
     bool fillRes = (memcpy_s(memData, memSize, EXIF_PRE_TAG, EXIF_PRE_SIZE) == EOK) &&
         (memcpy_s(memData + EXIF_PRE_SIZE, memSize - EXIF_PRE_SIZE, exifBlob, exifSize) == EOK);
-    if (fillRes) {
+    // extend.data carries the shared memory fd and must be valid before it is dereferenced; the caller would
+    // otherwise use an invalid MetaItem fd.
+    bool hasFd = propertyAshmem->extend.data != nullptr;
+    if (!hasFd) {
+        IMAGE_LOGE("AssembleExifMetaItem propertyAshmem extend data is nullptr");
+    }
+    if (fillRes && hasFd) {
         item->data.fd = *static_cast<int *>(propertyAshmem->extend.data);
         item->data.capacity = propertyAshmem->data.size;
         item->data.filledLen = propertyAshmem->data.size;
         metaItems.push_back(*item);
+    } else {
+        fillRes = false;
     }
     FreeBlob(&exifBlob);
     return fillRes;

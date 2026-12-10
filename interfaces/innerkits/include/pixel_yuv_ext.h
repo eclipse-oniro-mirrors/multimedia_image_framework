@@ -53,10 +53,6 @@ public:
         const OHOS::ColorManager::ColorSpace &grColorSpace);
     NATIVEEXPORT uint32_t ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grColorSpace) override;
 #endif
-
-private:
-    // Refreshes the plane layout before a scale and returns the source buffer size used for bound checks.
-    uint32_t RefreshScaleSourceInfo(YUVDataInfo &yuvDataInfo);
 };
 } // namespace Media
 } // namespace OHOS

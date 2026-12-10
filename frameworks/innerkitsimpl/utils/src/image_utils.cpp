@@ -1218,6 +1218,16 @@ static std::string StringifyHDRVividExtendMetadata(const HDRVividExtendMetadata&
     return hdrExtendMetadataStr;
 }
 
+// Copy one scalar field out of the (untrusted) HDI metadata blob, keeping the bounds check with the copy.
+static void CopyHdrScalarField(void *dst, const std::vector<uint8_t> &src, size_t copySize, size_t offset, size_t size)
+{
+    bool invalid = dst == nullptr || offset > copySize || size > copySize - offset;
+    CHECK_ERROR_RETURN(invalid);
+    if (memcpy_s(dst, size, src.data() + offset, size) != EOK) {
+        IMAGE_LOGW("HDR metadata dump: copy field at offset %{public}zu failed", offset);
+    }
+}
+
 void ImageUtils::DumpHdrExtendMetadataEnabled(sptr<SurfaceBuffer>& buffer, const std::string& fileName)
 {
     bool cond = !ImageSystemProperties::GetDumpHdrEnabled() || buffer == nullptr;
@@ -1240,11 +1250,7 @@ void ImageUtils::DumpHdrExtendMetadataEnabled(sptr<SurfaceBuffer>& buffer, const
             reinterpret_cast<const uint8_t *>(&LAYOUT));
     };
     auto copyScalarField = [&dynamicMetadata, copySize](void *dst, size_t offset, size_t size) {
-        bool invalid = dst == nullptr || offset > copySize || size > copySize - offset;
-        CHECK_ERROR_RETURN(invalid);
-        if (memcpy_s(dst, size, dynamicMetadata.data() + offset, size) != EOK) {
-            IMAGE_LOGW("HDR metadata dump: copy field at offset %{public}zu failed", offset);
-        }
+        CopyHdrScalarField(dst, dynamicMetadata, copySize, offset, size);
     };
     const size_t gainmapOffset = fieldOffset(&LAYOUT.gainmapColorMeta);
     const size_t gainmapIccSize = fieldOffset(&LAYOUT.gainmapColorMeta.enhanceICCSize);
@@ -1557,7 +1563,9 @@ bool ImageUtils::SetInitializationOptionAutoMem(InitializationOptions &option)
         option.useDMA = true;
         return true;
     }
-    if (option.size.width * option.size.height >= DMA_SIZE) {
+    // Compute in 64-bit: width/height come from the application and can overflow the int32 product.
+    int64_t pixelCount = static_cast<int64_t>(option.size.width) * static_cast<int64_t>(option.size.height);
+    if (pixelCount >= DMA_SIZE) {
         if (SetInitializationOptionDmaMem(option)) {
             return true;
         }

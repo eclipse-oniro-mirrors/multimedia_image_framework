@@ -36,10 +36,12 @@ bool OstreamPackerStream::Write(const uint8_t *buffer, uint32_t size)
         return false;
     }
     outputStream_->write(reinterpret_cast<const char *>(buffer), size);
-    // DFX: 流写入失败通常为磁盘满或流状态异常；这里只补日志，返回值保持既有语义不变。
+    // Disk-full and other stream errors must be reported to the caller, otherwise ImagePacker treats a
+    // truncated output as success.
     if (outputStream_->fail()) {
         IMAGE_LOGE("write data failed, size:%{public}u, tellp:%{public}lld.",
             size, static_cast<long long>(outputStream_->tellp()));
+        return false;
     }
     return true;
 }

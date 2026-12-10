@@ -133,6 +133,8 @@ uint32_t XMPSdkXMPMetadataAccessor::Read()
     }
 
     xmpMetadata_ = std::make_shared<XMPMetadata>(std::move(impl));
+    CHECK_ERROR_RETURN_RET_LOG(xmpMetadata_->GetImpl() == nullptr, ERR_MEDIA_MALLOC_FAILED,
+        "%{public}s XMPMeta init failed, metadata is empty", __func__);
     IMAGE_LOGD("%{public}s successfully read XMPMetadata", __func__);
     return SUCCESS;
     XMP_CATCH_RETURN_CODE(ERR_XMP_SDK_EXCEPTION);

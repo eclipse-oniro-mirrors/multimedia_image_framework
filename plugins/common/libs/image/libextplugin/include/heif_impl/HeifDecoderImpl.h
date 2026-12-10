@@ -97,6 +97,7 @@ public:
     HeifPixelFormat GetSourcePixelFormat() const;
     bool IsGainmapDivisibleBySampleSize(uint32_t sampleSize);
     void setGainmapDstBuffer(uint8_t* dstBuffer, size_t rowStride, void *context);
+    void ClearGainmapDstBuffer();
     void SetColorSpaceSupportFlag(bool supported);
     bool GetHeifsFrameCount(uint32_t &sampleCount);
     bool IsHeifsImage();

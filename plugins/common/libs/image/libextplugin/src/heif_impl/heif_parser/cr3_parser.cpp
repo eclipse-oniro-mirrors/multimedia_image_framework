@@ -136,5 +136,21 @@ std::vector<uint8_t> Cr3Parser::GetExifDataIfdGps()
 {
     return GetCr3BoxData(cmt4Box_);
 }
+
+std::vector<uint64_t> Cr3Parser::GetExifDataOffsets() const
+{
+    constexpr size_t GPS_OFFSET_INDEX = 2;
+    std::vector<uint64_t> offsets = {0, 0, 0};
+    if (cmt1Box_ != nullptr) {
+        offsets[0] = cmt1Box_->GetStartPos();
+    }
+    if (cmt2Box_ != nullptr) {
+        offsets[1] = cmt2Box_->GetStartPos();
+    }
+    if (cmt4Box_ != nullptr) {
+        offsets[GPS_OFFSET_INDEX] = cmt4Box_->GetStartPos();
+    }
+    return offsets;
+}
 } // namespace ImagePlugin
 } // namespace OHOS

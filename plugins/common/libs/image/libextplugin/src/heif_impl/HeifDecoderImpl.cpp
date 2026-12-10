@@ -15,6 +15,8 @@
 
 #include "HeifDecoderImpl.h"
 
+#include <memory>
+
 #ifdef HEIF_HW_DECODE_ENABLE
 #include <dlfcn.h>
 #include <sys/timerfd.h>
@@ -222,19 +224,29 @@ bool HeifDecoderImpl::init(HeifStream *stream, HeifFrameInfo *frameInfo)
 {
     ImageTrace trace("HeifDecoderImpl::init");
     CHECK_ERROR_RETURN_RET(!stream, false);
-    size_t fileLength = stream->getLength();
+    // The decoder takes ownership of the stream. Hold it in a unique_ptr so every early return below
+    // (invalid size, allocation failure, short read, parser error) releases the stream and the resources it owns.
+    std::unique_ptr<HeifStream> streamOwner(stream);
+    size_t fileLength = streamOwner->getLength();
     if (srcMemory_ == nullptr) {
-        if (fileLength == 0) {
-            IMAGE_LOGE("file size is 0");
+        // Keep the same 300MB stream cap as AvifDecoderImpl so a malformed size field cannot trigger an
+        // unbounded allocation.
+        constexpr size_t MAX_STREAM_LEN = 300 * 1024 * 1024;
+        if (fileLength == 0 || fileLength > MAX_STREAM_LEN) {
+            IMAGE_LOGE("invalid file size:%{public}zu", fileLength);
             return false;
         }
+        // The short-read check below rejects partial reads, so a full read always overwrites the
+        // entire buffer; zero initialization only adds a redundant memset for up to 300MB.
         srcMemory_ = new (std::nothrow) uint8_t[fileLength];
         CHECK_ERROR_RETURN_RET(!srcMemory_, false);
-        stream->read(srcMemory_, fileLength);
-    }
-    if (stream != nullptr) {
-        delete stream;
-        stream = nullptr;
+        size_t readLen = streamOwner->read(srcMemory_, fileLength);
+        if (readLen != fileLength) {
+            IMAGE_LOGE("read file failed, expect:%{public}zu, actual:%{public}zu", fileLength, readLen);
+            delete[] srcMemory_;
+            srcMemory_ = nullptr;
+            return false;
+        }
     }
 
     heif_error err = HeifParser::MakeFromMemory(srcMemory_, fileLength, false, &parser_);
@@ -1511,6 +1523,12 @@ void HeifDecoderImpl::SetSampleFormat(uint32_t sampleSize, ColorManager::ColorSp
 
 void HeifDecoderImpl::setDstBuffer(uint8_t *dstBuffer, size_t rowStride, void *context)
 {
+    // A previous gainmap decode may have released its full-size buffer. Drop the stale
+    // observation pointers/flag before the next primary decode can select them.
+    gainmapDstMemory_ = nullptr;
+    gainmapDstRowStride_ = 0;
+    gainMapDstHwbuffer_ = nullptr;
+    isGainmapDecode_ = false;
     dstMemory_ = dstBuffer;
     if (primaryImage_ == nullptr || parser_ == nullptr) {
         dstRowStride_ = rowStride;
@@ -1544,6 +1562,14 @@ void HeifDecoderImpl::setGainmapDstBuffer(uint8_t* dstBuffer, size_t rowStride, 
     isGainmapDecode_ = true;
     isAuxiliaryDecode_ = false;
     gainMapDstHwbuffer_ = reinterpret_cast<SurfaceBuffer*>(context);
+}
+
+void HeifDecoderImpl::ClearGainmapDstBuffer()
+{
+    gainmapDstMemory_ = nullptr;
+    gainmapDstRowStride_ = 0;
+    gainMapDstHwbuffer_ = nullptr;
+    isGainmapDecode_ = false;
 }
 
 void HeifDecoderImpl::setAuxiliaryDstBuffer(uint8_t* dstBuffer, size_t dstSize, size_t rowStride, void *context)

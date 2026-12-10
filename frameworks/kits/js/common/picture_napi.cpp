@@ -1047,11 +1047,10 @@ napi_value PictureNapi::Marshalling(napi_env env, napi_callback_info info)
             env, IMAGE_BAD_PARAMETER, "Fail to unwrap context");
     }
     nVal.context->rPicture = nVal.context->nConstructor->nativePicture_;
-    // new image.Picture() yields an instance without a native Picture; the sibling entry points all
-    // check this before dereferencing, so marshalling must not be the one that crashes on it.
-    IMG_NAPI_CHECK_RET_D(IMG_IS_READY(nVal.status, nVal.context->rPicture),
-        ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Empty native picture"),
-        IMAGE_LOGE("Empty native picture"));
+    if (nVal.context->rPicture == nullptr) {
+        return ImageNapiUtils::ThrowExceptionError(
+            env, IMAGE_BAD_PARAMETER, "Marshalling picture is nullptr");
+    }
     if (nVal.argc != NUM_0 && nVal.argc != NUM_1) {
         return ImageNapiUtils::ThrowExceptionError(
             env, IMAGE_BAD_PARAMETER, "Invalid args count");

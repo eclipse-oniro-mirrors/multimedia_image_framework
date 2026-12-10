@@ -829,7 +829,7 @@ static void CMYKConvert(T *destinationRow, const uint8_t *sourceRow, uint32_t so
             destinationRow[i] = FillBGRA8888(B, G, R, A);
         } else if (branch == BRANCH_CMYK_TO_RGB565) {
             R = R >> SHIFT_3_BIT;
-            G = R >> SHIFT_2_BIT;
+            G = G >> SHIFT_2_BIT;
             B = B >> SHIFT_3_BIT;
             destinationRow[i] = FillRGB565(R, G, B);
         } else {
