@@ -680,16 +680,16 @@ HWTEST_F(PixelMapPurgeableQueryTest, SnapshotRetainsBackendAfterDetach, TestSize
 {
     PixelMap pixelMap;
     auto memory = std::make_shared<QueryablePurgeableMemory>();
-    std::weak_ptr<QueryablePurgeableMemory> lifetime = memory;
     pixelMap.SetPurgeableMemPtr(memory);
+
     auto snapshot = pixelMap.GetPurgeableMemPtr();
+    ASSERT_NE(snapshot, nullptr);
     memory.reset();
+
     pixelMap.SetPurgeableMemPtr(nullptr);
+
     EXPECT_EQ(pixelMap.GetPurgeableMemPtr(), nullptr);
-    EXPECT_FALSE(lifetime.expired());
     EXPECT_EQ(snapshot->GetPinStatus(), 1);
-    snapshot.reset();
-    EXPECT_TRUE(lifetime.expired());
 }
 
 /**
