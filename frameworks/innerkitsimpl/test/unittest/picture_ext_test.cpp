@@ -389,6 +389,7 @@ OH_ComposeOptions *CreateComposeOptions(PIXEL_FORMAT pixelFormat)
 HWTEST_F(PictureExtTest, PixelYuvSizeRejectsInvalidAndOverflowingDimensions, TestSize.Level3)
 {
     EXPECT_EQ(PixelYuv::GetImageSize(0, 2, PixelFormat::NV12), 0);
+    EXPECT_EQ(PixelYuv::GetImageSize(2, 0, PixelFormat::NV12), 0);
     EXPECT_EQ(PixelYuv::GetImageSize(2, -1, PixelFormat::NV12), 0);
     EXPECT_EQ(PixelYuv::GetImageSize(3, 3, PixelFormat::NV12), 17);
     EXPECT_EQ(PixelYuv::GetImageSize(3, 3, PixelFormat::YCBCR_P010), 34);

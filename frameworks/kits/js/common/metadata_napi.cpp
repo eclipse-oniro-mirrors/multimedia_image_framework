@@ -1117,7 +1117,7 @@ napi_value MetadataNapi::Constructor(napi_env env, napi_callback_info info)
         // visible to a later JS `new`.
         sMetadata_ = nullptr;
         status = napi_wrap_s(env, thisVar, reinterpret_cast<void *>(pMetadataNapi.get()),
-                           MetadataNapi::Destructor, nullptr, &MetadataNapi::NAPI_TYPE_TAG, nullptr);
+            MetadataNapi::Destructor, nullptr, &MetadataNapi::NAPI_TYPE_TAG, nullptr);
         if (status == napi_ok) {
             pMetadataNapi.release();
             return thisVar;
@@ -1779,10 +1779,7 @@ napi_value MetadataNapi::GetExifAllProperties(napi_env env, napi_callback_info i
     asyncContext->rMetadata = asyncContext->nConstructor->nativeMetadata_;
 
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rMetadata), nullptr, IMAGE_LOGE("Empty native rMetadata"));
-    if (argCount != NUM_0) {
-        IMAGE_LOGE("ArgCount mismatch");
-        return nullptr;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(argCount != NUM_0, nullptr, "ArgCount mismatch");
 
     napi_create_promise(env, &(asyncContext->deferred), &result);
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "GetAllProperties",
@@ -1836,10 +1833,7 @@ napi_value MetadataNapi::GetMakerNoteAllProperties(napi_env env, napi_callback_i
     asyncContext->rMetadata = asyncContext->nConstructor->nativeMetadata_;
 
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rMetadata), nullptr, IMAGE_LOGE("Empty native rMetadata"));
-    if (argCount != NUM_0) {
-        IMAGE_LOGE("ArgCount mismatch");
-        return nullptr;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(argCount != NUM_0, nullptr, "ArgCount mismatch");
 
     napi_create_promise(env, &(asyncContext->deferred), &result);
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "GetAllProperties",
@@ -2324,6 +2318,17 @@ napi_value MetadataNapi::GetBlob(napi_env env, napi_callback_info info)
     return result;
 }
 
+static void ReleaseBlobSnapshot(napi_env env, MetadataNapiAsyncContext *context)
+{
+    if (context->arrayBufferRef != nullptr) {
+        napi_delete_reference(env, context->arrayBufferRef);
+        context->arrayBufferRef = nullptr;
+    }
+    delete[] static_cast<uint8_t*>(context->arrayBuffer);
+    context->arrayBuffer = nullptr;
+    context->arrayBufferSize = 0;
+}
+
 static void SetBlobComplete(napi_env env, napi_status status, void *data)
 {
     napi_value valueParam = nullptr;
@@ -2349,13 +2354,7 @@ static void SetBlobComplete(napi_env env, napi_status status, void *data)
         }
     }
 
-    if (context->arrayBufferRef != nullptr) {
-        napi_delete_reference(env, context->arrayBufferRef);
-        context->arrayBufferRef = nullptr;
-    }
-    delete[] static_cast<uint8_t*>(context->arrayBuffer);
-    context->arrayBuffer = nullptr;
-    context->arrayBufferSize = 0;
+    ReleaseBlobSnapshot(env, context);
     napi_delete_async_work(env, context->work);
     delete context;
     context = nullptr;
@@ -2391,7 +2390,8 @@ napi_value MetadataNapi::SetBlob(napi_env env, napi_callback_info info)
     bool invalidSnapshotSize = asyncContext->arrayBufferSize > MAX_BLOB_SNAPSHOT_SIZE;
     CHECK_ERROR_RETURN_RET_LOG(invalidSnapshotSize, ImageNapiUtils::ThrowExceptionError(env,
         IMAGE_INVALID_PARAMETER, "Blob buffer is too large"), "Blob buffer is too large");
-    std::unique_ptr<uint8_t[]> snapshot(new (std::nothrow) uint8_t[asyncContext->arrayBufferSize]);
+    std::unique_ptr<uint8_t[]> snapshot;
+    snapshot.reset(new (std::nothrow) uint8_t[asyncContext->arrayBufferSize]);
     bool snapshotFailed = snapshot == nullptr;
     CHECK_ERROR_RETURN_RET_LOG(snapshotFailed, ImageNapiUtils::ThrowExceptionError(env,
         IMAGE_INVALID_PARAMETER, "Alloc blob snapshot failed"), "Alloc blob snapshot failed");
@@ -2412,12 +2412,7 @@ napi_value MetadataNapi::SetBlob(napi_env env, napi_callback_info info)
         }, SetBlobComplete, asyncContext, asyncContext->work);
 
     if (status != napi_ok) {
-        if (asyncContext->arrayBufferRef != nullptr) {
-            napi_delete_reference(env, asyncContext->arrayBufferRef);
-            asyncContext->arrayBufferRef = nullptr;
-        }
-        delete[] static_cast<uint8_t*>(asyncContext->arrayBuffer);
-        asyncContext->arrayBuffer = nullptr;
+        ReleaseBlobSnapshot(env, asyncContext.get());
         IMAGE_LOGE("Fail to create async work");
         return nullptr;
     }

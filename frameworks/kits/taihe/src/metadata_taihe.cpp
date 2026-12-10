@@ -293,7 +293,8 @@ array<uint8_t> MetadataImpl::GetBlob()
         ImageTaiheUtils::ThrowExceptionError(OHOS::Media::ERR_IMAGE_INVALID_PARAMETER, "Invalid blob size");
         return array<uint8_t>(0);
     }
-    std::unique_ptr<uint8_t[]> arrayBuffer(new (std::nothrow) uint8_t[arrayBufferSize]);
+    std::unique_ptr<uint8_t[]> arrayBuffer;
+    arrayBuffer.reset(new (std::nothrow) uint8_t[arrayBufferSize]);
     if (arrayBuffer == nullptr) {
         ImageTaiheUtils::ThrowExceptionError(OHOS::Media::ERR_MEDIA_MALLOC_FAILED, "GetBlob malloc failed");
         return array<uint8_t>(0);

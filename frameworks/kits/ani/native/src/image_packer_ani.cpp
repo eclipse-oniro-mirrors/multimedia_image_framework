@@ -113,25 +113,19 @@ std::string ANIUtils_ANIStringToStdString(ani_env *env, ani_string ani_str)
 bool ParsePackingOptions([[maybe_unused]] ani_env* env, ani_object para, PackOption &packOpts, uint32_t &outBufferSize)
 {
     ani_ref tmptest = nullptr;
-    if (ANI_OK != env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("format").c_str(),
-        ":C{std.core.String}", &tmptest)) {
-        IMAGE_LOGE("Object_CallMethodByName_Ref format failed");
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(ANI_OK != env->Object_CallMethodByName_Ref(para,
+        Builder::BuildGetterName("format").c_str(), ":C{std.core.String}", &tmptest), false,
+        "Object_CallMethodByName_Ref format failed");
     std::string retStr = ANIUtils_ANIStringToStdString(env, static_cast<ani_string>(tmptest));
     ani_status ret;
     ani_int quality = 0;
-    if ((ret = env->Object_CallMethodByName_Int(para, Builder::BuildGetterName("quality").c_str(), ":i",
-        &quality)) != ANI_OK) {
-        IMAGE_LOGE("Object_CallMethodByName_Int Failed quality:%{public}d", ret);
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET_LOG((ret = env->Object_CallMethodByName_Int(para,
+        Builder::BuildGetterName("quality").c_str(), ":i", &quality)) != ANI_OK, false,
+        "Object_CallMethodByName_Int Failed quality:%{public}d", ret);
     ani_ref bufferSizeRef = nullptr;
-    if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("bufferSize").c_str(),
-        ":C{std.core.Int}", &bufferSizeRef))) {
-        IMAGE_LOGE("Object_CallMethodByName_Int Failed bufferSizeRef:%{public}d", ret);
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(ANI_OK != (ret = env->Object_CallMethodByName_Ref(para,
+        Builder::BuildGetterName("bufferSize").c_str(), ":C{std.core.Int}", &bufferSizeRef)), false,
+        "Object_CallMethodByName_Int Failed bufferSizeRef:%{public}d", ret);
     ani_int bufferSize = 0;
     constexpr ani_int MAX_PACK_BUFFER_SIZE = 1024 * 1024 * 1024;
     if ((ret = env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(bufferSizeRef),
@@ -140,11 +134,9 @@ bool ParsePackingOptions([[maybe_unused]] ani_env* env, ani_object para, PackOpt
         return false;
     }
     ani_ref desiredDynamicRangeRef = nullptr;
-    if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("desiredDynamicRange").c_str(),
-        ":C{std.core.Int}", &desiredDynamicRangeRef))) {
-        IMAGE_LOGE("Object_CallMethodByName_Int Failed desiredDynamicRangeRef:%{public}d", ret);
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(ANI_OK != (ret = env->Object_CallMethodByName_Ref(para,
+        Builder::BuildGetterName("desiredDynamicRange").c_str(), ":C{std.core.Int}", &desiredDynamicRangeRef)), false,
+        "Object_CallMethodByName_Int Failed desiredDynamicRangeRef:%{public}d", ret);
     ani_int desiredDynamicRange = 0;
     if ((ret = env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(desiredDynamicRangeRef),
         "toInt", ":i", &desiredDynamicRange)) != ANI_OK) {
@@ -199,7 +191,8 @@ ani_arraybuffer nativePackingWithPixelMap([[maybe_unused]] ani_env* env,
         IMAGE_LOGE("ParsePackingOptions  failed ");
         return nullptr;
     }
-    std::unique_ptr<uint8_t[]> outBuffer(new (std::nothrow) uint8_t[bufferSize]);
+    std::unique_ptr<uint8_t[]> outBuffer;
+    outBuffer.reset(new (std::nothrow) uint8_t[bufferSize]);
     if (outBuffer == nullptr) {
         IMAGE_LOGE("nativePackingWithPixelMap alloc output buffer failed");
         return nullptr;

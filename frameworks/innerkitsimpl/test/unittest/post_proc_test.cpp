@@ -81,6 +81,12 @@ HWTEST_F(PostProcTest, SLRWeightsRejectNaNAndExcessiveBudget, TestSize.Level3)
     ASSERT_NE(weights, nullptr);
     ASSERT_EQ(weights->size(), 1);
     EXPECT_EQ(weights->front().size(), 128);
+    weights = SLRProc::GetWeights(1.0f / 64.0f, 1);
+    ASSERT_NE(weights, nullptr);
+    EXPECT_EQ(weights->front().size(), 128);
+    weights = SLRProc::GetWeights(1.0f / 32.0f, 1);
+    ASSERT_NE(weights, nullptr);
+    EXPECT_EQ(weights->front().size(), 64);
 }
 
 /**

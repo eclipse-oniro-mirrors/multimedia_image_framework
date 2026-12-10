@@ -213,13 +213,18 @@ void AuxiliaryPictureNapi::Destructor(napi_env env, void *nativeObject, void *fi
     }
 }
 
-napi_value AuxiliaryPictureNapi::CreateAuxiliaryPicture(napi_env env, std::shared_ptr<AuxiliaryPicture> auxiliaryPic)
+static void EnsureAuxiliaryPictureConstructor(napi_env env)
 {
     if (AuxiliaryPictureNapi::GetConstructor() == nullptr) {
         napi_value exports = nullptr;
         napi_create_object(env, &exports);
         AuxiliaryPictureNapi::Init(env, exports);
     }
+}
+
+napi_value AuxiliaryPictureNapi::CreateAuxiliaryPicture(napi_env env, std::shared_ptr<AuxiliaryPicture> auxiliaryPic)
+{
+    EnsureAuxiliaryPictureConstructor(env);
 
     napi_value constructor = nullptr;
     napi_value result = nullptr;
@@ -318,11 +323,7 @@ static AuxiliaryPictureType ParseAuxiliaryPictureType(int32_t val)
 
 napi_value AuxiliaryPictureNapi::CreateAuxiliaryPicture(napi_env env, napi_callback_info info)
 {
-    if (AuxiliaryPictureNapi::GetConstructor() == nullptr) {
-        napi_value exports = nullptr;
-        napi_create_object(env, &exports);
-        AuxiliaryPictureNapi::Init(env, exports);
-    }
+    EnsureAuxiliaryPictureConstructor(env);
 
     napi_value result = nullptr;
     napi_get_undefined(env, &result);
@@ -342,14 +343,12 @@ napi_value AuxiliaryPictureNapi::CreateAuxiliaryPicture(napi_env env, napi_callb
     IMG_NAPI_CHECK_RET_D(argCount == NUM_3, ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
         "Invalid args count"), IMAGE_LOGE("Invalid args count %{public}zu", argCount));
 
-    if (!ParseBuffer(env, argValue[NUM_0], asyncContext)) {
-        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Fail to get arrayBuffer.");
-    }
+    CHECK_ERROR_RETURN_RET(!ParseBuffer(env, argValue[NUM_0], asyncContext),
+        ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Fail to get arrayBuffer."));
     
-    if (!ParseSize(env, argValue[NUM_1], asyncContext->size.width, asyncContext->size.height)) {
-        IMAGE_LOGE("Fail to get auxiliary picture size");
-        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Invalid args.");
-    }
+    CHECK_ERROR_RETURN_RET_LOG(!ParseSize(env, argValue[NUM_1], asyncContext->size.width, asyncContext->size.height),
+        ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Invalid args."),
+        "Fail to get auxiliary picture size");
     // The synchronous helper feeds the JS ArrayBuffer straight into PixelMap::Create with the default BGRA
     // source format. Validate the byte capacity here; PixelMap::CheckParams compares pixels with bytes and
     // PixelsConvert only logs when the source is short.
@@ -1187,11 +1186,7 @@ static void UnwrapContextForCreateAuxiliaryPicture(napi_env env, napi_value argV
 napi_value AuxiliaryPictureNapi::CreateAuxiliaryPictureUsingAllocator(napi_env env, napi_callback_info info)
 {
     IMAGE_LOGD("CreateAuxiliaryPictureUsingAllocator IN");
-    if (AuxiliaryPictureNapi::GetConstructor() == nullptr) {
-        napi_value exports = nullptr;
-        napi_create_object(env, &exports);
-        AuxiliaryPictureNapi::Init(env, exports);
-    }
+    EnsureAuxiliaryPictureConstructor(env);
     napi_value result = nullptr;
     napi_get_undefined(env, &result);
 

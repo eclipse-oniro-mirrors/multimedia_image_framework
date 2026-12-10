@@ -195,7 +195,8 @@ int32_t PixelYuv::GetByteCount()
 
 static int32_t GetYSize(int32_t width, int32_t height)
 {
-    bool cond = width <= 0 || height <= 0 || width > INT32_MAX / height;
+    int64_t ySize = static_cast<int64_t>(width) * height;
+    bool cond = width <= 0 || height <= 0 || ySize > INT32_MAX;
     CHECK_ERROR_RETURN_RET_LOG(cond, 0, "GetYSize overflow, width:%{public}d height:%{public}d", width, height);
     return width * height;
 }
@@ -1197,9 +1198,7 @@ int32_t PixelYuv::ColorSpaceBGRAToYuv(uint8_t *bgraData, SkTransYuvInfo &dst, Im
 
 uint32_t PixelYuv::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grColorSpace)
 {
-    if (CheckColorSpace(grColorSpace)) {
-        return SUCCESS;
-    }
+    CHECK_ERROR_RETURN_RET(CheckColorSpace(grColorSpace), SUCCESS);
     PixelFormat format = imageInfo_.pixelFormat;
     imageInfo_.pixelFormat = PixelFormat::BGRA_8888;
     SkTransYuvInfo src;
@@ -1229,23 +1228,19 @@ uint32_t PixelYuv::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grColor
         imageInfo_.size.width, imageInfo_.size.height, imageInfo_.pixelFormat, yuvDataInfo};
     YuvImageInfo dstInfo = {PixelYuvUtils::ConvertFormat(PixelFormat::BGRA_8888),
         imageInfo_.size.width, imageInfo_.size.height, imageInfo_.pixelFormat, yuvDataInfo};
-    bool allocOverflow = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * NUM_4 > UINT32_MAX;
-    if (allocOverflow) {
-        imageInfo_.pixelFormat = format;
-        return ERR_IMAGE_COLOR_CONVERT;
-    }
-    std::unique_ptr<uint8_t[]> RGBAdata(new (std::nothrow) uint8_t[static_cast<size_t>(width) * height * NUM_4]);
-    if (RGBAdata == nullptr) {
+    std::unique_ptr<uint8_t[]> rgbaData;
+    rgbaData.reset(new (std::nothrow) uint8_t[static_cast<size_t>(width) * height * NUM_4]);
+    if (rgbaData == nullptr) {
         IMAGE_LOGE("applyColorSpace alloc intermediate buffer failed");
         imageInfo_.pixelFormat = format;
         return ERR_IMAGE_COLOR_CONVERT;
     }
-    if (!PixelYuvUtils::Yuv420ToBGRA(srcData, srcInfo, RGBAdata.get(), dstInfo)) {
+    if (!PixelYuvUtils::Yuv420ToBGRA(srcData, srcInfo, rgbaData.get(), dstInfo)) {
         IMAGE_LOGE("applyColorSpace Yuv420ToBGRA failed");
         imageInfo_.pixelFormat = format;
         return ERR_IMAGE_COLOR_CONVERT;
     }
-    src.bitmap.installPixels(src.info, RGBAdata.get(), rowStride);
+    src.bitmap.installPixels(src.info, rgbaData.get(), rowStride);
     uint32_t ret = SetColorSpace(grColorSpace, src, format, rowStride);
     if (ret != SUCCESS) {
         // SetColorSpace may fail after imageInfo_ was switched to BGRA for the intermediate SkImageInfo.

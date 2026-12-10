@@ -55,7 +55,8 @@ public:
     void ClearProperties() { properties_.reset(); }
     void AddExcessProperties()
     {
-        for (int i = 0; i < 21; ++i) {
+        constexpr int excessPropertyCount = 21;
+        for (int i = 0; i < excessPropertyCount; ++i) {
             properties_->emplace(std::to_string(i), "value");
         }
     }

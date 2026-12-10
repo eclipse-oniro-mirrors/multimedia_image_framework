@@ -645,6 +645,10 @@ static bool CopyBufferForTaihe(void *srcData, size_t dataLength,
         destData = nullptr;
         return true;
     }
+    if (dataLength > SECUREC_MEM_MAX_LEN) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "fail to copy input data");
+        return false;
+    }
 
     destBuffer.reset(new (std::nothrow) uint8_t[dataLength]);
     if (destBuffer == nullptr) {
@@ -809,12 +813,8 @@ static bool FinalizePacking(std::unique_ptr<ImagePackerTaiheContext> &context, i
     }
 }
 
-static bool PackingExec(std::unique_ptr<ImagePackerTaiheContext> &context)
+static bool AllocatePackingBuffer(std::unique_ptr<ImagePackerTaiheContext> &context)
 {
-    if (context->rImagePacker == nullptr) {
-        ThrowPackingError(context, OHOS::Media::ERR_IMAGE_INVALID_PARAMETER, "ImagePacker is released");
-        return false;
-    }
     IMAGE_LOGD("ImagePacker BufferSize %{public}" PRId64, context->resultBufferSize);
     constexpr int64_t MAX_PACK_BUFFER_SIZE = 1LL * 1024 * 1024 * 1024;
     int64_t allocSize = (context->resultBufferSize <= 0) ? GetDefaultBufferSize(context) : context->resultBufferSize;
@@ -831,6 +831,20 @@ static bool PackingExec(std::unique_ptr<ImagePackerTaiheContext> &context)
         ThrowPackingError(context, innerEncodeErrorCode, "ImagePacker buffer alloc error");
         return false;
     }
+    return true;
+}
+
+static bool PackingExec(std::unique_ptr<ImagePackerTaiheContext> &context)
+{
+    if (context->rImagePacker == nullptr) {
+        ThrowPackingError(context, OHOS::Media::ERR_IMAGE_INVALID_PARAMETER, "ImagePacker is released");
+        return false;
+    }
+    if (!AllocatePackingBuffer(context)) {
+        return false;
+    }
+    int32_t innerEncodeErrorCode = static_cast<int32_t>(
+        context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : OHOS::Media::ERR_IMAGE_ENCODE_FAILED);
     auto startRes = context->rImagePacker->StartPacking(context->resultBuffer.get(),
     context->resultBufferSize, context->packOption);
     if (startRes != OHOS::Media::SUCCESS) {
