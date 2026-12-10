@@ -383,7 +383,8 @@ bool JpegExifMetadataAccessor::UpdateExifMetadata(BufferMetadataStream &bufStrea
     while (marker != JPEG_MARKER_SOS) {
         DataBuf buf = ReadNextSegment(marker);
         if (markerCount == insertPos) {
-            WriteData(bufStream, dataBlob, size);
+            CHECK_ERROR_RETURN_RET_LOG(!WriteData(bufStream, dataBlob, size), false,
+                "Failed to write exif data segment");
         }
 
         if (marker == JPEG_MARKER_EOI) {
@@ -391,7 +392,8 @@ bool JpegExifMetadataAccessor::UpdateExifMetadata(BufferMetadataStream &bufStrea
         }
 
         if ((markerCount != skipExifSeqNum) && (marker != JPEG_MARKER_SOI)) {
-            WriteSegment(bufStream, marker, buf);
+            CHECK_ERROR_RETURN_RET_LOG(!WriteSegment(bufStream, marker, buf), false,
+                "Failed to write jpeg segment, marker: %{public}d", marker);
         } else {
             IMAGE_LOGD("Skipping existing exifApp segment number.");
         }
@@ -404,7 +406,7 @@ bool JpegExifMetadataAccessor::UpdateExifMetadata(BufferMetadataStream &bufStrea
         ++markerCount;
     }
 
-    WriteTail(bufStream);
+    CHECK_ERROR_RETURN_RET_LOG(!WriteTail(bufStream), false, "Failed to write tail segment");
 
     return CopyRestData(bufStream);
 }

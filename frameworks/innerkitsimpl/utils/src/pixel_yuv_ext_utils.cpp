@@ -15,6 +15,11 @@
 
 #include "pixel_yuv_ext_utils.h"
 
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <new>
+
 #include "image_log.h"
 #include "image_utils.h"
 #include "ios"
@@ -39,7 +44,17 @@ namespace Media {
 static const uint8_t NUM_2 = 2;
 static const uint8_t NUM_4 = 4;
 static const uint32_t BYTE_PER_PIXEL = 2;
-static const float ROUND_FLOAT_NUMBER = 0.5f;
+// Upper bound for temporary YUV buffers, measured in bytes. The previous check compared the
+// element count returned by GetImageSize, so uint16_t buffers could allocate twice the limit.
+static const uint64_t MAX_YUV_BUFFER_SIZE = MAX_YUV_TEMP_BUFFER_SIZE;
+using P010Buffer = std::unique_ptr<uint16_t, YuvBufferDeleter>;
+
+template <typename T>
+static bool IsYuvTempBufferSizeValid(uint32_t elementCount)
+{
+    return elementCount != 0 &&
+        static_cast<uint64_t>(elementCount) * sizeof(T) <= MAX_YUV_BUFFER_SIZE;
+}
 
 static const std::map<PixelFormat, AVPixelFormat> FFMPEG_PIXEL_FORMAT_MAP = {
     {PixelFormat::UNKNOWN, AVPixelFormat::AV_PIX_FMT_NONE},
@@ -51,12 +66,22 @@ static const std::map<PixelFormat, AVPixelFormat> FFMPEG_PIXEL_FORMAT_MAP = {
 
 static int32_t GetYSize(int32_t width, int32_t height)
 {
-    return width * height;
+    if (width <= 0 || height <= 0) {
+        return 0;
+    }
+    uint64_t size = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    return (size > static_cast<uint64_t>(INT32_MAX)) ? 0 : static_cast<int32_t>(size);
 }
 
 static int32_t GetVOffset(int32_t width, int32_t height)
 {
-    return width * height + ((width + 1) / NUM_2) * ((height + 1) / NUM_2);
+    if (width <= 0 || height <= 0) {
+        return 0;
+    }
+    uint64_t w = static_cast<uint64_t>(width);
+    uint64_t h = static_cast<uint64_t>(height);
+    uint64_t size = w * h + ((w + 1) / NUM_2) * ((h + 1) / NUM_2);
+    return (size > static_cast<uint64_t>(INT32_MAX)) ? 0 : static_cast<int32_t>(size);
 }
 
 static int32_t GetUStride(int32_t width)
@@ -77,7 +102,14 @@ static int32_t GetUVStride(int32_t width)
 
 static uint32_t GetImageSize(int32_t width, int32_t height)
 {
-    return width * height + ((width + 1) / NUM_2) * ((height + 1) / NUM_2) * NUM_2;
+    if (width <= 0 || height <= 0) {
+        return 0;
+    }
+    // Compute in 64-bit: the int32 expression below can overflow before it is returned as uint32_t.
+    uint64_t w = static_cast<uint64_t>(width);
+    uint64_t h = static_cast<uint64_t>(height);
+    uint64_t size = w * h + ((w + 1) / NUM_2) * ((h + 1) / NUM_2) * NUM_2;
+    return (size > static_cast<uint64_t>(UINT32_MAX)) ? 0 : static_cast<uint32_t>(size);
 }
 
 bool PixelYuvExtUtils::BGRAToYuv420(const uint8_t *src, uint8_t *dst, int srcW, int srcH,
@@ -124,7 +156,11 @@ bool PixelYuvExtUtils::Yuv420ToARGB(const uint8_t *sample, uint8_t *dstArgb,
         IMAGE_LOGE("Yuv420ToARGB alloc size invalid");
         return false;
     }
-    std::unique_ptr<uint8_t[]> temp = std::make_unique<uint8_t[]>(size.width * size.height * NUM_4);
+    uint64_t tempSize = static_cast<uint64_t>(size.width) * static_cast<uint64_t>(size.height) * NUM_4;
+    CHECK_ERROR_RETURN_RET_LOG(tempSize > MAX_YUV_BUFFER_SIZE, false,
+        "Yuv420ToARGB temp buffer size exceeds limit");
+    auto temp = MakeZeroedYuvBuffer<uint8_t>(static_cast<size_t>(tempSize));
+    CHECK_ERROR_RETURN_RET_LOG(temp == nullptr, false, "Yuv420ToARGB alloc temp buffer failed");
     if (!Yuv420ToBGRA(sample, temp.get(), size, pixelFormat, info)) {
         IMAGE_LOGE("Yuv420ToBGRA failed");
         return false;
@@ -140,7 +176,11 @@ bool PixelYuvExtUtils::Yuv420ToARGB(const uint8_t *sample, uint8_t *dstArgb,
 bool PixelYuvExtUtils::NV12Rotate(uint8_t *src, PixelSize &size, YUVDataInfo &info,
     OpenSourceLibyuv::RotationMode &rotateNum, uint8_t* dst, YUVStrideInfo &dstStrides)
 {
-    std::unique_ptr<uint8_t[]> tmpPixels = std::make_unique<uint8_t[]>(GetImageSize(size.dstW, size.dstH));
+    uint32_t tmpBufferSize = GetImageSize(size.dstW, size.dstH);
+    CHECK_ERROR_RETURN_RET_LOG(!IsYuvTempBufferSizeValid<uint8_t>(tmpBufferSize), false,
+        "NV12Rotate invalid buffer size");
+    auto tmpPixels = MakeZeroedYuvBuffer<uint8_t>(tmpBufferSize);
+    CHECK_ERROR_RETURN_RET_LOG(tmpPixels == nullptr, false, "NV12Rotate alloc tmp buffer failed");
     uint8_t *srcY = src + info.yOffset;
     uint8_t *srcUV = src + info.uvOffset;
     uint8_t *tmpY = tmpPixels.get();
@@ -258,7 +298,16 @@ static bool RotateY8Plane(const uint8_t *src, YUVDataInfo &info,
 static bool NV12P010Rotate(YuvPixels yuvPixels, PixelSize& size, YUVDataInfo& info,
     OpenSourceLibyuv::RotationMode& rotateNum, YUVStrideInfo& dstStrides)
 {
-    std::unique_ptr<uint16_t[]> dstPixels = std::make_unique<uint16_t[]>(GetImageSize(info.yStride, size.srcH));
+    uint32_t dstBufferSize = GetImageSize(info.yStride, size.srcH);
+    uint32_t rotateBufferSize = GetImageSize(size.srcW, size.srcH);
+    bool validTempBufferSize = IsYuvTempBufferSizeValid<uint16_t>(dstBufferSize) &&
+        IsYuvTempBufferSizeValid<uint16_t>(rotateBufferSize);
+    CHECK_ERROR_RETURN_RET_LOG(!validTempBufferSize, false, "NV12P010Rotate invalid buffer size");
+    uint64_t totalTempBytes = (static_cast<uint64_t>(dstBufferSize) + rotateBufferSize) * sizeof(uint16_t);
+    CHECK_ERROR_RETURN_RET_LOG(totalTempBytes > MAX_YUV_BUFFER_SIZE, false,
+        "NV12P010Rotate temp buffers exceed limit");
+    auto dstPixels = MakeZeroedYuvBuffer<uint16_t>(dstBufferSize);
+    CHECK_ERROR_RETURN_RET_LOG(dstPixels == nullptr, false, "NV12P010Rotate alloc dst buffer failed");
     uint16_t* srcbuffer = reinterpret_cast<uint16_t *>(yuvPixels.srcPixels);
     uint16_t* srcY = srcbuffer + info.yOffset;
     uint16_t* srcUV = srcbuffer + info.uvOffset;
@@ -272,7 +321,8 @@ static bool NV12P010Rotate(YuvPixels yuvPixels, PixelSize& size, YUVDataInfo& in
         dstV, GetUStride(info.yStride), size.srcW, size.srcH) == -1;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "NV12P010ToI010 failed");
 
-    std::unique_ptr<uint16_t[]> rotatePixels = std::make_unique<uint16_t[]>(GetImageSize(size.srcW, size.srcH));
+    auto rotatePixels = MakeZeroedYuvBuffer<uint16_t>(rotateBufferSize);
+    CHECK_ERROR_RETURN_RET_LOG(rotatePixels == nullptr, false, "NV12P010Rotate alloc rotate buffer failed");
     uint16_t* rotateY = rotatePixels.get();
     uint16_t* rotateU = rotatePixels.get() + GetYSize(size.dstW, size.dstH);
     uint16_t* rotateV = rotatePixels.get() + GetVOffset(size.dstW, size.dstH);
@@ -383,119 +433,123 @@ static bool CopyP010Pixels(
     return true;
 }
 
-static void ScaleP010(YuvPixels yuvPixels, OpenSourceLibyuv::ImageYuvConverter &converter,
-    OpenSourceLibyuv::FilterMode &filterMode, YuvImageInfo &yuvInfo, YUVStrideInfo &dstStrides)
+static P010Buffer CopyP010Source(YuvPixels &yuvPixels, YuvImageInfo &yuvInfo, uint32_t srcBufferSize)
 {
-    bool cond = yuvInfo.width <= 0 || yuvInfo.height <= 0 || yuvInfo.width > (INT32_MAX / yuvInfo.height);
-    CHECK_ERROR_RETURN_LOG(cond, "ScaleP010 invalid yuvInfo size, width:%{public}d, height:%{public}d",
-        yuvInfo.width, yuvInfo.height);
-
-    int32_t dstWidth = yuvPixels.sizeType == YuvSizeType::FLOAT ?
-        yuvInfo.width * yuvPixels.xAxis + ROUND_FLOAT_NUMBER : yuvPixels.dstWidth;
-    int32_t dstHeight = yuvPixels.sizeType == YuvSizeType::FLOAT ?
-        yuvInfo.height * yuvPixels.yAxis + ROUND_FLOAT_NUMBER : yuvPixels.dstHeight;
-    cond = dstWidth <= 0 || dstHeight <= 0 || dstWidth > (INT32_MAX / dstHeight);
-    CHECK_ERROR_RETURN_LOG(cond, "ScaleP010 invalid dst size, dstWidth:%{public}d, dstHeight:%{public}d",
-        dstWidth, dstHeight);
-    std::unique_ptr<uint16_t[]> srcPixels = std::make_unique<uint16_t[]>(GetImageSize(yuvInfo.width, yuvInfo.height));
-    if (srcPixels == nullptr) {
-        IMAGE_LOGE("ScaleP010 srcPixels make unique ptr failed");
-        return;
-    }
+    auto srcPixels = MakeZeroedYuvBuffer<uint16_t>(srcBufferSize);
+    CHECK_ERROR_RETURN_RET_LOG(srcPixels == nullptr, nullptr, "ScaleP010 alloc src buffer failed");
     uint16_t *srcBuffer = reinterpret_cast<uint16_t *>(yuvPixels.srcPixels);
     YUVStrideInfo srcStrides = {yuvInfo.yuvDataInfo.yStride, yuvInfo.yuvDataInfo.uvStride,
         yuvInfo.yuvDataInfo.yOffset, yuvInfo.yuvDataInfo.uvOffset};
-    YUVStrideInfo dstStride = {yuvInfo.width, GetUVStride(yuvInfo.width), 0, GetYSize(yuvInfo.width, yuvInfo.height)};
-    IMAGE_LOGI("%{public}s, YuvImageInfo:width:%{public}d, height:%{public}d\n"
-        "YUVDataInfo: %{public}s, pixelsSize:%{public}u", __func__, yuvInfo.width,
-        yuvInfo.height, yuvInfo.yuvDataInfo.ToString().c_str(), yuvInfo.pixelsSize);
+    YUVStrideInfo dstStride = {yuvInfo.width, GetUVStride(yuvInfo.width), 0,
+        GetYSize(yuvInfo.width, yuvInfo.height)};
     YuvCopyInfo yuvCopyInfo = {yuvInfo.height, yuvInfo.pixelsSize};
-    cond = !CopyP010Pixels(srcBuffer, srcStrides, srcPixels.get(), dstStride, yuvCopyInfo);
-    CHECK_ERROR_RETURN_LOG(cond, "ScaleP010 copy P010 pixels failed");
+    bool cond = !CopyP010Pixels(srcBuffer, srcStrides, srcPixels.get(), dstStride, yuvCopyInfo);
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "ScaleP010 copy P010 pixels failed");
+    return srcPixels;
+}
 
-    uint16_t* srcY = srcPixels.get();
-    uint16_t* srcUV = srcPixels.get() + GetYSize(yuvInfo.width, yuvInfo.height);
+static P010Buffer ConvertP010ToScaledI010(const YuvPixels &yuvPixels, const YuvImageInfo &yuvInfo,
+    OpenSourceLibyuv::ImageYuvConverter &converter, OpenSourceLibyuv::FilterMode &filterMode,
+    const P010Buffer &srcPixels, uint32_t dstBufferSize, uint32_t scaleBufferSize)
+{
     int32_t srcWidth = yuvInfo.width;
     int32_t srcHeight = yuvInfo.height;
-    uint16_t *dstBuffer = reinterpret_cast<uint16_t *>(yuvPixels.dstPixels);
-    std::unique_ptr<uint16_t[]> dstPixels = std::make_unique<uint16_t[]>(GetImageSize(srcWidth, srcHeight));
-    CHECK_ERROR_RETURN_LOG(dstPixels == nullptr, "ScaleP010 dstPixels make unique ptr failed");
-
-    uint16_t* dstY = dstPixels.get();
-    uint16_t* dstU = dstPixels.get() + GetYSize(srcWidth, srcHeight);
-    uint16_t* dstV = dstPixels.get() + GetVOffset(srcWidth, srcHeight);
-    if (converter.P010ToI010(srcY, srcWidth, srcUV,
-        GetUVStride(srcWidth), dstY, srcWidth, dstU, GetUStride(srcWidth), dstV,
-        GetUStride(srcWidth), srcWidth, srcHeight) == -1) {
-        IMAGE_LOGE("NV12P010ToI010 failed");
-        return;
-    }
-    std::unique_ptr<uint16_t[]> scalePixels = std::make_unique<uint16_t[]>(GetImageSize(dstWidth, dstHeight));
-    if (scalePixels == nullptr) {
-        IMAGE_LOGE("ScaleP010 scalePixels make unique ptr failed");
-        return;
-    }
-    uint16_t* scaleY = scalePixels.get();
-    uint16_t* scaleU = scalePixels.get() + GetYSize(dstWidth, dstHeight);
-    uint16_t* scaleV = scalePixels.get() + GetVOffset(dstWidth, dstHeight);
-    if (converter.I420Scale_16(dstY, srcWidth, dstU, GetUStride(srcWidth), dstV,
-        GetUStride(srcWidth), srcWidth, srcHeight, scaleY, dstWidth, scaleU,
-        GetUStride(dstWidth), scaleV, GetUStride(dstWidth), dstWidth, dstHeight, filterMode) == -1) {
-        IMAGE_LOGE("I420Scale_16 failed");
-        return;
-    }
-
-    std::unique_ptr<uint16_t[]> dstPixel = std::make_unique<uint16_t[]>(GetImageSize(dstWidth, dstHeight));
-    if (dstPixel == nullptr) {
-        IMAGE_LOGE("ScaleP010 dstPixel make unique ptr failed");
-        return;
-    }
-    uint16_t* dstPixelY = dstPixel.get();
-    uint16_t* dstPixelUV = dstPixel.get() + GetYSize(dstWidth, dstHeight);
-    if (converter.I010ToP010(scaleY, dstWidth, scaleU, GetUStride(dstWidth),
-        scaleV, GetUStride(dstWidth), dstPixelY, dstWidth, dstPixelUV, GetUVStride(dstWidth),
-        dstWidth, dstHeight) == -1) {
-        IMAGE_LOGE("I010ToP010 failed");
-        return;
-    }
-    YUVStrideInfo dstPixelStrides = {dstWidth, GetUVStride(dstWidth), 0, GetYSize(dstWidth, dstHeight)};
-    yuvCopyInfo.dstHeight = static_cast<uint32_t>(dstHeight);
-    yuvCopyInfo.pixelsSize = GetImageSize(dstWidth, dstHeight) * BYTE_PER_PIXEL;
-    if (!CopyP010Pixels(dstPixelY, dstPixelStrides, dstBuffer, dstStrides, yuvCopyInfo)) {
-        return;
-    }
+    uint16_t *srcY = srcPixels.get();
+    uint16_t *srcUV = srcY + GetYSize(srcWidth, srcHeight);
+    auto dstPixels = MakeZeroedYuvBuffer<uint16_t>(dstBufferSize);
+    CHECK_ERROR_RETURN_RET_LOG(dstPixels == nullptr, nullptr, "ScaleP010 alloc dst buffer failed");
+    uint16_t *dstY = dstPixels.get();
+    uint16_t *dstU = dstPixels.get() + GetYSize(srcWidth, srcHeight);
+    uint16_t *dstV = dstPixels.get() + GetVOffset(srcWidth, srcHeight);
+    bool cond = converter.P010ToI010(srcY, srcWidth, srcUV, GetUVStride(srcWidth), dstY, srcWidth,
+        dstU, GetUStride(srcWidth), dstV, GetUStride(srcWidth), srcWidth, srcHeight) == -1;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "NV12P010ToI010 failed");
+    auto scalePixels = MakeZeroedYuvBuffer<uint16_t>(scaleBufferSize);
+    CHECK_ERROR_RETURN_RET_LOG(scalePixels == nullptr, nullptr, "ScaleP010 alloc scale buffer failed");
+    uint16_t *scaleY = scalePixels.get();
+    uint16_t *scaleU = scalePixels.get() + GetYSize(yuvPixels.dstWidth, yuvPixels.dstHeight);
+    uint16_t *scaleV = scalePixels.get() + GetVOffset(yuvPixels.dstWidth, yuvPixels.dstHeight);
+    cond = converter.I420Scale_16(dstY, srcWidth, dstU, GetUStride(srcWidth), dstV,
+        GetUStride(srcWidth), srcWidth, srcHeight, scaleY, yuvPixels.dstWidth, scaleU,
+        GetUStride(yuvPixels.dstWidth), scaleV, GetUStride(yuvPixels.dstWidth), yuvPixels.dstWidth,
+        yuvPixels.dstHeight, filterMode) == -1;
+    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "I420Scale_16 failed");
+    return scalePixels;
 }
 
-void PixelYuvExtUtils::ScaleYuv420(float xAxis, float yAxis, const AntiAliasingOption &option,
+static bool ConvertScaledI010ToP010(const YuvPixels &yuvPixels, OpenSourceLibyuv::ImageYuvConverter &converter,
+    const P010Buffer &scalePixels, uint32_t dstPixelSize, YUVStrideInfo &dstStrides)
+{
+    int32_t dstWidth = yuvPixels.dstWidth;
+    int32_t dstHeight = yuvPixels.dstHeight;
+    auto dstPixel = MakeZeroedYuvBuffer<uint16_t>(dstPixelSize);
+    CHECK_ERROR_RETURN_RET_LOG(dstPixel == nullptr, false, "ScaleP010 alloc dst pixel buffer failed");
+    uint16_t *dstPixelY = dstPixel.get();
+    uint16_t *dstPixelUV = dstPixel.get() + GetYSize(dstWidth, dstHeight);
+    bool cond = converter.I010ToP010(scalePixels.get(), dstWidth,
+        scalePixels.get() + GetYSize(dstWidth, dstHeight), GetUStride(dstWidth),
+        scalePixels.get() + GetVOffset(dstWidth, dstHeight), GetUStride(dstWidth),
+        dstPixelY, dstWidth, dstPixelUV, GetUVStride(dstWidth), dstWidth, dstHeight) == -1;
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "I010ToP010 failed");
+    YUVStrideInfo dstPixelStrides = {dstWidth, GetUVStride(dstWidth), 0, GetYSize(dstWidth, dstHeight)};
+    uint64_t pixelsSize = static_cast<uint64_t>(dstPixelSize) * BYTE_PER_PIXEL;
+    CHECK_ERROR_RETURN_RET_LOG(pixelsSize > UINT32_MAX, false, "ScaleP010 dst pixels size overflow");
+    YuvCopyInfo yuvCopyInfo = {static_cast<uint32_t>(dstHeight), static_cast<uint32_t>(pixelsSize)};
+    uint16_t *dstBuffer = reinterpret_cast<uint16_t *>(yuvPixels.dstPixels);
+    return CopyP010Pixels(dstPixelY, dstPixelStrides, dstBuffer, dstStrides, yuvCopyInfo);
+}
+
+static bool ScaleP010(YuvPixels yuvPixels, OpenSourceLibyuv::ImageYuvConverter &converter,
+    OpenSourceLibyuv::FilterMode &filterMode, YuvImageInfo &yuvInfo, YUVStrideInfo &dstStrides)
+{
+    bool cond = yuvInfo.width <= 0 || yuvInfo.height <= 0 || yuvInfo.width > (INT32_MAX / yuvInfo.height);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "ScaleP010 invalid yuvInfo size, width:%{public}d, height:%{public}d",
+        yuvInfo.width, yuvInfo.height);
+    int32_t dstWidth = yuvPixels.dstWidth;
+    int32_t dstHeight = yuvPixels.dstHeight;
+    cond = dstWidth <= 0 || dstHeight <= 0 || dstWidth > (INT32_MAX / dstHeight);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "ScaleP010 invalid dst size, dstWidth:%{public}d, dstHeight:%{public}d",
+        dstWidth, dstHeight);
+    uint32_t srcBufferSize = GetImageSize(yuvInfo.width, yuvInfo.height);
+    uint32_t dstBufferSize = srcBufferSize;
+    uint32_t scaleBufferSize = GetImageSize(dstWidth, dstHeight);
+    uint32_t dstPixelSize = scaleBufferSize;
+    bool validTempBufferSize = IsYuvTempBufferSizeValid<uint16_t>(srcBufferSize) &&
+        IsYuvTempBufferSizeValid<uint16_t>(dstBufferSize) &&
+        IsYuvTempBufferSizeValid<uint16_t>(scaleBufferSize) &&
+        IsYuvTempBufferSizeValid<uint16_t>(dstPixelSize);
+    CHECK_ERROR_RETURN_RET_LOG(!validTempBufferSize, false, "ScaleP010 invalid temp buffer size");
+    uint64_t totalTempBytes = (static_cast<uint64_t>(srcBufferSize) + dstBufferSize +
+        scaleBufferSize + dstPixelSize) * sizeof(uint16_t);
+    CHECK_ERROR_RETURN_RET_LOG(totalTempBytes > MAX_YUV_BUFFER_SIZE, false,
+        "ScaleP010 temp buffers exceed limit, totalBytes:%{public}llu",
+        static_cast<unsigned long long>(totalTempBytes));
+    P010Buffer srcPixels = CopyP010Source(yuvPixels, yuvInfo, srcBufferSize);
+    CHECK_ERROR_RETURN_RET(srcPixels == nullptr, false);
+    P010Buffer scalePixels = ConvertP010ToScaledI010(yuvPixels, yuvInfo, converter, filterMode, srcPixels,
+        dstBufferSize, scaleBufferSize);
+    CHECK_ERROR_RETURN_RET(scalePixels == nullptr, false);
+    return ConvertScaledI010ToP010(yuvPixels, converter, scalePixels, dstPixelSize, dstStrides);
+}
+
+bool PixelYuvExtUtils::ScaleYuv420(float xAxis, float yAxis, const AntiAliasingOption &option,
     YuvImageInfo &yuvInfo, uint8_t *src, uint8_t *dst, YUVStrideInfo &dstStrides)
 {
-    OpenSourceLibyuv::FilterMode filterMode = OpenSourceLibyuv ::FilterMode::kFilterLinear;
-    ConvertYuvMode(filterMode, option);
-
-    uint8_t* srcY = src + yuvInfo.yuvDataInfo.yOffset;
-    int srcYStride = static_cast<int>(yuvInfo.yuvDataInfo.yStride);
-    uint8_t* srcUV = srcY + yuvInfo.yuvDataInfo.uvOffset;
-    int srcUVStride = static_cast<int>(yuvInfo.yuvDataInfo.uvStride);
-    int srcWidth = yuvInfo.width;
-    int srcHeight = yuvInfo.height;
-
-    int32_t dstWidth = (yuvInfo.width * xAxis + ROUND_FLOAT_NUMBER);
-    int32_t dstHeight = (yuvInfo.height * yAxis + ROUND_FLOAT_NUMBER);
-    uint8_t* dstY = dst + dstStrides.yOffset;
-    int dstYStride = static_cast<int>(dstStrides.yStride);
-    uint8_t* dstUV = dst + dstStrides.uvOffset;
-    int dstUVStride = static_cast<int>(dstStrides.uvStride);
-    auto converter = ConverterHandle::GetInstance().GetHandle();
-    YuvPixels yuvPixels = {src, dst, xAxis, yAxis};
-    if (yuvInfo.yuvFormat == PixelFormat::YCBCR_P010 || yuvInfo.yuvFormat == PixelFormat::YCRCB_P010) {
-        ScaleP010(yuvPixels, converter, filterMode, yuvInfo, dstStrides);
-    } else {
-        converter.NV12Scale(srcY, srcYStride, srcUV, srcUVStride, srcWidth, srcHeight,
-            dstY, dstYStride, dstUV, dstUVStride, dstWidth, dstHeight, filterMode);
+    ImageInfo imageInfo;
+    imageInfo.size.width = yuvInfo.width;
+    imageInfo.size.height = yuvInfo.height;
+    int32_t dstWidth = 0;
+    int32_t dstHeight = 0;
+    if (PixelYuvUtils::CalcScaleSize(imageInfo, xAxis, yAxis, dstWidth, dstHeight) != SUCCESS) {
+        IMAGE_LOGE("ScaleYuv420 invalid scale ratio: %{public}f, %{public}f", xAxis, yAxis);
+        return false;
     }
+    // Use the already validated integer size; recomputing with float here can differ from the
+    // caller's double calculation and write past the buffer allocated with the caller's size.
+    return ScaleYuv420(dstWidth, dstHeight, option, yuvInfo, src, dst, dstStrides);
 }
 
-void PixelYuvExtUtils::ScaleYuv420(int32_t dstWidth, int32_t dstHeight, const AntiAliasingOption &option,
+bool PixelYuvExtUtils::ScaleYuv420(int32_t dstWidth, int32_t dstHeight, const AntiAliasingOption &option,
     YuvImageInfo &yuvInfo, uint8_t *src, uint8_t *dst, YUVStrideInfo &dstStrides)
 {
     OpenSourceLibyuv::FilterMode filterMode = OpenSourceLibyuv ::FilterMode::kFilterLinear;
@@ -516,11 +570,10 @@ void PixelYuvExtUtils::ScaleYuv420(int32_t dstWidth, int32_t dstHeight, const An
 
     YuvPixels yuvPixels = {src, dst, 0.0, 0.0, dstWidth, dstHeight, YuvSizeType::INT};
     if (yuvInfo.yuvFormat == PixelFormat::YCBCR_P010 || yuvInfo.yuvFormat == PixelFormat::YCRCB_P010) {
-        ScaleP010(yuvPixels, converter, filterMode, yuvInfo, dstStrides);
-    } else {
-        converter.NV12Scale(srcY, srcYStride, srcUV, srcUVStride, srcWidth, srcHeight,
-            dstY, dstYStride, dstUV, dstUVStride, dstWidth, dstHeight, filterMode);
+        return ScaleP010(yuvPixels, converter, filterMode, yuvInfo, dstStrides);
     }
+    return converter.NV12Scale(srcY, srcYStride, srcUV, srcUVStride, srcWidth, srcHeight,
+        dstY, dstYStride, dstUV, dstUVStride, dstWidth, dstHeight, filterMode) != -1;
 }
 
 bool PixelYuvExtUtils::FlipYaxis(uint8_t *src, uint8_t *dst, Size &size, PixelFormat format,

@@ -344,6 +344,11 @@ OHOS::sptr<OHOS::SurfaceBuffer> ImageReceiver::ReadLastImage(int64_t &timestamp)
             surfaceError = listenerConsumerSurface->AcquireBuffer(buffer, flushFence, timestamp, damage);
             continue;
         }
+        if (bufferBefore != nullptr) {
+            // Only the newest frame is returned to the caller. The intermediate frames must be released
+            // back to the surface queue, otherwise the buffer pool is exhausted and the producer stalls.
+            listenerConsumerSurface->ReleaseBuffer(bufferBefore, -1);
+        }
         bufferBefore = buffer;
         surfaceError = listenerConsumerSurface->AcquireBuffer(buffer, flushFence, timestamp, damage);
         DumpSurfaceBufferFromImageReceiver(bufferBefore, "imageReceiver") ;

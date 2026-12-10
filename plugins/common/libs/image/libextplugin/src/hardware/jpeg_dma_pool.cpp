@@ -139,7 +139,13 @@ bool DmaPool::PackingBufferHandle(DmaBufferInfo bufferInfo, CodecImageBuffer& in
     curHandle->height = 1;
     curHandle->reserveFds = 0;
     curHandle->reserveInts = 0;
-    inBuffer.buffer = new NativeBuffer();
+    inBuffer.buffer = new (std::nothrow) NativeBuffer();
+    if (inBuffer.buffer == nullptr) {
+        // curHandle is not owned by anything yet, release it here to avoid a leak on allocation failure.
+        JPEG_HW_LOGE("failed to new NativeBuffer!");
+        delete curHandle;
+        return false;
+    }
     inBuffer.buffer->SetBufferHandle(curHandle, true, [this](BufferHandle* freeBuffer) {
         delete freeBuffer;
     });

@@ -83,7 +83,11 @@ static void CommonCallbackRoutine(napi_env env, Contextc &context, const napi_va
     } else {
         napi_create_uint32(env, context->status, &result[0]);
         napi_get_reference_value(env, context->callbackRef, &callback);
-        napi_call_function(env, nullptr, callback, PARAM2, result, &retVal);
+        if (callback == nullptr) {
+            IMAGE_LOGE("callback is nullptr, skip invoking callback");
+        } else {
+            napi_call_function(env, nullptr, callback, PARAM2, result, &retVal);
+        }
     }
 
     if (isRelease) {

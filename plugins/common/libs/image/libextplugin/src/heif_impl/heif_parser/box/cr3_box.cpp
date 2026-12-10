@@ -113,7 +113,10 @@ heif_error Cr3Box::ReadData(const std::shared_ptr<HeifInputStream> &stream,
     if (length > 0) {
         outData.resize(static_cast<size_t>(length));
         uint8_t *data = &outData[0];
-        stream->Read(reinterpret_cast<char*>(data), static_cast<size_t>(length));
+        if (!stream->Read(reinterpret_cast<char*>(data), static_cast<size_t>(length))) {
+            // A short read leaves the tail zero-initialized; report the failure instead of returning ok.
+            return heif_error_eof;
+        }
     }
     return heif_error_ok;
 }

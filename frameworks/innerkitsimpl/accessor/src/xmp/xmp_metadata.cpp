@@ -51,10 +51,16 @@ XMPMetadata::XMPMetadata()
 {
     std::lock_guard<std::mutex> lock(initMutex_);
     if (refCount_ == 0) {
+        bool initOk = false;
         XMP_TRY();
-        bool initOk = SXMPMeta::Initialize();
-        CHECK_ERROR_RETURN_LOG(!initOk, "%{public}s failed to initialize XMPMeta", __func__);
+        initOk = SXMPMeta::Initialize();
         XMP_CATCH_NO_RETURN();
+        // Also catches the exception path: without this return the constructor would still create impl_ and
+        // increment refCount_, and the destructor would later Terminate an XMPMeta that never initialized.
+        if (!initOk) {
+            IMAGE_LOGE("%{public}s failed to initialize XMPMeta", __func__);
+            return;
+        }
     }
 
     impl_ = std::make_unique<XMPMetadataImpl>();
@@ -68,10 +74,14 @@ XMPMetadata::XMPMetadata(std::unique_ptr<XMPMetadataImpl> impl)
     CHECK_ERROR_RETURN_LOG(impl == nullptr, "%{public}s impl is nullptr", __func__);
 
     if (refCount_ == 0) {
+        bool initOk = false;
         XMP_TRY();
-        bool initOk = SXMPMeta::Initialize();
-        CHECK_ERROR_RETURN_LOG(!initOk, "%{public}s failed to initialize XMPMeta", __func__);
+        initOk = SXMPMeta::Initialize();
         XMP_CATCH_NO_RETURN();
+        if (!initOk) {
+            IMAGE_LOGE("%{public}s failed to initialize XMPMeta", __func__);
+            return;
+        }
     }
 
     impl_ = std::move(impl);

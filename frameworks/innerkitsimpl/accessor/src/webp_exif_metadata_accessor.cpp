@@ -105,8 +105,13 @@ bool WebpExifMetadataAccessor::ReadBlob(DataBuf &blob)
                imageStream_->IsEof();
         CHECK_ERROR_RETURN_RET_LOG(cond, false, "Image stream does not find chunk size.");
         const uint32_t size = chunkSize.ReadUInt32(0, littleEndian);
-        const size_t imgSize = static_cast<size_t>(imageStream_->GetSize());
-        cond = size > imgSize - imageStream_->Tell();
+        const ssize_t streamSize = imageStream_->GetSize();
+        const long tellPos = imageStream_->Tell();
+        // Tell()/GetSize() are signed; validate them before the unsigned subtraction, otherwise a failed seek
+        // (Tell() > GetSize()) or an unknown size (-1) makes the remaining-length check pass.
+        cond = (streamSize < 0) || (tellPos < 0) ||
+            (static_cast<size_t>(tellPos) > static_cast<size_t>(streamSize)) ||
+            (static_cast<size_t>(size) > static_cast<size_t>(streamSize) - static_cast<size_t>(tellPos));
         CHECK_ERROR_RETURN_RET_LOG(cond, false, "Read chunk length error.");
 
         std::string strChunkId(reinterpret_cast<const char*>(chunkId.CData()), WEBP_CHUNK_ID_SIZE);

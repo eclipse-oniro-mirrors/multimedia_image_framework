@@ -428,6 +428,8 @@ bool JpegHardwareDecoder::TryNormalInBuff(ImagePlugin::InputDataStream* srcStrea
     ret = munmap(inputBufferHandle->virAddr, inputBufferHandle->size);
     if (ret != 0) {
         JPEG_HW_LOGE("failed to unmap input buffer, err=%{public}d", ret);
+        // A failed unmap leaves the mapping behind; report it instead of pretending success.
+        return false;
     }
 
     return true;

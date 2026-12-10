@@ -130,7 +130,7 @@ static int32_t ImageReceiverNapiGetSize(ImageReceiverNapi* native, struct ImageR
 static int32_t ImageReceiverNapiGetCapacity(ImageReceiverNapi* native, struct ImageReceiverArgs* args)
 {
     auto receiver = CheckAndGetReceiver(native, args);
-    if (receiver == nullptr || receiver->iraContext_ == nullptr) {
+    if (receiver == nullptr || receiver->iraContext_ == nullptr || args->outNum0 == nullptr) {
         return IMAGE_RESULT_JNI_ENV_ABNORMAL;
     }
     *(args->outNum0) = receiver->iraContext_->GetCapicity();
@@ -140,7 +140,7 @@ static int32_t ImageReceiverNapiGetCapacity(ImageReceiverNapi* native, struct Im
 static int32_t ImageReceiverNapiGetFormat(ImageReceiverNapi* native, struct ImageReceiverArgs* args)
 {
     auto receiver = CheckAndGetReceiver(native, args);
-    if (receiver == nullptr || receiver->iraContext_ == nullptr) {
+    if (receiver == nullptr || receiver->iraContext_ == nullptr || args->outNum0 == nullptr) {
         return IMAGE_RESULT_JNI_ENV_ABNORMAL;
     }
     *(args->outNum0) = receiver->iraContext_->GetFormat();

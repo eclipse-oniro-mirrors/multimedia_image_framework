@@ -13,6 +13,10 @@
  * limitations under the License.
  */
 
+#include <cstdint>
+#include <limits>
+#include <vector>
+
 #include "buffer_metadata_stream.h"
 #include "cr3_parser.h"
 #include "heif_error.h"
@@ -220,10 +224,30 @@ uint32_t HeifExifMetadataAccessor::ReadCr3()
     exifDataSet.emplace_back(parser->GetExifDataIfdExif());
     exifDataSet.emplace_back(parser->GetExifDataIfdGps());
 
+    // Each CMT box has its own TIFF header, so translate each blob's entry offsets to file offsets and record
+    // one base per IFD; a single tiffOffset_ cannot describe IFD0/Exif/GPS at the same time.
+    std::vector<uint64_t> dataOffsets = parser->GetExifDataOffsets();
+    constexpr size_t CR3_IFD0_INDEX = 0;
+    constexpr size_t CR3_EXIF_INDEX = 1;
+    constexpr size_t CR3_GPS_INDEX = 2;
+    std::vector<uint32_t> ifdBaseOffsets;
+    ifdBaseOffsets.reserve(exifDataSet.size());
+    for (size_t i = 0; i < exifDataSet.size(); ++i) {
+        size_t byteOrderPos = TiffParser::FindTiffPos(exifDataSet[i].data(), exifDataSet[i].size());
+        bool invalidOffset = byteOrderPos == std::numeric_limits<size_t>::max() || i >= dataOffsets.size();
+        uint64_t baseOffset = invalidOffset ? 0 : dataOffsets[i] + byteOrderPos;
+        ifdBaseOffsets.push_back(baseOffset > UINT32_MAX ? 0 : static_cast<uint32_t>(baseOffset));
+    }
+
     ExifData *exifData = nullptr;
     TiffParser::Decode(exifDataSet, &exifData);
     CHECK_ERROR_RETURN_RET_LOG(exifData == nullptr, ERR_EXIF_DECODE_FAILED, "Decode mutiple tiffBuf for cr3 error.");
     exifMetadata_ = std::make_shared<ExifMetadata>(exifData);
+    if (exifMetadata_ != nullptr) {
+        // exifDataSet order is IFD0, Exif, GPS; ExifMetadata maps them onto the libexif IFD enum.
+        exifMetadata_->SetFilterAreaBaseOffsets(ifdBaseOffsets[CR3_IFD0_INDEX], ifdBaseOffsets[CR3_EXIF_INDEX],
+            ifdBaseOffsets[CR3_GPS_INDEX]);
+    }
     return SUCCESS;
 }
 } // namespace Media

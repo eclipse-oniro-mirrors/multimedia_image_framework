@@ -126,8 +126,20 @@ bool HeifFormatAgent::IsHeif64(const void *buffer, const size_t bytesRead, int64
             IMAGE_LOGE("bytes read [%{public}zd] less than sixteen.", bytesRead);
             return false;
         }
-        auto *chunkSizePtr = static_cast<const uint64_t *>(buffer) + (offset / sizeof(uint64_t));
-        chunkSize = EndianSwap64(*chunkSizePtr);
+        // The buffer is a byte array with 4-byte alignment; reading it through a uint64_t pointer violates
+        // strict aliasing and alignment. Copy the 8 bytes out instead.
+        bool invalidOffset = offset < 0 || static_cast<size_t>(offset) > bytesRead ||
+            sizeof(uint64_t) > bytesRead - static_cast<size_t>(offset);
+        if (invalidOffset) {
+            IMAGE_LOGE("chunk size offset [%{public}lld] is out of buffer.", static_cast<long long>(offset));
+            return false;
+        }
+        uint64_t chunkSizeValue = 0;
+        if (memcpy_s(&chunkSizeValue, sizeof(chunkSizeValue),
+            static_cast<const uint8_t *>(buffer) + offset, sizeof(chunkSizeValue)) != EOK) {
+            return false;
+        }
+        chunkSize = EndianSwap64(chunkSizeValue);
         if (chunkSize < HEADER_NEXT_SIZE) {
             // The smallest valid chunk is 16 bytes long in this case.
             IMAGE_LOGE("chunk size [%{public}llu] less than sixteen.", static_cast<unsigned long long>(chunkSize));

@@ -33,6 +33,12 @@ public:
     heif_error ReadData(const std::shared_ptr<HeifInputStream> &stream,
         uint64_t start, uint64_t length, std::vector<uint8_t> &outData) const;
 
+    // File offset of the box payload, used to translate CR3 EXIF entry offsets into file offsets.
+    uint64_t GetStartPos() const
+    {
+        return static_cast<uint64_t>(static_cast<std::streamoff>(startPos_));
+    }
+
 protected:
     heif_error ParseContent(HeifStreamReader &reader) override;
     heif_error ReadCr3Children(HeifStreamReader &reader, uint32_t &recursionCount);

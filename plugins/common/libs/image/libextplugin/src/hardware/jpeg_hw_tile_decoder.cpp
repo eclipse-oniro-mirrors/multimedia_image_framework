@@ -859,7 +859,12 @@ bool RSTBasedDecoder::ParseRSTs()
     for (size_t i = jpg.ECSStartPos; i < jpg.streamSize && meetEOI == false; i += NUM_8) {
         // Since extra bytes are allocated, it is guaranteed that 8 bytes can be fetched
         // at the end of the stream without any out-of-bounds access.
-        uint64_t dt = *reinterpret_cast<const uint64_t*>(streamData + i);
+        // Assemble the value byte by byte: avoids both the unaligned uint64_t load and the
+        // per-iteration memcpy_s call in this hot scan loop.
+        uint64_t dt = 0;
+        for (uint8_t k = 0; k < NUM_8; ++k) {
+            dt |= static_cast<uint64_t>(streamData[i + k]) << (NUM_8 * k);
+        }
         if (!((~dt - 0x0101010101010101ULL) & dt & 0x8080808080808080ULL)) {
             continue;
         }

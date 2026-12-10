@@ -1161,10 +1161,13 @@ static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorTy
 {
     if (func != nullptr) {
         func(buffer.buffer, buffer.context, buffer.bufferSize);
+        buffer.buffer = nullptr;
+        buffer.context = nullptr;
+        buffer.bufferSize = 0;
         return;
     }
 
-#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+#if !(defined CROSS_PLATFORM || defined _WIN32 || defined _APPLE || defined IOS_PLATFORM || defined ANDROID_PLATFORM)
     if (allocType == AllocatorType::SHARE_MEM_ALLOC) {
         int *fd = static_cast<int *>(buffer.context);
         if (buffer.buffer != nullptr) {
@@ -1172,7 +1175,11 @@ static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorTy
         }
         if (fd != nullptr) {
             ::close(*fd);
+            delete fd;
         }
+        buffer.buffer = nullptr;
+        buffer.context = nullptr;
+        buffer.bufferSize = 0;
         return;
     } else if (allocType == AllocatorType::DMA_ALLOC) {
         if (buffer.buffer != nullptr) {
@@ -1186,11 +1193,15 @@ static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorTy
         }
     }
 #else
+    (void)allocType;
     if (buffer.buffer != nullptr) {
         free(buffer.buffer);
         buffer.buffer = nullptr;
     }
 #endif
+    buffer.buffer = nullptr;
+    buffer.context = nullptr;
+    buffer.bufferSize = 0;
 }
 
 static void ResetProgressiveBuffer(DecodeContext &context)
@@ -3965,6 +3976,8 @@ uint32_t ExtDecoder::DoHeifToYuvDecode(OHOS::ImagePlugin::DecodeContext &context
         CHECK_ERROR_RETURN_RET(allocRet != SUCCESS, allocRet);
     }
     auto dstBuffer = reinterpret_cast<SurfaceBuffer*>(context.pixelsBuffer.context);
+    CHECK_ERROR_RETURN_RET_LOG(dstBuffer == nullptr, ERR_IMAGE_DATA_UNSUPPORT,
+        "YUV Decode dstBuffer is nullptr");
     decoder->setOutputColor(context.info.pixelFormat
         == PixelFormat::NV12 ? kHeifColorFormat_NV12 : kHeifColorFormat_NV21);
     if (IsHeifRegionDecode()) {
@@ -4222,54 +4235,86 @@ bool ExtDecoder::CopyGainmapPlaneRows(const PlaneCopyInfo& src, const PlaneCopyI
     return true;
 }
 
+bool ExtDecoder::PrepareGainmapRegion(const GainmapRegionCropInput& input, GainmapRegionLayout& layout)
+{
+#ifdef HEIF_HW_DECODE_ENABLE
+    layout.rowStride = input.rowStride;
+    layout.dstBuffer = input.srcBuffer;
+    layout.gainmapWidth = input.gainmapWidth;
+    layout.gainmapHeight = input.gainmapHeight;
+    layout.pixelFormat = input.pixelFormat;
+    bool cond = (layout.gainmapWidth == ZERO || layout.gainmapHeight == ZERO);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "gainmap width or gainmap height is ZERO");
+    // tileWidth/tileHeight are divisors of the crop offset below. A malformed HEIF grid can report 0
+    // (the grid parser only rejects values greater than INT32_MAX), so validate them before any division.
+    cond = (heifGridRegionInfo_.tileWidth <= ZERO || heifGridRegionInfo_.tileHeight <= ZERO);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "gainmap crop tile params invalid");
+    layout.widthRatio = info_.width() / static_cast<int32_t>(layout.gainmapWidth);
+    layout.heightRatio = info_.height() / static_cast<int32_t>(layout.gainmapHeight);
+    cond = (layout.widthRatio == ZERO || layout.heightRatio == ZERO);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "gainmap widthRatio or gainmap heightRatio is ZERO");
+    // tileWidth * colCount is an int32 product and can overflow for extreme grid parameters.
+    int32_t gridWidth = 0;
+    cond = __builtin_mul_overflow(heifGridRegionInfo_.tileWidth, heifGridRegionInfo_.colCount, &gridWidth);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "gainmap region width overflow");
+    int32_t gridHeight = 0;
+    cond = __builtin_mul_overflow(heifGridRegionInfo_.tileHeight, heifGridRegionInfo_.rowCount, &gridHeight);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "gainmap region height overflow");
+    layout.gridWidth = gridWidth;
+    layout.gridHeight = gridHeight;
+    layout.regionWidth = gridWidth / layout.widthRatio;
+    layout.regionHeight = gridHeight / layout.heightRatio;
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool ExtDecoder::HeifGainMapRegionCrop(DecodeContext &gainmapRegionContext,
     const GainmapRegionCropInput& input)
 {
 #ifdef HEIF_HW_DECODE_ENABLE
-    int32_t rowStride = input.rowStride;
-    uint8_t* dstBuffer = input.srcBuffer;
-    uint32_t gainmapWidth = input.gainmapWidth;
-    uint32_t gainmapHeight = input.gainmapHeight;
-    PixelFormat gainmapPixelFormat = input.pixelFormat;
-    bool cond = (gainmapWidth == ZERO || gainmapHeight == ZERO);
-    CHECK_ERROR_RETURN_RET_LOG(cond, false, "gainmap width or gainmap height is ZERO");
-    int32_t gainmapWidthRatio = info_.width() / static_cast<int32_t>(gainmapWidth);
-    int32_t gainmapHeightRatio = info_.height() / static_cast<int32_t>(gainmapHeight);
-    cond = (gainmapWidthRatio == ZERO || gainmapHeightRatio == ZERO);
-    CHECK_ERROR_RETURN_RET_LOG(cond, false, "gainmap widthRatio or gainmap heightRatio is ZERO");
-    int32_t regionWidth = heifGridRegionInfo_.tileWidth * heifGridRegionInfo_.colCount / gainmapWidthRatio;
-    int32_t regionHeight = heifGridRegionInfo_.tileHeight * heifGridRegionInfo_.rowCount / gainmapHeightRatio;
-    SkImageInfo dstRegionInfo = SkImageInfo::Make(regionWidth, regionHeight,
+    GainmapRegionLayout layout;
+    if (!PrepareGainmapRegion(input, layout)) {
+        return false;
+    }
+    SkImageInfo dstRegionInfo = SkImageInfo::Make(layout.regionWidth, layout.regionHeight,
         dstInfo_.colorType(), dstInfo_.alphaType(), dstInfo_.refColorSpace());
     uint64_t byteCount = static_cast<uint64_t>(dstRegionInfo.computeMinByteSize());
-    gainmapRegionContext.info.size.width = regionWidth;
-    gainmapRegionContext.info.size.height = regionHeight;
-    gainmapRegionContext.info.pixelFormat = gainmapPixelFormat;
-    cond = AllocGainmapBuffer(gainmapRegionContext, dstRegionInfo, byteCount) != SUCCESS;
+    gainmapRegionContext.info.size.width = layout.regionWidth;
+    gainmapRegionContext.info.size.height = layout.regionHeight;
+    gainmapRegionContext.info.pixelFormat = layout.pixelFormat;
+    bool cond = AllocGainmapBuffer(gainmapRegionContext, dstRegionInfo, byteCount) != SUCCESS;
     CHECK_ERROR_RETURN_RET(cond, false);
     auto* sbBuffer = reinterpret_cast<SurfaceBuffer*>(gainmapRegionContext.pixelsBuffer.context);
     int32_t regionStride = sbBuffer->GetStride();
     auto* dstRegionBuffer = static_cast<uint8_t*>(gainmapRegionContext.pixelsBuffer.buffer);
-    cond = (dstBuffer == nullptr || dstRegionBuffer == nullptr || regionStride <= 0);
+    cond = (layout.dstBuffer == nullptr || dstRegionBuffer == nullptr || regionStride <= 0);
     if (cond) {
         FreeContextBuffer(gainmapRegionContext.freeFunc, gainmapRegionContext.allocatorType,
             gainmapRegionContext.pixelsBuffer);
+        gainmapRegionContext.pixelsBuffer = {};
+        gainmapRegionContext.freeFunc = nullptr;
         IMAGE_LOGE("gainmap region crop, buffer is nullptr or stride is invalid");
         return false;
     }
-    int32_t pixelBytes = GetGainmapPixelBytes(gainmapPixelFormat);
-    bool isYuvOrP010 = IsGainmapYuvOrP010Format(gainmapPixelFormat);
+    int32_t pixelBytes = GetGainmapPixelBytes(layout.pixelFormat);
+    bool isYuvOrP010 = IsGainmapYuvOrP010Format(layout.pixelFormat);
     GainmapCropParam param = {
-        dstBuffer, rowStride, dstRegionBuffer, regionStride, 0, 0, pixelBytes, isYuvOrP010};
+        layout.dstBuffer, layout.rowStride, dstRegionBuffer, regionStride, 0, 0, pixelBytes, isYuvOrP010};
     param.left = desiredRegion_.left / heifGridRegionInfo_.tileWidth *
-        heifGridRegionInfo_.tileWidth / gainmapWidthRatio;
+        heifGridRegionInfo_.tileWidth / layout.widthRatio;
     param.top = desiredRegion_.top / heifGridRegionInfo_.tileHeight *
-        heifGridRegionInfo_.tileHeight / gainmapHeightRatio;
-    int32_t cropWidth = (heifGridRegionInfo_.tileWidth * heifGridRegionInfo_.colCount -
-        heifGridRegionInfo_.widthPadding) / gainmapWidthRatio;
-    int32_t cropHeight = (heifGridRegionInfo_.tileHeight * heifGridRegionInfo_.rowCount -
-        heifGridRegionInfo_.heightPadding) / gainmapHeightRatio;
-    return CropHeifGainmapRegionPixels(param, gainmapWidth, gainmapHeight, cropWidth, cropHeight);
+        heifGridRegionInfo_.tileHeight / layout.heightRatio;
+    int32_t paddedWidth = 0;
+    cond = __builtin_sub_overflow(layout.gridWidth, heifGridRegionInfo_.widthPadding, &paddedWidth);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "gainmap crop width overflow");
+    int32_t paddedHeight = 0;
+    cond = __builtin_sub_overflow(layout.gridHeight, heifGridRegionInfo_.heightPadding, &paddedHeight);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "gainmap crop height overflow");
+    int32_t cropWidth = paddedWidth / layout.widthRatio;
+    int32_t cropHeight = paddedHeight / layout.heightRatio;
+    return CropHeifGainmapRegionPixels(param, layout.gainmapWidth, layout.gainmapHeight, cropWidth, cropHeight);
 #else
     return false;
 #endif
@@ -4340,11 +4385,14 @@ bool ExtDecoder::CropHeifGainmapUVPlane(const GainmapCropParam& param, int32_t g
     int32_t uvDstOffset;
     cond = __builtin_mul_overflow(cropHeight, param.dstStride, &uvDstOffset);
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "cropHeight * regionStride overflow");
-    int32_t uvRowBytes = ((cropWidth + 1) / UV_SUBSAMPLE_HORIZONTAL)
-        * UV_SUBSAMPLE_HORIZONTAL * param.pixelBytes;
-    cond = ImageUtils::CheckMulOverflow(((cropWidth + 1) / UV_SUBSAMPLE_HORIZONTAL)
-        * UV_SUBSAMPLE_HORIZONTAL, param.pixelBytes);
+    int32_t cropWidthPlusOne;
+    cond = __builtin_add_overflow(cropWidth, 1, &cropWidthPlusOne);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "cropWidth + 1 overflow");
+    int32_t uvWidth = (cropWidthPlusOne / UV_SUBSAMPLE_HORIZONTAL) * UV_SUBSAMPLE_HORIZONTAL;
+    // Check the overflow before multiplying, otherwise the overflow has already happened when the check runs.
+    cond = ImageUtils::CheckMulOverflow(uvWidth, param.pixelBytes);
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "uvRowBytes overflow");
+    int32_t uvRowBytes = uvWidth * param.pixelBytes;
     PlaneCopyInfo src = {param.srcBuffer, param.srcStride, uvSrcOffset};
     PlaneCopyInfo dst = {param.dstBuffer, param.dstStride, uvDstOffset};
     cond = !CopyGainmapPlaneRows(src, dst, uvRowBytes, cropHeight / UV_SUBSAMPLE_VERTICAL);
@@ -4419,14 +4467,21 @@ bool ExtDecoder::DecodeHeifGainMap(DecodeContext& context)
     }
     decoder->setGainmapDstBuffer(dstBuffer, static_cast<size_t>(rowStride), context.pixelsBuffer.context);
     if (!decoder->decodeGainmap()) {
+        decoder->ClearGainmapDstBuffer();
         FreeContextBuffer(context.freeFunc, context.allocatorType, context.pixelsBuffer);
         return false;
     }
+    // decodeGainmap no longer needs the destination; drop the decoder's observation pointers
+    // before the buffer can be released by the region path or the caller.
+    decoder->ClearGainmapDstBuffer();
     if (IsHeifRegionDecode()) {
         DecodeContext gainmapRegionContext;
         GainmapRegionCropInput cropInput = {rowStride, dstBuffer, width, height,
             context.info.pixelFormat};
         if (HeifGainMapRegionCrop(gainmapRegionContext, cropInput)) {
+            // The full-size gainmap buffer was referenced above; release it before the region
+            // context overwrites the only field that owns that reference.
+            FreeContextBuffer(context.freeFunc, context.allocatorType, context.pixelsBuffer);
             context = gainmapRegionContext;
         } else {
             FreeContextBuffer(context.freeFunc, context.allocatorType, context.pixelsBuffer);
@@ -4507,11 +4562,16 @@ void ExtDecoder::SetHeifParseError()
     }
 
     size_t fileLength = stream_->GetStreamSize();
-    if (fileLength <= 0) {
+    // fileLength is size_t, so the old "<= 0" check was always false. Cap the read to the same limit used by
+    // the frame cache (MALLOC_LIMIT) to avoid an unbounded malloc+read on malformed or huge files.
+    if (fileLength == 0 || fileLength > MALLOC_LIMIT) {
+        IMAGE_LOGW("%{public}s invalid file length:%{public}zu", __func__, fileLength);
+        stream_->Seek(originOffset);
         return;
     }
     uint8_t *fileMem = reinterpret_cast<uint8_t*>(malloc(fileLength));
     if (fileMem == nullptr) {
+        stream_->Seek(originOffset);
         return;
     }
     readRet = stream_->Read(fileLength, fileMem, fileLength, readSize);

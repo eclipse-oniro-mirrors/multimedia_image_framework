@@ -421,6 +421,9 @@ static bool FinalizePackToFile(std::unique_ptr<ImagePackerTaiheContext> &context
         if (context->packType == TYPE_PICTURE) {
             ImageTaiheUtils::ThrowExceptionError(packRes == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER ?
                 IMAGE_BAD_PARAMETER : IMAGE_ENCODE_FAILED, "PackToFile picture failed");
+            IMAGE_LOGE("Packing picture failed.");
+            // Return before the generic error below, otherwise it overwrites the TYPE_PICTURE specific code.
+            return false;
         }
         ImageTaiheUtils::ThrowExceptionError(packRes, "PackedSize outside size");
         IMAGE_LOGE("Packing failed, packedSize outside size.");
@@ -674,7 +677,8 @@ void ImagePackerImpl::PackBinaryImageToTiffFileSync(BinaryBufferInfo const& buff
 {
     OHOS::Media::ImageTrace imageTrace("ImagePackerTaihe::PackBinaryImageToTiffFile");
 
-    if (fd <= 0) {
+    // fd 0 is a valid descriptor (stdin, or a dup of a regular file); only negative values are invalid.
+    if (fd < 0) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "invalid fd");
         return;
     }
