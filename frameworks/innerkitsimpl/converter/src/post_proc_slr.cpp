@@ -88,7 +88,7 @@ float GetSLRFactor(float x, int a)
 
 static int GetSLRRadius(float coeff)
 {
-    if (coeff <= 1.0f / static_cast<float>(SLR_MAX_RADIUS)) {
+    if (coeff == 0.0f || coeff <= 1.0f / static_cast<float>(SLR_MAX_RADIUS)) {
         return SLR_MAX_RADIUS;
     }
     float tao = 1.0f / coeff;

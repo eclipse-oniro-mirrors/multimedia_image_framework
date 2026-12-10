@@ -313,13 +313,13 @@ static bool CheckP010IntermediateBudget(const YUVDataInfo &yDInfo)
     bool cond = ImageUtils::CheckMulOverflow<uint32_t>(yDInfo.yWidth, yDInfo.yHeight, STRIDES_PER_PLANE);
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "P010 intermediate buffer size overflow");
     size_t nestedSize = static_cast<size_t>(yDInfo.yWidth) * yDInfo.yHeight * STRIDES_PER_PLANE;
-    size_t outerSize = (static_cast<size_t>(yDInfo.uvOffset) +
-        static_cast<size_t>(yDInfo.uvStride) * yDInfo.uvHeight) * TWO_SLICES;
-    bool tooLarge = outerSize > PIXEL_MAP_MAX_RAM_SIZE || nestedSize > PIXEL_MAP_MAX_RAM_SIZE ||
-        outerSize > PIXEL_MAP_MAX_RAM_SIZE - nestedSize;
+    uint64_t outerSamples = static_cast<uint64_t>(yDInfo.uvOffset) +
+        static_cast<uint64_t>(yDInfo.uvStride) * yDInfo.uvHeight;
+    bool tooLarge = outerSamples > PIXEL_MAP_MAX_RAM_SIZE / TWO_SLICES || nestedSize > PIXEL_MAP_MAX_RAM_SIZE ||
+        outerSamples > (PIXEL_MAP_MAX_RAM_SIZE - nestedSize) / TWO_SLICES;
     CHECK_ERROR_RETURN_RET_LOG(tooLarge, false,
-        "P010 conversion intermediate buffers exceed the heap budget, outer:%{public}zu inner:%{public}zu",
-        outerSize, nestedSize);
+        "P010 conversion intermediate buffers exceed the heap budget, samples:%{public}llu inner:%{public}zu",
+        static_cast<unsigned long long>(outerSamples), nestedSize);
     return true;
 }
 

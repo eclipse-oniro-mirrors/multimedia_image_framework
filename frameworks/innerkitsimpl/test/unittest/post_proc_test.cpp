@@ -31,6 +31,7 @@
 #include "pixel_map.h"
 #include "post_proc.h"
 #include "post_proc_slr.h"
+#include "image_format_convert_utils.h"
 #include "basic_transformer.h"
 
 using namespace testing::ext;
@@ -76,6 +77,7 @@ public:
 HWTEST_F(PostProcTest, SLRWeightsRejectNaNAndExcessiveBudget, TestSize.Level3)
 {
     EXPECT_EQ(SLRProc::GetWeights(std::numeric_limits<float>::quiet_NaN(), 1), nullptr);
+    EXPECT_EQ(SLRProc::GetWeights(0.0f, 1), nullptr);
     EXPECT_EQ(SLRProc::GetWeights(1.0f, 4 * 1024 * 1024 + 1), nullptr);
     auto weights = SLRProc::GetWeights(1.0f / 128.0f, 1);
     ASSERT_NE(weights, nullptr);
@@ -87,6 +89,33 @@ HWTEST_F(PostProcTest, SLRWeightsRejectNaNAndExcessiveBudget, TestSize.Level3)
     weights = SLRProc::GetWeights(1.0f / 32.0f, 1);
     ASSERT_NE(weights, nullptr);
     EXPECT_EQ(weights->front().size(), 64);
+}
+
+/**
+ * @tc.name: P010IntermediateBudgetRejectsWrappingPlaneSize
+ * @tc.desc: Reject a plane whose byte count wraps to two bytes before allocating or converting.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PostProcTest, P010IntermediateBudgetRejectsWrappingPlaneSize, TestSize.Level3)
+{
+    uint8_t input[16] = {};
+    uint8_t output[16] = {};
+    YUVDataInfo info;
+    info.yWidth = 2;
+    info.yHeight = 2;
+    info.yStride = 2;
+    info.uvWidth = 1;
+    info.uvStride = (UINT32_MAX / 2) + 2;
+    info.uvHeight = UINT32_MAX - 1;
+    constexpr uint32_t planeOffset = 3;
+    info.uvOffset = planeOffset;
+    DestConvertInfo dest;
+    dest.width = 2;
+    dest.height = 2;
+    dest.format = PixelFormat::NV12;
+    dest.buffer = output;
+    dest.bufferSize = sizeof(output);
+    EXPECT_FALSE(ImageFormatConvertUtils::NV21P010ToNV12(input, info, dest, ColorSpace::SRGB));
 }
 
 /**
