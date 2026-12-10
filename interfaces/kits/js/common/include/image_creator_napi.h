@@ -30,6 +30,7 @@
 #include "napi/native_node_api.h"
 #include "pixel_map.h"
 #include "image_creator.h"
+#include "image_log.h"
 #include "image_napi_utils.h"
 #include "image_source.h"
 #include "image_napi.h"

@@ -437,7 +437,7 @@ napi_value ImageCreatorNapi::JSCommonProcess(ImageCreatorCommonArgs &args)
                 // The event never runs, so run the completion callback synchronously to release the context,
                 // settle the deferred and decrement the in-flight counter.
                 ic.context.release();
-                args.callBack(args.env, napi_status::napi_error, rawContext);
+                args.callBack(args.env, napi_status::napi_generic_failure, rawContext);
             }
         }
     } else {

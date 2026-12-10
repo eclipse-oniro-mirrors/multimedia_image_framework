@@ -15,6 +15,7 @@
 
 #include "image_mdk_kits.h"
 #include "media_errors.h"
+#include "napi/native_node_api.h"
 
 #include <map>
 

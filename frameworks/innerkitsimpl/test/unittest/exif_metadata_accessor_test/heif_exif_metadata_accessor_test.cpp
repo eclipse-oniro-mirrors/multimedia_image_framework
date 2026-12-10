@@ -71,7 +71,7 @@ std::string HeifExifMetadataAccessorTest::GetProperty(const std::shared_ptr<Exif
  */
 HWTEST_F(HeifExifMetadataAccessorTest, ExifItemLookupRejectsMissingPrimaryImage, TestSize.Level3)
 {
-    auto stream = std::make_shared<BufferMetadataStream>();
+    std::shared_ptr<MetadataStream> stream = std::make_shared<BufferMetadataStream>();
     HeifExifMetadataAccessor accessor(stream);
     auto parser = std::make_shared<OHOS::ImagePlugin::HeifParser>();
     OHOS::ImagePlugin::heif_item_id itemId = 0;

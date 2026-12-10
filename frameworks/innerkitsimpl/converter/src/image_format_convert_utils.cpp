@@ -410,7 +410,7 @@ static bool SwapNV21P010(DestConvertInfo &destInfo)
         "Invalid destination buffer size calculation!");
     if (destInfo.buffer == nullptr ||
         (destInfo.allocType != AllocatorType::DMA_ALLOC && destInfo.bufferSize < midBufferSize)) {
-        IMAGE_LOGE("Destination buffer is too small, need:%{public}zu actual:%{public}zu",
+        IMAGE_LOGE("Destination buffer is too small, need:%{public}zu actual:%{public}u",
             midBufferSize, destInfo.bufferSize);
         return false;
     }
