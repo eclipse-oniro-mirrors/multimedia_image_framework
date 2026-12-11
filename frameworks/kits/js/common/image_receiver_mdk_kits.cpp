@@ -92,8 +92,9 @@ static int32_t ImageReceiverNapiReadLatestImage(ImageReceiverNapi* native, struc
         return IMAGE_RESULT_BAD_PARAMETER;
     }
     napi_value result = ImageNapi::Create(args->inEnv, image);
-    CHECK_ERROR_RETURN_RET_LOG(result == nullptr, IMAGE_RESULT_BAD_PARAMETER,
-        "[%{public}s] create image napi object failed", __func__);
+    if (result == nullptr) {
+        return IMAGE_RESULT_BAD_PARAMETER;
+    }
     *(args->outValue) = result;
     return IMAGE_RESULT_SUCCESS;
 }
@@ -112,8 +113,9 @@ static int32_t ImageReceiverNapiReadNextImage(ImageReceiverNapi* native, struct 
         return IMAGE_RESULT_BAD_PARAMETER;
     }
     napi_value result = ImageNapi::Create(args->inEnv, image);
-    CHECK_ERROR_RETURN_RET_LOG(result == nullptr, IMAGE_RESULT_BAD_PARAMETER,
-        "[%{public}s] create image napi object failed", __func__);
+    if (result == nullptr) {
+        return IMAGE_RESULT_BAD_PARAMETER;
+    }
     *(args->outValue) = result;
     return IMAGE_RESULT_SUCCESS;
 }
