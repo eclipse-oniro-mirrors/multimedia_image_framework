@@ -531,6 +531,11 @@ private:
     bool IsEncodedFormat(const std::string& encodedFormat);
     void SetAnimationSize(uint32_t index, const DecodeOptions &opts, ImageInfo &info);
     void UpdateHdrCanvasFlagFromExif();
+    // Extract the Xmage coordinates once per extended decode (updates hasValidXmageCoords_/coordMetadata_).
+    void UpdateXmageCoordsFromExif();
+    // Log the extended decode result (animation formats keep their existing "no success log" convention).
+    void PrintExtendedDecodeSuccess(const ImageInfo &info, const ImagePlugin::DecodeContext &context,
+        const DecodeOptions &opts, PixelMap *pixelMap, uint64_t decodeStartTime);
     void SetAnimationDesiredSize(const ImageInfo &info, bool hasDesiredSizeOptions,
         const ImagePlugin::PlImageInfo &plInfo);
 
