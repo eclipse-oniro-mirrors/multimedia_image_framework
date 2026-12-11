@@ -15,6 +15,7 @@
 
 #include "pixel_yuv_ext_utils.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
