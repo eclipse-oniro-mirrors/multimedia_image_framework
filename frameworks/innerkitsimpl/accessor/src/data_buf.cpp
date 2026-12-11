@@ -38,7 +38,6 @@ const uint32_t BYTE_2_MASK = 0x0000ff00U;
 const uint32_t BYTE_3_MASK = 0x00ff0000U;
 const uint32_t BYTE_4_MASK = 0xff000000U;
 
-const uint32_t BYTE_1_SHIFT = 0;
 const uint32_t BYTE_2_SHIFT = 8;
 const uint32_t BYTE_3_SHIFT = 16;
 const uint32_t BYTE_4_SHIFT = 24;

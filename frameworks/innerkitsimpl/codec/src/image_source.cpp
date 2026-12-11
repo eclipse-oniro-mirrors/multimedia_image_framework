@@ -1353,7 +1353,7 @@ static void ApplyRequestedDesiredSize(DecodeOptions &target, const DecodeOptions
 }
 
 void ImageSource::PrintExtendedDecodeSuccess(const ImageInfo &info, const DecodeContext &context,
-    const DecodeOptions &opts, PixelMap *pixelMap, uint64_t decodeStartTime)
+    const DecodeOptions &opts, const std::unique_ptr<PixelMap> &pixelMap, uint64_t decodeStartTime)
 {
     bool isAnimationFormat = "image/gif" == sourceInfo_.encodedFormat ||
         "image/webp" == sourceInfo_.encodedFormat;
@@ -1457,7 +1457,7 @@ unique_ptr<PixelMap> ImageSource::CreatePixelMapExtended(uint32_t index, const D
     if (!context.ifPartialOutput) {
         NotifyDecodeEvent(decodeListeners_, DecodeEvent::EVENT_COMPLETE_DECODE, nullptr);
     }
-    PrintExtendedDecodeSuccess(info, context, opts, pixelMap.get(), decodeStartTime);
+    PrintExtendedDecodeSuccess(info, context, opts, pixelMap, decodeStartTime);
     // 成功信息已在上方合并输出（动画格式按既有约定不输出成功日志），此处仅保留 DEBUG 诊断字段。
     PrintDecodeSourceState("decode_done", SUCCESS, imageEvent, static_cast<int32_t>(context.grColorSpaceName),
         pixelMap.get(), true);

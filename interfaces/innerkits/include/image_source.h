@@ -535,7 +535,7 @@ private:
     void UpdateXmageCoordsFromExif();
     // Log the extended decode result (animation formats keep their existing "no success log" convention).
     void PrintExtendedDecodeSuccess(const ImageInfo &info, const ImagePlugin::DecodeContext &context,
-        const DecodeOptions &opts, PixelMap *pixelMap, uint64_t decodeStartTime);
+        const DecodeOptions &opts, const std::unique_ptr<PixelMap> &pixelMap, uint64_t decodeStartTime);
     void SetAnimationDesiredSize(const ImageInfo &info, bool hasDesiredSizeOptions,
         const ImagePlugin::PlImageInfo &plInfo);
 
