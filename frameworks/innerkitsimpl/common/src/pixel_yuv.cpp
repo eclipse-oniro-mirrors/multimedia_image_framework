@@ -14,6 +14,8 @@
  */
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <new>
 #include "pixel_yuv.h"
 
 #include "image_utils.h"
@@ -193,12 +195,10 @@ int32_t PixelYuv::GetByteCount()
 
 static int32_t GetYSize(int32_t width, int32_t height)
 {
+    int64_t ySize = static_cast<int64_t>(width) * height;
+    bool cond = width <= 0 || height <= 0 || ySize > INT32_MAX;
+    CHECK_ERROR_RETURN_RET_LOG(cond, 0, "GetYSize overflow, width:%{public}d height:%{public}d", width, height);
     return width * height;
-}
-
-static int32_t GetUStride(int32_t width)
-{
-    return (width + 1) / NUM_2;
 }
 
 static int32_t GetUVHeight(int32_t height)
@@ -276,6 +276,9 @@ std::unique_ptr<AbsMemory> PixelYuv::CreateMemory(PixelFormat pixelFormat, std::
         return nullptr;
     }
     uint32_t pictureSize = GetImageSize(dstWidth, dstHeight, pixelFormat);
+    bool invalidPictureSize = pictureSize == 0;
+    CHECK_ERROR_RETURN_RET_LOG(invalidPictureSize, nullptr,
+        "CreateMemory invalid picture size, width:%{public}d height:%{public}d", dstWidth, dstHeight);
     int32_t dst_yStride = dstWidth;
     int32_t dst_uvStride = (dstWidth + 1) / NUM_2 * NUM_2;
     int32_t dst_yOffset = 0;
@@ -440,14 +443,16 @@ void PixelYuv::scale(int32_t dstW, int32_t dstH)
 bool PixelYuv::resize(int32_t dstW, int32_t dstH)
 {
     ImageTrace imageTrace("PixelMap resize");
-    scale(dstW, dstH, AntiAliasingOption::NONE);
+    uint32_t errCode = Scale(dstW, dstH, AntiAliasingOption::NONE);
+    CHECK_ERROR_RETURN_RET_LOG(errCode != SUCCESS, false, "%{public}s scale failed ret:%{public}u", __func__, errCode);
     return true;
 }
 
 bool PixelYuv::resize(float xAxis, float yAxis)
 {
     ImageTrace imageTrace("PixelMap resize");
-    scale(xAxis, yAxis, AntiAliasingOption::NONE);
+    uint32_t errCode = Scale(xAxis, yAxis, AntiAliasingOption::NONE);
+    CHECK_ERROR_RETURN_RET_LOG(errCode != SUCCESS, false, "%{public}s scale failed ret:%{public}u", __func__, errCode);
     return true;
 }
 
@@ -464,7 +469,8 @@ bool PixelYuv::resizeForPicture(int32_t dstW, int32_t dstH)
     uint32_t pictureSize = static_cast<uint32_t>(rowSize * dstH);
     CHECK_ERROR_RETURN_RET_LOG(SkImageInfo::ByteSizeOverflowed(pictureSize), false,
         "%{public}s too large byteCount: %{public}llu", __func__, static_cast<unsigned long long>(pictureSize));
-    scale(dstW, dstH, AntiAliasingOption::NONE);
+    uint32_t errCode = Scale(dstW, dstH, AntiAliasingOption::NONE);
+    CHECK_ERROR_RETURN_RET_LOG(errCode != SUCCESS, false, "%{public}s scale failed ret:%{public}u", __func__, errCode);
     return true;
 }
 
@@ -682,6 +688,10 @@ uint32_t PixelYuv::WritePixels(const uint8_t *source, const uint64_t &bufferSize
         IMAGE_LOGE("write pixel by rect get bytes by per pixel fail.");
         return ERR_IMAGE_WRITE_PIXELMAP_FAILED;
     }
+#if !defined(CROSS_PLATFORM)
+    // Keep yuvDataInfo_ in sync with the current PixelMap layout, like the other YUV consumers in this file.
+    ImageUtils::UpdateYUVDataInfo(*this);
+#endif
     Position dstPosition{region.left, region.top};
     ImageInfo srcInfo;
     srcInfo.size.height = region.height;
@@ -940,6 +950,10 @@ uint32_t PixelYuv::WritePixel(const Position &pos, const uint32_t &color)
         IMAGE_LOGE("write pixel by pos but input position is invalid. [x(%{public}d), y(%{public}d)]", pos.x, pos.y);
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    if (!IsEditable() || !IsModifiable()) {
+        IMAGE_LOGE("write pixel by pos but current pixelmap is not editable or modifiable.");
+        return ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY;
+    }
     if (data_ == nullptr) {
         IMAGE_LOGE("write pixel by pos but current pixelmap data is nullptr.");
         return ERR_IMAGE_WRITE_PIXELMAP_FAILED;
@@ -1064,19 +1078,25 @@ void PixelYuv::SetRowDataSizeForImageInfo(ImageInfo info)
 
 uint32_t PixelYuv::GetImageSize(int32_t width, int32_t height, PixelFormat format)
 {
+    if (width <= 0 || height <= 0) {
+        return 0;
+    }
+    uint64_t size = 0;
     if (format == PixelFormat::Y8) {
         // Y8 is a single Y plane without a UV plane. The YUV420 formula below would add a
         // phantom UV plane (1.5 bytes/pixel), while DMA still allocates by the Y8 format.
         // The mismatch between the declared size and the real allocation breaks
         // Marshalling/Unmarshalling size validation for auxiliary pictures (e.g. DEPTH_IMAGE).
-        return static_cast<uint32_t>(GetYSize(width, height));
+        size = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    } else {
+        // Compute in 64 bits: the YUV420 expansion (1.5x) and P010 doubling (3x) can exceed INT32_MAX even
+        // when width*height itself fits. Truncating here used to hand a too-small allocation to sws_scale.
+        size = GetYuvRegionByteCount(width, height, IsYUVP010Format(format));
     }
-    uint32_t size = static_cast<uint32_t>(GetYSize(width, height) +
-                                          GetUStride(width) * GetUVHeight(height) * TWO_SLICES);
-    if (IsYUVP010Format(format)) {
-        size *= NUM_2;
-    }
-    return size;
+    bool invalidSize = size == 0 || size > UINT32_MAX;
+    CHECK_ERROR_RETURN_RET_LOG(invalidSize, 0,
+        "GetImageSize out of range, width:%{public}d height:%{public}d", width, height);
+    return static_cast<uint32_t>(size);
 }
 
 
@@ -1115,6 +1135,9 @@ uint32_t PixelYuv::SetColorSpace(const OHOS::ColorManager::ColorSpace &grColorSp
         return ERR_IMAGE_COLOR_CONVERT;
     }
     SetImageInfo(imageInfo_, true);
+    // The BGRA intermediate buffer has been consumed by ColorSpaceBGRAToYuv and is not transferred to the
+    // PixelMap; AbsMemory's destructor is a no-op, so it must be released explicitly.
+    dstMemory->Release();
     return SUCCESS;
 }
 
@@ -1175,9 +1198,7 @@ int32_t PixelYuv::ColorSpaceBGRAToYuv(uint8_t *bgraData, SkTransYuvInfo &dst, Im
 
 uint32_t PixelYuv::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grColorSpace)
 {
-    if (CheckColorSpace(grColorSpace)) {
-        return SUCCESS;
-    }
+    CHECK_ERROR_RETURN_RET(CheckColorSpace(grColorSpace), SUCCESS);
     PixelFormat format = imageInfo_.pixelFormat;
     imageInfo_.pixelFormat = PixelFormat::BGRA_8888;
     SkTransYuvInfo src;
@@ -1200,19 +1221,32 @@ uint32_t PixelYuv::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grColor
     int32_t height = static_cast<int32_t>(yuvDataInfo.yHeight);
     if (!PixelYuvUtils::CheckWidthAndHeightMult(width, height, RGBA_BIT_DEPTH)) {
         IMAGE_LOGE("ApplyColorSpace size overflow width(%{public}d), height(%{public}d)", width, height);
+        imageInfo_.pixelFormat = format;
         return ERR_IMAGE_COLOR_CONVERT;
     }
     YuvImageInfo srcInfo = {PixelYuvUtils::ConvertFormat(format),
         imageInfo_.size.width, imageInfo_.size.height, imageInfo_.pixelFormat, yuvDataInfo};
     YuvImageInfo dstInfo = {PixelYuvUtils::ConvertFormat(PixelFormat::BGRA_8888),
         imageInfo_.size.width, imageInfo_.size.height, imageInfo_.pixelFormat, yuvDataInfo};
-    std::unique_ptr<uint8_t[]> RGBAdata = std::make_unique<uint8_t[]>(width * height * NUM_4);
-    if (!PixelYuvUtils::Yuv420ToBGRA(srcData, srcInfo, RGBAdata.get(), dstInfo)) {
-        IMAGE_LOGE("applyColorSpace Yuv420ToBGRA failed");
+    std::unique_ptr<uint8_t[]> rgbaData;
+    rgbaData.reset(new (std::nothrow) uint8_t[static_cast<size_t>(width) * height * NUM_4]);
+    if (rgbaData == nullptr) {
+        IMAGE_LOGE("applyColorSpace alloc intermediate buffer failed");
+        imageInfo_.pixelFormat = format;
         return ERR_IMAGE_COLOR_CONVERT;
     }
-    src.bitmap.installPixels(src.info, RGBAdata.get(), rowStride);
-    return SetColorSpace(grColorSpace, src, format, rowStride);
+    if (!PixelYuvUtils::Yuv420ToBGRA(srcData, srcInfo, rgbaData.get(), dstInfo)) {
+        IMAGE_LOGE("applyColorSpace Yuv420ToBGRA failed");
+        imageInfo_.pixelFormat = format;
+        return ERR_IMAGE_COLOR_CONVERT;
+    }
+    src.bitmap.installPixels(src.info, rgbaData.get(), rowStride);
+    uint32_t ret = SetColorSpace(grColorSpace, src, format, rowStride);
+    if (ret != SUCCESS) {
+        // SetColorSpace may fail after imageInfo_ was switched to BGRA for the intermediate SkImageInfo.
+        imageInfo_.pixelFormat = format;
+    }
+    return ret;
 }
 #endif
 
@@ -1444,7 +1478,8 @@ std::unique_ptr<PixelMap> CreateDstPixelMap(PixelMap &source, Size targetSize, s
     imageInfo.size.width = targetSize.width;
     imageInfo.size.height = targetSize.height;
     if (dstPixelMap->SetImageInfo(imageInfo, true) != SUCCESS) {
-        dstMemory->Release();
+        // Ownership of dstMemory's buffer has already been transferred to dstPixelMap by SetPixelsAddr;
+        // releasing it here would double free when dstPixelMap is destroyed.
         errorCode = ERR_IMAGE_DATA_ABNORMAL;
         return nullptr;
     }

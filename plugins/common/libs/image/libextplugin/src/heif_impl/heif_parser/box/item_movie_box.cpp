@@ -316,6 +316,7 @@ heif_error HeifDrefBox::ParseContent(HeifStreamReader &reader)
         std::shared_ptr<HeifBox> entry;
         heif_error error = HeifBox::MakeFromReader(reader, &entry, recursionCount);
         CHECK_ERROR_RETURN_RET(error != heif_error_ok, error);
+        CHECK_ERROR_RETURN_RET(!entry, heif_error_invalid_dref);
         entries_.push_back(entry);
     }
     return reader.GetError();
@@ -326,6 +327,7 @@ heif_error HeifDrefBox::Write(HeifStreamWriter &writer) const
     size_t boxStart = ReserveHeader(writer);
     writer.Write32(entryCount_);
     for (const auto& entry : entries_) {
+        CHECK_ERROR_RETURN_RET(!entry, heif_error_invalid_dref);
         entry->Write(writer);
     }
     WriteCalculatedHeader(writer, boxStart);
@@ -536,6 +538,7 @@ heif_error HeifStsdBox::ParseContent(HeifStreamReader &reader)
         std::shared_ptr<HeifBox> entry;
         heif_error error = HeifBox::MakeFromReader(reader, &entry, recursionCount);
         CHECK_ERROR_RETURN_RET(error != heif_error_ok, error);
+        CHECK_ERROR_RETURN_RET(!entry, heif_error_invalid_stsd);
         entries_.push_back(entry);
     }
     return reader.GetError();
@@ -596,6 +599,7 @@ heif_error HeifStsdBox::Write(HeifStreamWriter &writer) const
     size_t boxStart = ReserveHeader(writer);
     writer.Write32(entryCount_);
     for (const auto& entry : entries_) {
+        CHECK_ERROR_RETURN_RET(!entry, heif_error_invalid_stsd);
         entry->Write(writer);
     }
     WriteCalculatedHeader(writer, boxStart);

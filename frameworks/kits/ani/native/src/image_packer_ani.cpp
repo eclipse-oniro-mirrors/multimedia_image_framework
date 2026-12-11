@@ -15,7 +15,9 @@
 
 #include <ani.h>
 #include <array>
+#include <cstdint>
 #include <iostream>
+#include <new>
 
 #include "image_ani_utils.h"
 #include "image_packer_ani.h"
@@ -56,10 +58,14 @@ ani_object ImagePackerAni::CreateImagePackerAni([[maybe_unused]] ani_env* env, a
         return nullptr;
     }
 
-    ani_object aniValue;
-    if (ANI_OK != env->Object_New(cls, ctor, &aniValue, reinterpret_cast<ani_long>(imagePackerAni.release()))) {
+    ani_object aniValue = nullptr;
+    ImagePackerAni* rawPtr = imagePackerAni.get();
+    if (ANI_OK != env->Object_New(cls, ctor, &aniValue, reinterpret_cast<ani_long>(rawPtr))) {
         IMAGE_LOGE("New Context Fail");
+        // unique_ptr still owns the object on failure.
+        return nullptr;
     }
+    imagePackerAni.release();
     return aniValue;
 }
 
@@ -81,64 +87,73 @@ ImagePacker* GetImagePackerFromAniEnv([[maybe_unused]] ani_env* env, [[maybe_unu
 
 std::string ANIUtils_ANIStringToStdString(ani_env *env, ani_string ani_str)
 {
-    ani_size  strSize;
-    env->String_GetUTF8Size(ani_str, &strSize);
+    ani_size strSize = 0;
+    if (env == nullptr || ani_str == nullptr || ANI_OK != env->String_GetUTF8Size(ani_str, &strSize)) {
+        IMAGE_LOGE("String_GetUTF8Size failed");
+        return std::string();
+    }
+    if (strSize == UINT32_MAX) {
+        return std::string();
+    }
 
     std::vector<char> buffer(strSize + 1); // +1 for null terminator
     char* utfBuffer = buffer.data();
 
     ani_size bytes_written = 0;
-    env->String_GetUTF8(ani_str, utfBuffer, strSize + 1, &bytes_written);
+    if (ANI_OK != env->String_GetUTF8(ani_str, utfBuffer, strSize + 1, &bytes_written) ||
+        bytes_written > strSize) {
+        IMAGE_LOGE("String_GetUTF8 failed");
+        return std::string();
+    }
 
     utfBuffer[bytes_written] = '\0';
-    std::string content = std::string(utfBuffer);
-    return content;
+    return std::string(utfBuffer);
 }
 
 bool ParsePackingOptions([[maybe_unused]] ani_env* env, ani_object para, PackOption &packOpts, uint32_t &outBufferSize)
 {
-    ani_ref tmptest;
-    if (ANI_OK != env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("format").c_str(),
-        ":C{std.core.String}", &tmptest)) {
-        IMAGE_LOGE("Object_CallMethodByName_Ref format failed");
-        return false;
-    }
+    ani_ref tmptest = nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(ANI_OK != env->Object_CallMethodByName_Ref(para,
+        Builder::BuildGetterName("format").c_str(), ":C{std.core.String}", &tmptest), false,
+        "Object_CallMethodByName_Ref format failed");
     std::string retStr = ANIUtils_ANIStringToStdString(env, static_cast<ani_string>(tmptest));
     ani_status ret;
-    ani_int quality;
-    if ((ret = env->Object_CallMethodByName_Int(para, Builder::BuildGetterName("quality").c_str(), ":i",
-        &quality)) != ANI_OK) {
-        IMAGE_LOGE("Object_CallMethodByName_Int Failed quality:%{public}d", ret);
-    }
-    ani_ref bufferSizeRef;
-    if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("bufferSize").c_str(),
-        ":C{std.core.Int}", &bufferSizeRef))) {
-        IMAGE_LOGE("Object_CallMethodByName_Int Failed bufferSizeRef:%{public}d", ret);
-    }
-    ani_int bufferSize;
+    ani_int quality = 0;
+    CHECK_ERROR_RETURN_RET_LOG((ret = env->Object_CallMethodByName_Int(para,
+        Builder::BuildGetterName("quality").c_str(), ":i", &quality)) != ANI_OK, false,
+        "Object_CallMethodByName_Int Failed quality:%{public}d", ret);
+    ani_ref bufferSizeRef = nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(ANI_OK != (ret = env->Object_CallMethodByName_Ref(para,
+        Builder::BuildGetterName("bufferSize").c_str(), ":C{std.core.Int}", &bufferSizeRef)), false,
+        "Object_CallMethodByName_Int Failed bufferSizeRef:%{public}d", ret);
+    ani_int bufferSize = 0;
+    constexpr ani_int MAX_PACK_BUFFER_SIZE = 1024 * 1024 * 1024;
     if ((ret = env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(bufferSizeRef),
-        "toInt", ":i", &bufferSize)) != ANI_OK || bufferSize <= 0) {
+        "toInt", ":i", &bufferSize)) != ANI_OK || bufferSize <= 0 || bufferSize > MAX_PACK_BUFFER_SIZE) {
         IMAGE_LOGE("Object_CallMethodByName_Int Failed bufferSize or invalid bufferSize:%{public}d", ret);
+        return false;
     }
-    ani_ref desiredDynamicRangeRef;
-    if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("desiredDynamicRange").c_str(),
-        ":C{std.core.Int}", &desiredDynamicRangeRef))) {
-        IMAGE_LOGE("Object_CallMethodByName_Int Failed desiredDynamicRangeRef:%{public}d", ret);
-    }
-    ani_int desiredDynamicRange;
+    ani_ref desiredDynamicRangeRef = nullptr;
+    CHECK_ERROR_RETURN_RET_LOG(ANI_OK != (ret = env->Object_CallMethodByName_Ref(para,
+        Builder::BuildGetterName("desiredDynamicRange").c_str(), ":C{std.core.Int}", &desiredDynamicRangeRef)), false,
+        "Object_CallMethodByName_Int Failed desiredDynamicRangeRef:%{public}d", ret);
+    ani_int desiredDynamicRange = 0;
     if ((ret = env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(desiredDynamicRangeRef),
         "toInt", ":i", &desiredDynamicRange)) != ANI_OK) {
         IMAGE_LOGE("Object_CallMethodByName_Int Failed desiredDynamicRange:%{public}d", ret);
+        return false;
     }
-    ani_ref needsPackPropertiesRef;
+    ani_ref needsPackPropertiesRef = nullptr;
     if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("needsPackProperties").c_str(),
         ":C{std.core.Boolean}", &needsPackPropertiesRef))) {
         IMAGE_LOGE("Object_CallMethodByName_Int Failed needsPackPropertiesRef:%{public}d", ret);
+        return false;
     }
-    ani_boolean needsPackProperties;
+    ani_boolean needsPackProperties = static_cast<ani_boolean>(0);
     if ((ret = env->Object_CallMethodByName_Boolean(reinterpret_cast<ani_object>(needsPackPropertiesRef),
         "toBoolean", ":z", &needsPackProperties)) != ANI_OK) {
         IMAGE_LOGE("Object_CallMethodByName_Int Failed needsPackProperties:%{public}d", ret);
+        return false;
     }
 
     packOpts.format = retStr;
@@ -160,15 +175,15 @@ ani_arraybuffer nativePackingWithPixelMap([[maybe_unused]] ani_env* env,
         IMAGE_LOGE("nativePackingWithPixelMap  pixelmap null ");
         return nullptr;
     }
-    ani_class optsClass;
-    env->FindClass("@ohos.multimedia.image.image.PackingOption", &optsClass);
-    ani_boolean isOpts;
-    env->Object_InstanceOf(obj3, optsClass, &isOpts);
-    if (!isOpts) {
-        IMAGE_LOGE("nativePackingWithPixelMap  pixelmap null ");
+    ani_class optsClass = nullptr;
+    if (ANI_OK != env->FindClass("@ohos.multimedia.image.image.PackingOption", &optsClass)) {
+        IMAGE_LOGE("nativePackingWithPixelMap FindClass PackingOption failed");
         return nullptr;
-    } else {
-        IMAGE_LOGE("nativePackingWithPixelMap  opts sucess ");
+    }
+    ani_boolean isOpts = static_cast<ani_boolean>(0);
+    if (ANI_OK != env->Object_InstanceOf(obj3, optsClass, &isOpts) || !isOpts) {
+        IMAGE_LOGE("nativePackingWithPixelMap obj3 is not a PackingOption");
+        return nullptr;
     }
     PackOption packOpts;
     uint32_t bufferSize = 0;
@@ -176,7 +191,12 @@ ani_arraybuffer nativePackingWithPixelMap([[maybe_unused]] ani_env* env,
         IMAGE_LOGE("ParsePackingOptions  failed ");
         return nullptr;
     }
-    std::unique_ptr<uint8_t[]> outBuffer = std::make_unique<uint8_t[]>(bufferSize);
+    std::unique_ptr<uint8_t[]> outBuffer;
+    outBuffer.reset(new (std::nothrow) uint8_t[bufferSize]);
+    if (outBuffer == nullptr) {
+        IMAGE_LOGE("nativePackingWithPixelMap alloc output buffer failed");
+        return nullptr;
+    }
     uint8_t* data = outBuffer.get();
     imgPacker->StartPacking(data, bufferSize, packOpts);
     imgPacker->AddImage(*pixelmap);
@@ -187,8 +207,11 @@ ani_arraybuffer nativePackingWithPixelMap([[maybe_unused]] ani_env* env,
         return nullptr;
     }
     void* outData = static_cast<void*>(data);
-    ani_arraybuffer arrayBuffer;
-    env->CreateArrayBuffer(packedSize, &outData, &arrayBuffer);
+    ani_arraybuffer arrayBuffer = nullptr;
+    if (ANI_OK != env->CreateArrayBuffer(packedSize, &outData, &arrayBuffer)) {
+        IMAGE_LOGE("CreateArrayBuffer failed, size:%{public}lld", static_cast<long long>(packedSize));
+        return nullptr;
+    }
     return arrayBuffer;
 }
 

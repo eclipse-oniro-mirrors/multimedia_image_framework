@@ -60,7 +60,15 @@ void OstreamPackerStream::Flush()
 
 int64_t OstreamPackerStream::BytesWritten()
 {
-    return (outputStream_ != nullptr) ? static_cast<int64_t>(outputStream_->tellp()) : 0;
+    if (outputStream_ == nullptr) {
+        return 0;
+    }
+    std::streampos pos = outputStream_->tellp();
+    // tellp() returns pos_type(-1) when the stream is in a failed state. Do not let -1 flow into
+    // GetCurrentSize()/FinalizePacking(), where it would become SIZE_MAX or a bogus packed size.
+    bool invalidPos = (pos == static_cast<std::streampos>(-1));
+    CHECK_ERROR_RETURN_RET_LOG(invalidPos, 0, "tellp failed, stream is in a failed state.");
+    return static_cast<int64_t>(pos);
 }
 
 ImagePlugin::OutputStreamType OstreamPackerStream::GetType()

@@ -16,6 +16,7 @@
 #include "jpeg_decoder_yuv.h"
 
 #include <dlfcn.h>
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -175,7 +176,10 @@ uint32_t JpegDecoderYuv::GetJpegDecompressedYuvSize(uint32_t width, uint32_t hei
     if (width == 0 || height == 0) {
         return 0;
     }
-    uint32_t totalSizeForDecodeData = 0;
+    // tjPlaneSizeYUV returns unsigned long (64-bit on the target ABI). Accumulating into uint32_t silently
+    // truncated large YUV420/444 frames and made the caller allocate a much smaller buffer than the decoder
+    // later writes into.
+    uint64_t totalSizeForDecodeData = 0;
     for (int i = 0; i < YUVCOMPONENT_MAX - 1; i++) {
         if (subsample == TJSAMP_GRAY && i != YCOM) {
             break;
@@ -185,7 +189,14 @@ uint32_t JpegDecoderYuv::GetJpegDecompressedYuvSize(uint32_t width, uint32_t hei
             totalSizeForDecodeData += planesize;
         }
     }
-    return totalSizeForDecodeData;
+    constexpr uint64_t MAX_YUV_DECODE_BUFFER_SIZE = 600ULL * 1024 * 1024;
+    if (totalSizeForDecodeData == 0 || totalSizeForDecodeData > MAX_YUV_DECODE_BUFFER_SIZE ||
+        totalSizeForDecodeData > UINT32_MAX) {
+        IMAGE_LOGE("JpegDecoderYuv decompressed YUV size %{public}llu is out of range",
+            static_cast<unsigned long long>(totalSizeForDecodeData));
+        return 0;
+    }
+    return static_cast<uint32_t>(totalSizeForDecodeData);
 }
 
 void JpegDecoderYuv::InitYuvDataOutInfoTo420(uint32_t width, uint32_t height, YUVDataInfo &info, JpegYuvFmt fmt)
@@ -401,6 +412,8 @@ int JpegDecoderYuv::DoDecodeToYuvPlane(DecodeContext &context, tjhandle dehandle
     uint32_t width = outw;
     uint32_t height = outh;
     uint32_t totalSizeForDecodeData = GetJpegDecompressedYuvSize(width, height, jpegSubsamp);
+    CHECK_ERROR_RETURN_RET_LOG(totalSizeForDecodeData == 0, JpegYuvDecodeError_MemoryNotEnoughToSaveResult,
+        "JpegDecoderYuv decompressed YUV size is invalid");
     if (CanFastDecodeFrom420to420(width, height, totalSizeForDecodeData, jpegSubsamp)) {
         return DecodeFrom420To420(context, dehandle, width, height);
     }
@@ -427,7 +440,7 @@ int JpegDecoderYuv::DoDecodeToYuvPlane(DecodeContext &context, tjhandle dehandle
 int JpegDecoderYuv::DecodeFrom420To420(DecodeContext &context, tjhandle dehandle, uint32_t width, uint32_t height)
 {
     uint32_t outSize = JpegDecoderYuv::GetJpegDecompressedYuvSize(width, height, TJSAMP_420);
-    if (outSize != decodeParameter_.yuvBufferSize_) {
+    if (outSize == 0 || outSize != decodeParameter_.yuvBufferSize_) {
         IMAGE_LOGE("JpegDecoderYuv ConvertFrom4xx yuvBufferSize not correct");
         return JpegYuvDecodeError_MemoryNotEnoughToSaveResult;
     }

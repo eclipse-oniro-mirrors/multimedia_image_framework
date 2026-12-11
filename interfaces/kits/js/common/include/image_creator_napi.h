@@ -24,11 +24,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <variant>
+#include <atomic>
 
 #include "napi/native_api.h"
 #include "napi/native_node_api.h"
 #include "pixel_map.h"
 #include "image_creator.h"
+#include "image_log.h"
 #include "image_napi_utils.h"
 #include "image_source.h"
 #include "image_napi.h"
@@ -53,6 +55,8 @@ public:
     void NativeRelease();
     static napi_value CreateImageCreator(napi_env env, std::shared_ptr<ImageCreator> imageCreator);
     std::shared_ptr<ImageCreator> GetNativeImageCreator();
+    static void AddAsyncWork(ImageCreatorNapi* obj);
+    static void OnAsyncWorkDone(ImageCreatorNapi* obj);
 
 private:
     static napi_value Constructor(napi_env env, napi_callback_info info);
@@ -82,6 +86,8 @@ private:
 
     napi_env env_ = nullptr;
     std::shared_ptr<ImageCreator> imageCreator_;
+    std::atomic<uint32_t> asyncWorkCount_{0};
+    std::atomic<bool> pendingRelease_{false};
 };
 struct ImageCreatorAsyncContext {
     napi_env env = nullptr;
@@ -131,6 +137,21 @@ class ImageCreatorReleaseListener : public SurfaceBufferReleaseListener {
 public:
     ~ImageCreatorReleaseListener() override
     {
+        if (context != nullptr && context->env != nullptr && context->callbackRef != nullptr) {
+            // The listener may be destroyed on the buffer-release thread; napi_delete_reference must run on
+            // the JS thread, so hand the reference to the event loop. If the loop is already shutting down,
+            // the reference is leaked rather than touched from the wrong thread.
+            napi_env env = context->env;
+            napi_ref ref = context->callbackRef;
+            context->callbackRef = nullptr;
+            if (napi_send_event(env, [env, ref]() { napi_delete_reference(env, ref); }, napi_eprio_high) !=
+                napi_ok) {
+                IMAGE_LOGE("Failed to schedule callbackRef cleanup");
+            }
+        }
+        if (context != nullptr) {
+            ImageCreatorNapi::OnAsyncWorkDone(context->constructor_);
+        }
         context = nullptr;
         callBack = nullptr;
     }

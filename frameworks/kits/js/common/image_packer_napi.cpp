@@ -15,6 +15,7 @@
 
 #include "image_packer_napi.h"
 
+#include <new>
 #include "image_common.h"
 #include "image_log.h"
 #include "image_utils.h"
@@ -333,14 +334,23 @@ STATIC_EXEC_FUNC(Packing)
     int64_t packedSize = 0;
     auto context = static_cast<ImagePackerAsyncContext*>(data);
     IMAGE_LOGD("ImagePacker BufferSize %{public}" PRId64, context->resultBufferSize);
-    context->resultBuffer = std::make_unique<uint8_t[]>(
-        (context->resultBufferSize <= 0) ? getDefaultBufferSize(context) : context->resultBufferSize);
-    int32_t innerEncodeErrorCode = static_cast<int32_t>(
-        context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : ERR_IMAGE_ENCODE_FAILED);
+    constexpr int64_t MAX_PACK_BUFFER_SIZE = 1LL * 1024 * 1024 * 1024;
+    int64_t allocSize = (context->resultBufferSize <= 0) ? getDefaultBufferSize(context) : context->resultBufferSize;
+    if (allocSize <= 0 || allocSize > MAX_PACK_BUFFER_SIZE) {
+        BuildMsgOnError(context, false, "ImagePacker bufferSize exceeds the allowed maximum",
+            static_cast<int32_t>(ERR_IMAGE_TOO_LARGE));
+        return;
+    }
+    context->resultBuffer.reset(new (std::nothrow) uint8_t[static_cast<size_t>(allocSize)]);
     if (context->resultBuffer == nullptr) {
+        int32_t innerEncodeErrorCode = static_cast<int32_t>(
+            context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : ERR_IMAGE_ENCODE_FAILED);
         BuildMsgOnError(context, false, "ImagePacker buffer alloc error", innerEncodeErrorCode);
         return;
     }
+    context->resultBufferSize = allocSize;
+    int32_t innerEncodeErrorCode = static_cast<int32_t>(
+        context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : ERR_IMAGE_ENCODE_FAILED);
     auto startRes = context->rImagePacker->StartPacking(context->resultBuffer.get(),
         context->resultBufferSize, context->packOption);
     if (startRes != SUCCESS) {
@@ -708,7 +718,15 @@ static bool parsePackOptionOfFrameCout(napi_env env, napi_value root, ImagePacke
         return false;
     }
     uint32_t count = 0;
-    napi_get_value_uint32(env, tmpValue, &count);
+    napi_status status = napi_get_value_uint32(env, tmpValue, &count);
+    // frameCount drives a fill-up loop that can otherwise expand vectors to 2^32 entries.
+    constexpr uint32_t MAX_FRAME_COUNT = 10000;
+    bool invalidCount = status != napi_ok || count == 0 || count > MAX_FRAME_COUNT;
+    if (invalidCount) {
+        IMAGE_LOGE("Invalid frameCount: %{public}u", count);
+        context->frameCount = 0;
+        return false;
+    }
     context->frameCount = count;
     if (!handlePixelMapList(context)) {
         return false;
@@ -1112,8 +1130,9 @@ static std::shared_ptr<ImageSource> GetImageSourceFromNapi(napi_env env, napi_va
         IMAGE_LOGE("GetImageSourceFromNapi input is null");
         return nullptr;
     }
-    std::unique_ptr<ImageSourceNapi> imageSourceNapi = std::make_unique<ImageSourceNapi>();
-    napi_status status = napi_unwrap(env, value, reinterpret_cast<void**>(&imageSourceNapi));
+    ImageSourceNapi* imageSourceNapi = nullptr;
+    napi_status status = napi_unwrap_s(env, value, &ImageSourceNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&imageSourceNapi));
     if (!IMG_IS_OK(status)) {
         IMAGE_LOGE("GetImageSourceFromNapi napi unwrap failed");
         return nullptr;
@@ -1122,7 +1141,7 @@ static std::shared_ptr<ImageSource> GetImageSourceFromNapi(napi_env env, napi_va
         IMAGE_LOGE("GetImageSourceFromNapi imageSourceNapi is nullptr");
         return nullptr;
     }
-    return imageSourceNapi.release()->nativeImgSrc;
+    return imageSourceNapi->nativeImgSrc;
 }
 
 static void ParserPackingArguments(napi_env env,
@@ -1716,7 +1735,12 @@ STATIC_EXEC_FUNC(PackBinaryImageToTiffData)
         return;
     }
     uint32_t estimatedSize = static_cast<uint32_t>(imageDataSize) + TIFF_METADATA_MARGIN;
-    context->resultBuffer = std::make_unique<uint8_t[]>(estimatedSize);
+    context->resultBuffer.reset(new (std::nothrow) uint8_t[estimatedSize]);
+    if (context->resultBuffer == nullptr) {
+        context->status = ERROR;
+        BuildMsgOnError(context, false, "ImagePacker buffer alloc error", IMAGE_PACKER_INVALID_PARAMETER);
+        return;
+    }
     context->resultBufferSize = estimatedSize;
 
     uint32_t outputSize = static_cast<uint32_t>(estimatedSize);

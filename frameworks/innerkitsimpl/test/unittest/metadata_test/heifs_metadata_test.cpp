@@ -50,6 +50,41 @@ static std::unique_ptr<HeifsMetadata> ConstructHeifsMetadata(bool isNull)
     return metadata;
 }
 
+class InvalidHeifsMetadata : public HeifsMetadata {
+public:
+    void ClearProperties() { properties_.reset(); }
+    void AddExcessProperties()
+    {
+        constexpr int excessPropertyCount = 21;
+        for (int i = 0; i < excessPropertyCount; ++i) {
+            properties_->emplace(std::to_string(i), "value");
+        }
+    }
+};
+
+/**
+ * @tc.name: ClonePreservesDerivedTypeAndRejectsInvalidProperties
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifsMetadataTest, ClonePreservesDerivedTypeAndRejectsInvalidProperties, TestSize.Level3)
+{
+    HeifsMetadata metadata;
+    ASSERT_TRUE(metadata.SetValue(HEIFS_METADATA_KEY_DELAY_TIME, "40"));
+    auto clone = metadata.CloneMetadata();
+    ASSERT_NE(clone, nullptr);
+    EXPECT_EQ(clone->GetType(), MetadataType::HEIFS);
+    ASSERT_TRUE(clone->SetValue(HEIFS_METADATA_KEY_DELAY_TIME, "80"));
+    std::string value;
+    ASSERT_EQ(metadata.GetValue(HEIFS_METADATA_KEY_DELAY_TIME, value), SUCCESS);
+    EXPECT_EQ(value, "40");
+    InvalidHeifsMetadata invalid;
+    invalid.AddExcessProperties();
+    EXPECT_EQ(invalid.CloneMetadata(), nullptr);
+    invalid.ClearProperties();
+    EXPECT_EQ(invalid.CloneMetadata(), nullptr);
+}
+
 /**
  * @tc.name: GetBlobTest001
  * @tc.desc: Test GetBlob when metadata has properties and dst buffer is nullptr.

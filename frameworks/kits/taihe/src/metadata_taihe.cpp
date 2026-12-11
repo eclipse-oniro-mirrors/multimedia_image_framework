@@ -15,6 +15,7 @@
 
 #include "metadata_taihe.h"
 
+#include <new>
 #include "media_errors.h"
 #include "image_common.h"
 #include "image_log.h"
@@ -284,25 +285,27 @@ array<uint8_t> MetadataImpl::GetBlob()
     }
 
     auto arrayBufferSize = nativeMetadata_->GetBlobSize();
-    std::unique_ptr<uint8_t[]> arrayBuffer = std::make_unique<uint8_t[]>(arrayBufferSize);
-    uint32_t errorCode = OHOS::Media::ERROR;
-    if (arrayBuffer != nullptr) {
-        errorCode = nativeMetadata_->GetBlob(arrayBufferSize, arrayBuffer.get());
-    } else {
-        errorCode = OHOS::Media::ERR_MEDIA_MALLOC_FAILED;
+    constexpr uint32_t MAX_METADATA_BLOB_SIZE = 64 * 1024 * 1024;
+    if (arrayBufferSize == 0) {
+        return array<uint8_t>(0);
     }
-
+    if (arrayBufferSize > MAX_METADATA_BLOB_SIZE) {
+        ImageTaiheUtils::ThrowExceptionError(OHOS::Media::ERR_IMAGE_INVALID_PARAMETER, "Invalid blob size");
+        return array<uint8_t>(0);
+    }
+    std::unique_ptr<uint8_t[]> arrayBuffer;
+    arrayBuffer.reset(new (std::nothrow) uint8_t[arrayBufferSize]);
+    if (arrayBuffer == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(OHOS::Media::ERR_MEDIA_MALLOC_FAILED, "GetBlob malloc failed");
+        return array<uint8_t>(0);
+    }
+    uint32_t errorCode = nativeMetadata_->GetBlob(arrayBufferSize, arrayBuffer.get());
     if (errorCode != OHOS::Media::SUCCESS) {
         ImageTaiheUtils::ThrowExceptionError(errorCode, "GetBlob failed");
         return array<uint8_t>(0);
     }
-
-    uint8_t* rawBuffer = arrayBuffer.release();
-    array<uint8_t> result = ImageTaiheUtils::CreateTaiheArrayBuffer(rawBuffer, arrayBufferSize, true);
-    if (result.empty() && rawBuffer != nullptr) {
-        delete[] rawBuffer;
-    }
-    return result;
+    // taihe's move_data constructor copies elements into its own allocation; it does not adopt src.
+    return ImageTaiheUtils::CreateTaiheArrayBuffer(arrayBuffer.get(), arrayBufferSize, false);
 }
 
 void MetadataImpl::SetBlob(array_view<uint8_t> blob)
@@ -407,8 +410,14 @@ HeifsMetadata HeifsMetadataImpl::CloneHeifsMetadata()
         return make_holder<HeifsMetadataImpl, HeifsMetadata>();
     }
 
+    auto cloned = nativeMetadata_->CloneMetadata();
+    if (cloned == nullptr || cloned->GetType() != OHOS::Media::MetadataType::HEIFS) {
+        IMAGE_LOGE("%{public}s failed to clone HeifsMetadata.", __func__);
+        ImageTaiheUtils::ThrowExceptionError("Failed to clone HeifsMetadata.");
+        return make_holder<HeifsMetadataImpl, HeifsMetadata>();
+    }
     return make_holder<HeifsMetadataImpl, HeifsMetadata>(
-        std::static_pointer_cast<OHOS::Media::HeifsMetadata>(nativeMetadata_->CloneMetadata()));
+        std::static_pointer_cast<OHOS::Media::HeifsMetadata>(cloned));
 }
 // --- End of HeifsMetadata --- //
 

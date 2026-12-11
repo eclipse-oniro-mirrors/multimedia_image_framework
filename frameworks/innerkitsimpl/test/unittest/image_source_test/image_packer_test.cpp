@@ -117,6 +117,29 @@ public:
 };
 
 /**
+ * @tc.name: EncodingSkipsReleasedEncoderSlots
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(ImagePackerTest, EncodingSkipsReleasedEncoderSlots, TestSize.Level3)
+{
+    ImagePacker packer;
+    packer.encoders_.emplace_back(nullptr);
+    packer.encoders_.emplace_back(nullptr);
+    uint32_t calls = 0;
+    EXPECT_EQ(packer.DoEncodingFunc([&calls](AbsImageEncoder *) {
+        ++calls;
+        return SUCCESS;
+    }, false), ERR_IMAGE_DECODE_ABNORMAL);
+    EXPECT_EQ(calls, 0);
+    EXPECT_EQ(packer.DoEncodingFunc([&calls](AbsImageEncoder *) {
+        ++calls;
+        return SUCCESS;
+    }, true), ERR_IMAGE_DECODE_ABNORMAL);
+    EXPECT_EQ(calls, 0);
+}
+
+/**
  * @tc.name: StartPacking001
  * @tc.desc: test StartPacking
  * @tc.type: FUNC

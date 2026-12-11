@@ -28,6 +28,24 @@ public:
 };
 
 /**
+ * @tc.name: BytesWrittenRejectsFailedPosition
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(OstreamPackerStreamTest, BytesWrittenRejectsFailedPosition, TestSize.Level3)
+{
+    std::ostringstream output;
+    OstreamPackerStream stream(output);
+    EXPECT_EQ(stream.BytesWritten(), 0);
+    output << "abc";
+    EXPECT_EQ(stream.BytesWritten(), 3);
+    output.setstate(std::ios::failbit);
+    EXPECT_EQ(stream.BytesWritten(), 0);
+    stream.outputStream_ = nullptr;
+    EXPECT_EQ(stream.BytesWritten(), 0);
+}
+
+/**
  * @tc.name: Write001
  * @tc.desc: test Write method when buffer is nullptr or size is 0
  * @tc.type: FUNC
