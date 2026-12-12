@@ -1671,8 +1671,8 @@ std::vector<uint8_t> HdrJpegPackerHelper::SpliceUrnIntoJpeg(const sk_sp<SkData>&
 }
 
 // Write the base image together with the vivid/ISO/MPF APP segments that reference the gainmap.
-static uint32_t WriteBaseImageBlock(sk_sp<SkData>& baseImage, uint32_t offset, uint32_t gainmapSize,
-    sk_sp<SkData> depthImage, SkWStream& output)
+uint32_t HdrJpegPackerHelper::WriteBaseImageBlock(sk_sp<SkData>& baseImage, uint32_t offset,
+    uint32_t gainmapSize, sk_sp<SkData> depthImage, SkWStream& output)
 {
     std::vector<uint8_t> baseISOInfo = PackBaseISOMarker();
     uint32_t baseVividApp8Size = GetBaseVividMarkerSize();
@@ -1699,8 +1699,9 @@ static uint32_t WriteBaseImageBlock(sk_sp<SkData>& baseImage, uint32_t offset, u
 }
 
 // Write the gainmap image with its ISO/vivid/media-type APP segments.
-static uint32_t WriteGainmapImageBlock(sk_sp<SkData>& gainmapImage, const std::vector<uint8_t>& isoPack,
-    const std::vector<uint8_t>& vividPack, const std::vector<uint8_t>& mediaTypeInfo, SkWStream& output)
+uint32_t HdrJpegPackerHelper::WriteGainmapImageBlock(sk_sp<SkData>& gainmapImage,
+    const std::vector<uint8_t>& isoPack, const std::vector<uint8_t>& vividPack,
+    const std::vector<uint8_t>& mediaTypeInfo, SkWStream& output)
 {
     const uint8_t* gainmapBytes = reinterpret_cast<const uint8_t*>(gainmapImage->data());
     CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes, JPEG_MARKER_TAG_SIZE),
