@@ -34,7 +34,7 @@ public:
         uint8_t *buffer, const std::string &clBinPath);
     static bool ResolveAstcClBinPath(const std::string &prebuiltBinPath, const std::string &runtimeBinPath,
         std::string &clBinPath);
-    static bool TriggerAstcClBinWarmup(const std::string &clBinPath);
+    static bool TriggerAstcClBinWarmup(const std::string &clBinPath, int32_t blockDim);
 #endif
 #ifdef SUT_ENCODE_ENABLE
     static bool TryTextureSuperCompress(TextureEncodeOptions &param, uint8_t *astcBuffer, size_t astcBufferCapacity);
@@ -54,7 +54,7 @@ private:
 #ifdef ENABLE_ASTC_ENCODE_BASED_GPU
     static bool TryStartAstcClWarmup();
     static void FinishAstcClWarmup();
-    static void DoAstcClBinWarmup(const std::string &clBinPath);
+    static void DoAstcClBinWarmup(const std::string &clBinPath, int32_t blockDim);
 #endif
 private:
     DISALLOW_COPY_AND_MOVE(AstcCodec);

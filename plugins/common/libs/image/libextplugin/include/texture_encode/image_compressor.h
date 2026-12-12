@@ -59,20 +59,40 @@ struct ClAstcHandle {
     cl_command_queue queue = nullptr;
     cl_kernel kernel = nullptr;
     ClAstcObjEnc encObj;
+    int blockDim = 4;
 };
+
+/**
+ * Legacy overload kept for ABI compatibility. It only supports 4x4 blocks;
+ * use the blockDim overload for 6x6.
+ */
+CL_ASTC_SHARE_LIB_API CL_ASTC_STATUS AstcClCreate(ClAstcHandle **handle, const std::string &clBinPath);
 
 /**
  * Creates an ASTC OpenCL encoder handle.
  *
+ * blockDim must be 4 or 6, and selects the matching ASTC block kernel.
  * When handle is non-null, the output handle is set to nullptr on failure.
  */
-CL_ASTC_SHARE_LIB_API CL_ASTC_STATUS AstcClCreate(ClAstcHandle **handle, const std::string &clBinPath);
+CL_ASTC_SHARE_LIB_API CL_ASTC_STATUS AstcClCreate(ClAstcHandle **handle, const std::string &clBinPath,
+    int32_t blockDim);
 
 CL_ASTC_SHARE_LIB_API CL_ASTC_STATUS AstcClFillImage(ClAstcImageOption *imageIn, uint8_t *data,
     int32_t stride, int32_t width, int32_t height);
 
+/**
+ * Legacy overload kept for ABI compatibility. It does not take an output
+ * capacity and therefore cannot validate the destination buffer size.
+ */
 CL_ASTC_SHARE_LIB_API CL_ASTC_STATUS AstcClEncImage(ClAstcHandle *handle, const ClAstcImageOption *imageIn,
     uint8_t *buffer);
+
+/**
+ * Encodes one image into buffer. bufferCapacity must be at least the ASTC
+ * header size plus the ASTC block data size for the selected block dimension.
+ */
+CL_ASTC_SHARE_LIB_API CL_ASTC_STATUS AstcClEncImage(ClAstcHandle *handle, const ClAstcImageOption *imageIn,
+    uint8_t *buffer, size_t bufferCapacity);
 
 /**
  * Closes an ASTC OpenCL encoder handle.
