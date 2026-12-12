@@ -14,6 +14,7 @@
  */
 
 #include <memory.h>
+#include <new>
 #include "auxiliary_picture_napi.h"
 #include "media_errors.h"
 #include "image_log.h"
@@ -65,7 +66,7 @@ struct AuxiliaryPictureNapiAsyncContext {
     std::shared_ptr<PixelMap> rPixelmap;
     std::shared_ptr<Picture> rPicture;
     std::shared_ptr<AuxiliaryPicture> auxPicture;
-    void *arrayBuffer;
+    void *arrayBuffer = nullptr;
     size_t arrayBufferSize = 0;
     Size size;
     AuxiliaryPictureType type;
@@ -212,13 +213,18 @@ void AuxiliaryPictureNapi::Destructor(napi_env env, void *nativeObject, void *fi
     }
 }
 
-napi_value AuxiliaryPictureNapi::CreateAuxiliaryPicture(napi_env env, std::shared_ptr<AuxiliaryPicture> auxiliaryPic)
+static void EnsureAuxiliaryPictureConstructor(napi_env env)
 {
     if (AuxiliaryPictureNapi::GetConstructor() == nullptr) {
         napi_value exports = nullptr;
         napi_create_object(env, &exports);
         AuxiliaryPictureNapi::Init(env, exports);
     }
+}
+
+napi_value AuxiliaryPictureNapi::CreateAuxiliaryPicture(napi_env env, std::shared_ptr<AuxiliaryPicture> auxiliaryPic)
+{
+    EnsureAuxiliaryPictureConstructor(env);
 
     napi_value constructor = nullptr;
     napi_value result = nullptr;
@@ -317,11 +323,7 @@ static AuxiliaryPictureType ParseAuxiliaryPictureType(int32_t val)
 
 napi_value AuxiliaryPictureNapi::CreateAuxiliaryPicture(napi_env env, napi_callback_info info)
 {
-    if (AuxiliaryPictureNapi::GetConstructor() == nullptr) {
-        napi_value exports = nullptr;
-        napi_create_object(env, &exports);
-        AuxiliaryPictureNapi::Init(env, exports);
-    }
+    EnsureAuxiliaryPictureConstructor(env);
 
     napi_value result = nullptr;
     napi_get_undefined(env, &result);
@@ -341,13 +343,22 @@ napi_value AuxiliaryPictureNapi::CreateAuxiliaryPicture(napi_env env, napi_callb
     IMG_NAPI_CHECK_RET_D(argCount == NUM_3, ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
         "Invalid args count"), IMAGE_LOGE("Invalid args count %{public}zu", argCount));
 
-    if (!ParseBuffer(env, argValue[NUM_0], asyncContext)) {
-        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Fail to get arrayBuffer.");
-    }
+    CHECK_ERROR_RETURN_RET(!ParseBuffer(env, argValue[NUM_0], asyncContext),
+        ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Fail to get arrayBuffer."));
     
-    if (!ParseSize(env, argValue[NUM_1], asyncContext->size.width, asyncContext->size.height)) {
-        IMAGE_LOGE("Fail to get auxiliary picture size");
-        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Invalid args.");
+    CHECK_ERROR_RETURN_RET_LOG(!ParseSize(env, argValue[NUM_1], asyncContext->size.width, asyncContext->size.height),
+        ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Invalid args."),
+        "Fail to get auxiliary picture size");
+    // The synchronous helper feeds the JS ArrayBuffer straight into PixelMap::Create with the default BGRA
+    // source format. Validate the byte capacity here; PixelMap::CheckParams compares pixels with bytes and
+    // PixelsConvert only logs when the source is short.
+    constexpr int32_t bgraBytesPerPixel = 4;
+    uint64_t requiredSize = static_cast<uint64_t>(asyncContext->size.width) *
+        static_cast<uint64_t>(asyncContext->size.height) * bgraBytesPerPixel;
+    if (asyncContext->arrayBufferSize < requiredSize) {
+        IMAGE_LOGE("Buffer size mismatch, need:%{public}llu actual:%{public}zu",
+            static_cast<unsigned long long>(requiredSize), asyncContext->arrayBufferSize);
+        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Buffer size mismatch.");
     }
     status = napi_get_value_uint32(env, argValue[NUM_2], &auxiType);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to get auxiliary picture Type"));
@@ -614,7 +625,8 @@ napi_value AuxiliaryPictureNapi::SetMetadata(napi_env env, napi_callback_info in
     if (!CheckMetadataType(asyncContext.get())) {
         return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_METADATA, "Unsupported metadata");
     }
-    status = napi_unwrap(env, argValue[NUM_1], reinterpret_cast<void**>(&asyncContext->metadataNapi));
+    status = napi_unwrap_s(env, argValue[NUM_1], &MetadataNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->metadataNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->metadataNapi), ImageNapiUtils::ThrowExceptionError(env,
         IMAGE_BAD_PARAMETER, "Fail to unwrap MetadataNapi."), IMAGE_LOGE("Fail to unwrap MetadataNapi"));
     asyncContext->imageMetadata = asyncContext->metadataNapi->GetNativeMetadata();
@@ -1007,8 +1019,17 @@ napi_value AuxiliaryPictureNapi::ReadPixelsToBuffer(napi_env env, napi_callback_
         [](napi_env env, void *data) {
             auto context = static_cast<AuxiliaryPictureNapiAsyncContext*>(data);
             AuxiliaryPictureInfo info = context->rAuxiliaryPicture->GetAuxiliaryPictureInfo();
-            context->arrayBufferSize = info.size.width * info.size.height * ImageUtils::GetPixelBytes(info.pixelFormat);
-            context->arrayBuffer = new uint8_t[context->arrayBufferSize];
+            int32_t pixelBytes = ImageUtils::GetPixelBytes(info.pixelFormat);
+            bool invalidSize = pixelBytes <= 0 ||
+                ImageUtils::CheckMulOverflow(info.size.height, info.size.width, pixelBytes);
+            if (invalidSize) {
+                context->status = ERR_IMAGE_INVALID_PARAMETER;
+                return;
+            }
+            uint64_t dstSize = static_cast<uint64_t>(info.size.height) * info.size.width *
+                static_cast<uint64_t>(pixelBytes);
+            context->arrayBufferSize = static_cast<size_t>(dstSize);
+            context->arrayBuffer = new (std::nothrow) uint8_t[context->arrayBufferSize];
             if (context->arrayBuffer != nullptr) {
                 context->status = context->rAuxiliaryPicture->ReadPixels(
                     context->arrayBufferSize, static_cast<uint8_t*>(context->arrayBuffer));
@@ -1182,11 +1203,7 @@ static void UnwrapContextForCreateAuxiliaryPicture(napi_env env, napi_value argV
 napi_value AuxiliaryPictureNapi::CreateAuxiliaryPictureUsingAllocator(napi_env env, napi_callback_info info)
 {
     IMAGE_LOGD("CreateAuxiliaryPictureUsingAllocator IN");
-    if (AuxiliaryPictureNapi::GetConstructor() == nullptr) {
-        napi_value exports = nullptr;
-        napi_create_object(env, &exports);
-        AuxiliaryPictureNapi::Init(env, exports);
-    }
+    EnsureAuxiliaryPictureConstructor(env);
     napi_value result = nullptr;
     napi_get_undefined(env, &result);
 
@@ -1210,13 +1227,16 @@ napi_value AuxiliaryPictureNapi::CreateAuxiliaryPictureUsingAllocator(napi_env e
     
     if (asyncContext->allocatorType != AllocatorType::DMA_ALLOC
         && asyncContext->auxiliaryPictureInfo.auxiliaryPictureType == AuxiliaryPictureType::GAINMAP) {
-        ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_MEMORY_FORMAT, "Unsupport allocator type.");
+        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_MEMORY_FORMAT, "Unsupport allocator type.");
     }
-    uint32_t dstLength = asyncContext->auxiliaryPictureInfo.size.height *
-        asyncContext->auxiliaryPictureInfo.size.width *
-        ImageUtils::GetPixelBytes(asyncContext->auxiliaryPictureInfo.pixelFormat);
+    int32_t pixelBytes = ImageUtils::GetPixelBytes(asyncContext->auxiliaryPictureInfo.pixelFormat);
+    bool invalidPixelBytes = pixelBytes <= 0;
+    CHECK_ERROR_RETURN_RET_LOG(invalidPixelBytes, ImageNapiUtils::ThrowExceptionError(env,
+        IMAGE_BAD_PARAMETER, "Unsupported pixel format."), "invalid pixel bytes");
+    uint64_t dstLength = static_cast<uint64_t>(asyncContext->auxiliaryPictureInfo.size.height) *
+        asyncContext->auxiliaryPictureInfo.size.width * static_cast<uint64_t>(pixelBytes);
     if (asyncContext->arrayBufferSize != 0 && dstLength > asyncContext->arrayBufferSize) {
-        ImageNapiUtils::ThrowExceptionError(env, IMAGE_INVALID_PARAMETER, "Parameter error.");
+        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_INVALID_PARAMETER, "Parameter error.");
     }
     if (asyncContext->auxiliaryPictureInfo.rowStride <= asyncContext->auxiliaryPictureInfo.size.width *
         ImageUtils::GetPixelBytes(asyncContext->auxiliaryPictureInfo.pixelFormat)) {

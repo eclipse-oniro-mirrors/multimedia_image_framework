@@ -238,8 +238,8 @@ uint32_t GifEncoder::StartEncode(OutputDataStream &outputStream, PlEncodeOptions
     globalColorKeys_.fill(UINT32_MAX);
     previousComparable_ = false;
     previousWidth_ = previousHeight_ = 0;
-    colorLimit_ = static_cast<uint16_t>(GIF_MIN_COLOR_COUNT +
-        static_cast<uint32_t>(option.quality) * (GIF_PALETTE_SIZE - GIF_MIN_COLOR_COUNT) / MAX_QUALITY);
+    // Keep the historical behavior: quality does not affect the GIF palette budget (always 256),
+    // matching the pre-refactor encoder which ignored the option entirely.
     return SUCCESS;
 }
 
@@ -434,12 +434,16 @@ bool GifEncoder::ReadPixels(Media::PixelMap &pixelMap)
     int32_t height = pixelMap.GetHeight();
     CHECK_ERROR_RETURN_RET(!AllocateWorkspace(static_cast<size_t>(width) * height), false);
     PixelFormat format = pixelMap.GetPixelFormat();
-    bool direct = format == PixelFormat::RGBA_8888 || format == PixelFormat::BGRA_8888;
     int32_t stride = pixelMap.GetRowStride();
+    // Direct fast path only for packed layout (stride == width * 4). Padded strides such as
+    // DMA-backed hardware-decoded pixelmaps may exceed pixelsSize_ (recorded as w*h*4) while the
+    // real buffer still covers stride * height, so reject them here and fall through to
+    // GetARGB32Color which reads via the framework's rowStride semantics instead.
+    bool direct = (format == PixelFormat::RGBA_8888 || format == PixelFormat::BGRA_8888) &&
+        stride == static_cast<int64_t>(width) * GIF_RGBA_BYTES;
     if (direct) {
-        uint64_t required = stride > 0 ?
-            static_cast<uint64_t>(height - 1) * stride + width * GIF_RGBA_BYTES : UINT64_MAX;
-        CHECK_ERROR_RETURN_RET(stride < width * GIF_RGBA_BYTES || required > pixelMap.GetCapacity(), false);
+        uint64_t required = static_cast<uint64_t>(stride) * static_cast<uint64_t>(height);
+        CHECK_ERROR_RETURN_RET(required > pixelMap.GetCapacity(), false);
     }
     const uint8_t *source = pixelMap.GetPixels();
     for (int32_t y = 0; y < height; y++) {

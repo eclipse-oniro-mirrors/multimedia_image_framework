@@ -69,8 +69,12 @@ static inline uint32_t EndianReadUint32(const uint8_t* bytes, uint32_t offset, u
 {
     CHECK_ERROR_RETURN_RET(bytes == nullptr, 0);
     CHECK_ERROR_RETURN_RET(offset + UINT32_BYTE_SIZE > size, 0);
-    return (bytes[offset] << MOVE_BITS_24) | (bytes[offset + BYTE_OFFSET_1] << MOVE_BITS_16) |
-        (bytes[offset + BYTE_OFFSET_2] << MOVE_BITS_8) | (bytes[offset + BYTE_OFFSET_3]);
+    // Cast to uint32_t before shifting: promoting uint8_t to int and shifting by 24 is undefined
+    // behaviour when the first byte is >= 0x80 (UBSan abort on hardened builds).
+    return (static_cast<uint32_t>(bytes[offset]) << MOVE_BITS_24) |
+        (static_cast<uint32_t>(bytes[offset + BYTE_OFFSET_1]) << MOVE_BITS_16) |
+        (static_cast<uint32_t>(bytes[offset + BYTE_OFFSET_2]) << MOVE_BITS_8) |
+        static_cast<uint32_t>(bytes[offset + BYTE_OFFSET_3]);
 }
 
 bool Cr3FormatAgent::CheckFormat(const void *headerData, uint32_t dataSize)

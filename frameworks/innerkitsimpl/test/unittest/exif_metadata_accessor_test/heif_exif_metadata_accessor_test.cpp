@@ -16,6 +16,7 @@
 #define private public
 #define protected public
 
+#include "heif_parser.h"
 #include <gtest/gtest.h>
 #include <memory>
 
@@ -61,6 +62,20 @@ std::string HeifExifMetadataAccessorTest::GetProperty(const std::shared_ptr<Exif
     std::string value;
     metadata->GetValue(key, value);
     return value;
+}
+
+/**
+ * @tc.name: ExifItemLookupRejectsMissingPrimaryImage
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifExifMetadataAccessorTest, ExifItemLookupRejectsMissingPrimaryImage, TestSize.Level3)
+{
+    std::shared_ptr<MetadataStream> stream = std::make_shared<BufferMetadataStream>();
+    HeifExifMetadataAccessor accessor(stream);
+    auto parser = std::make_shared<OHOS::ImagePlugin::HeifParser>();
+    OHOS::ImagePlugin::heif_item_id itemId = 0;
+    EXPECT_FALSE(accessor.GetExifItemIdByHeifParser(parser, itemId));
 }
 
 /**

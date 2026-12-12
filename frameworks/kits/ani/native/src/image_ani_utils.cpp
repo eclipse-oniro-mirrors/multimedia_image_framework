@@ -241,7 +241,7 @@ ani_object ImageAniUtils::CreateImageInfoValueFromNative(ani_env* env, const Ima
         return nullptr;
     }
     if (ANI_OK != env->Object_CallMethodByName_Void(imageInfoValue, Builder::BuildSetterName("stride").c_str(), "i:",
-        static_cast<ani_int>(imgInfo.size.height))) {
+        static_cast<ani_int>((pixelmap != nullptr) ? pixelmap->GetRowBytes() : 0))) {
         IMAGE_LOGE("Object_CallMethodByName_Void stride failed");
         return nullptr;
     }
@@ -285,12 +285,13 @@ ani_object ImageAniUtils::CreateAniPixelMap(ani_env* env, std::unique_ptr<PixelM
         IMAGE_LOGE("Not found <ctor>");
         return nullptr;
     }
-    ani_object aniValue;
-    PixelMapAni* rawPtr = pPixelMapAni.release();
+    ani_object aniValue = nullptr;
+    PixelMapAni* rawPtr = pPixelMapAni.get();
     if (ANI_OK != env->Object_New(cls, ctor, &aniValue, reinterpret_cast<ani_long>(rawPtr))) {
         IMAGE_LOGE("New Context Fail");
-        delete rawPtr;
+        return nullptr;
     }
+    pPixelMapAni.release();
     return aniValue;
 }
 
@@ -309,12 +310,13 @@ ani_object ImageAniUtils::CreateAniImageSource(ani_env* env, std::unique_ptr<Ima
         return nullptr;
     }
 
-    ani_object aniValue;
-    ImageSourceAni* rawPtr = pImageSourceAni.release();
+    ani_object aniValue = nullptr;
+    ImageSourceAni* rawPtr = pImageSourceAni.get();
     if (ANI_OK != env->Object_New(cls, ctor, &aniValue, reinterpret_cast<ani_long>(rawPtr))) {
         IMAGE_LOGE("New Context Fail");
-        delete rawPtr;
+        return nullptr;
     }
+    pImageSourceAni.release();
     return aniValue;
 }
 
@@ -331,12 +333,13 @@ ani_object ImageAniUtils::CreateAniPicture(ani_env* env, std::unique_ptr<Picture
         IMAGE_LOGE("Not found <ctor>");
         return nullptr;
     }
-    ani_object aniValue;
-    PictureAni* rawPtr = pPictureAni.release();
+    ani_object aniValue = nullptr;
+    PictureAni* rawPtr = pPictureAni.get();
     if (ANI_OK != env->Object_New(cls, ctor, &aniValue, reinterpret_cast<ani_long>(rawPtr))) {
         IMAGE_LOGE("New Context Fail");
-        delete rawPtr;
+        return nullptr;
     }
+    pPictureAni.release();
     return aniValue;
 }
 

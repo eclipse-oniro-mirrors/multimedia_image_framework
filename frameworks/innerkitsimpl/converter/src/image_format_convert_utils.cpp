@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <new>
 #include "hilog/log.h"
 #include "image_log.h"
 #include "image_utils.h"
@@ -134,6 +135,8 @@ static bool SoftDecode(const SrcConvertParam &srcParam, const DestConvertParam &
     AVFrame *dstFrame = av_frame_alloc();
     if (srcFrame == nullptr || dstFrame == nullptr) {
         IMAGE_LOGE("FFMpeg: av_frame_alloc failed!");
+        av_frame_free(&srcFrame);
+        av_frame_free(&dstFrame);
         sws_freeContext(swsContext);
         return false;
     }
@@ -158,6 +161,13 @@ static bool SoftDecode(const SrcConvertParam &srcParam, const DestConvertParam &
 
 static bool NV12P010ToNV21P010SoftDecode(const uint8_t *srcBuffer, const YUVDataInfo &yDInfo, uint8_t *destBuffer)
 {
+    // The write loop below is bounded by uvOffset/2, while the caller sizes the buffer from
+    // uvOffset + uvStride*uvHeight. Reject inconsistent metadata before writing past the allocation.
+    uint64_t uvSamples = static_cast<uint64_t>(yDInfo.uvStride) * yDInfo.uvHeight;
+    bool invalidUvInfo = uvSamples < static_cast<uint64_t>(yDInfo.uvOffset) / TWO_SLICES;
+    CHECK_ERROR_RETURN_RET_LOG(invalidUvInfo, false,
+        "uv plane size (%{public}llu) is smaller than the swap loop bound",
+        static_cast<unsigned long long>(uvSamples));
     const uint16_t *src = reinterpret_cast<const uint16_t *>(srcBuffer);
     uint16_t *dst = reinterpret_cast<uint16_t *>(destBuffer);
     const uint16_t *src_uv = src + yDInfo.uvOffset;
@@ -298,6 +308,21 @@ static bool YuvP010ToRGBParam(const YUVDataInfo &yDInfo, SrcConvertParam &srcPar
     return true;
 }
 
+static bool CheckP010IntermediateBudget(const YUVDataInfo &yDInfo)
+{
+    bool cond = ImageUtils::CheckMulOverflow<uint32_t>(yDInfo.yWidth, yDInfo.yHeight, STRIDES_PER_PLANE);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "P010 intermediate buffer size overflow");
+    size_t nestedSize = static_cast<size_t>(yDInfo.yWidth) * yDInfo.yHeight * STRIDES_PER_PLANE;
+    uint64_t outerSamples = static_cast<uint64_t>(yDInfo.uvOffset) +
+        static_cast<uint64_t>(yDInfo.uvStride) * yDInfo.uvHeight;
+    bool tooLarge = outerSamples > PIXEL_MAP_MAX_RAM_SIZE / TWO_SLICES || nestedSize > PIXEL_MAP_MAX_RAM_SIZE ||
+        outerSamples > (PIXEL_MAP_MAX_RAM_SIZE - nestedSize) / TWO_SLICES;
+    CHECK_ERROR_RETURN_RET_LOG(tooLarge, false,
+        "P010 conversion intermediate buffers exceed the heap budget, samples:%{public}llu inner:%{public}zu",
+        static_cast<unsigned long long>(outerSamples), nestedSize);
+    return true;
+}
+
 static bool YuvP010ToRGB10(const uint8_t *srcBuffer, const YUVDataInfo &yDInfo, PixelFormat srcFormat,
     DestConvertInfo &destInfo, PixelFormat dstFormat)
 {
@@ -315,23 +340,24 @@ static bool YuvP010ToRGB10(const uint8_t *srcBuffer, const YUVDataInfo &yDInfo, 
         return false;
     }
     if (srcParam.format == PixelFormat::YCRCB_P010) {
+        CHECK_ERROR_RETURN_RET(!CheckP010IntermediateBudget(yDInfo), false);
         size_t midBufferSize = (static_cast<size_t>(yDInfo.uvOffset) +
             static_cast<size_t>(yDInfo.uvStride) * yDInfo.uvHeight) * TWO_SLICES;
-        if (midBufferSize == 0 || midBufferSize > PIXEL_MAP_MAX_RAM_SIZE) {
-            IMAGE_LOGE("Invalid destination buffer size is 0!");
+        CHECK_ERROR_RETURN_RET_LOG(midBufferSize == 0 || midBufferSize > PIXEL_MAP_MAX_RAM_SIZE, false,
+            "Invalid destination buffer size is 0!");
+        uint8_t *midBuffer = new(std::nothrow) uint8_t[midBufferSize]();
+        CHECK_ERROR_RETURN_RET_LOG(midBuffer == nullptr, false, "Apply space for dest buffer failed!");
+        if (!NV12P010ToNV21P010SoftDecode(srcParam.slice[0], yDInfo, midBuffer)) {
+            IMAGE_LOGE("NV12P010 to NV21P010 swap failed");
+            delete[] midBuffer;
             return false;
         }
-        uint8_t *midBuffer = nullptr;
-        midBuffer = new(std::nothrow) uint8_t[midBufferSize]();
-        if (midBuffer == nullptr) {
-            IMAGE_LOGE("Apply space for dest buffer failed!");
-            return false;
-        }
-        NV12P010ToNV21P010SoftDecode(srcParam.slice[0], yDInfo, midBuffer);
         SrcConvertParam midParam = {yDInfo.yWidth, yDInfo.yHeight};
         midParam.format = srcFormat;
         midParam.buffer = midBuffer;
-        midParam.slice[0] = midParam.buffer + yDInfo.yOffset;
+        // The swap helper copied the source Y plane (already advanced by yOffset) to midBuffer offset 0, so
+        // the converted buffer has no leading yOffset prefix.
+        midParam.slice[0] = midParam.buffer;
         midParam.slice[1] = midParam.buffer + yDInfo.uvOffset * TWO_SLICES;
         midParam.stride[0] = static_cast<int>(yDInfo.yStride) * TWO_SLICES;
         midParam.stride[1] = static_cast<int>(yDInfo.uvStride) * TWO_SLICES;
@@ -380,16 +406,17 @@ static bool SwapNV21P010(DestConvertInfo &destInfo)
     size_t uvPlaneHeight = (static_cast<size_t>(destInfo.height) + 1) / TWO_SLICES;
     size_t midBufferSize = (static_cast<size_t>(destInfo.yStride) * destInfo.height +
                             static_cast<size_t>(destInfo.uvStride) * uvPlaneHeight) * TWO_SLICES;
-    if (midBufferSize == 0 || midBufferSize > PIXEL_MAP_MAX_RAM_SIZE) {
-        IMAGE_LOGE("Invalid destination buffer size calculation!");
+    CHECK_ERROR_RETURN_RET_LOG(midBufferSize == 0 || midBufferSize > PIXEL_MAP_MAX_RAM_SIZE, false,
+        "Invalid destination buffer size calculation!");
+    if (destInfo.buffer == nullptr ||
+        (destInfo.allocType != AllocatorType::DMA_ALLOC && destInfo.bufferSize < midBufferSize)) {
+        IMAGE_LOGE("Destination buffer is too small, need:%{public}zu actual:%{public}u",
+            midBufferSize, destInfo.bufferSize);
         return false;
     }
     uint8_t *midBuffer = nullptr;
     midBuffer = new(std::nothrow) uint8_t[midBufferSize]();
-    if (midBuffer == nullptr) {
-        IMAGE_LOGE("apply space for dest buffer failed!");
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(midBuffer == nullptr, false, "apply space for dest buffer failed!");
 
     if (memcpy_s(midBuffer, midBufferSize, destInfo.buffer, midBufferSize) != 0) {
         IMAGE_LOGE("Failed to copy memory for YCRCB!");
@@ -423,11 +450,9 @@ static bool SwapNV21P010(DestConvertInfo &destInfo)
     bool result = NV12P010ToNV21P010SoftDecode(midParam, destParam);
     if (!result) {
         IMAGE_LOGE("NV12P010ToNV21P010 failed!");
-        delete[] midBuffer;
-        return false;
     }
     delete[] midBuffer;
-    return true;
+    return result;
 }
 
 static bool RGBToYuvP010(const uint8_t *srcBuffer, const RGBDataInfo &rgbInfo, PixelFormat srcFormat,
@@ -530,26 +555,31 @@ static bool RGBA1010102ToP010SoftDecode(const RGBDataInfo &rgbInfo, SrcConvertPa
         IMAGE_LOGE("Invalid destination buffer size is 0!");
         return false;
     }
-    std::unique_ptr<uint8_t[]> srcBuffer = std::make_unique<uint8_t[]>(midBufferSize);
+    std::unique_ptr<uint8_t[]> srcBuffer;
+    srcBuffer.reset(new (std::nothrow) uint8_t[midBufferSize]);
+    CHECK_ERROR_RETURN_RET_LOG((srcBuffer == nullptr), false, "Apply space for dest buffer failed!");
     uint8_t* midBuffer = srcBuffer.get();
-    CHECK_ERROR_RETURN_RET_LOG((midBuffer == nullptr), false, "Apply space for dest buffer failed!");
 
     Convert10bitInfo convertInfo;
     convertInfo.srcPixelFormat = PixelFormat::RGBA_1010102;
     convertInfo.srcBytes = static_cast<uint32_t>(srcParam.stride[0]);
     convertInfo.dstPixelFormat = PixelFormat::RGBA_U16;
     convertInfo.dstBytes = rgbInfo.width * STRIDES_PER_PLANE;
-    if (!RGBAConvert(rgbInfo, srcParam.slice[0], midBuffer, convertInfo)) {
-        IMAGE_LOGE("RGBA1010102ToRGB888: pixel convert in adapter failed.");
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(!RGBAConvert(rgbInfo, srcParam.slice[0], midBuffer, convertInfo), false,
+        "RGBA1010102ToRGB888: pixel convert in adapter failed.");
     RGBDataInfo copyRgbInfo = rgbInfo;
     if (!ImageUtils::GetAlignedNumber(copyRgbInfo.width, EVEN_ODD_DIVISOR) ||
         !ImageUtils::GetAlignedNumber(copyRgbInfo.height, EVEN_ODD_DIVISOR)) {
         return false;
     }
     size_t copySrcLen = static_cast<size_t>(copyRgbInfo.width) * copyRgbInfo.height * STRIDES_PER_PLANE;
-    std::unique_ptr<uint8_t[]> copySrcBuffer = std::make_unique<uint8_t[]>(copySrcLen);
+    bool overBudget = copySrcLen > PIXEL_MAP_MAX_RAM_SIZE ||
+        midBufferSize > PIXEL_MAP_MAX_RAM_SIZE - copySrcLen;
+    CHECK_ERROR_RETURN_RET_LOG(overBudget, false,
+        "RGBA1010102ToP010 intermediate buffers exceed the heap budget, mid:%{public}zu copy:%{public}zu",
+        midBufferSize, copySrcLen);
+    std::unique_ptr<uint8_t[]> copySrcBuffer;
+    copySrcBuffer.reset(new (std::nothrow) uint8_t[copySrcLen]);
     CHECK_ERROR_RETURN_RET_LOG((copySrcBuffer == nullptr), false, "[RGBAToP010]Convert: alloc memory failed!");
     uint8_t* copySrcPixels = copySrcBuffer.get();
     memset_s(copySrcPixels, copySrcLen, 0, copySrcLen);
@@ -560,14 +590,9 @@ static bool RGBA1010102ToP010SoftDecode(const RGBDataInfo &rgbInfo, SrcConvertPa
     midParam.buffer = copySrcPixels;
     midParam.slice[0] = midParam.buffer;
     midParam.stride[0] = static_cast<int>(rgbInfo.width * STRIDES_PER_PLANE);
-    if (!SoftDecode(midParam, destParam)) {
-        IMAGE_LOGE("RGB manual conversion to YUV failed!");
-        return false;
-    }
-    if ((destInfo.format == PixelFormat::YCRCB_P010) && (!SwapNV21P010(destInfo))) {
-        IMAGE_LOGE("SwapNV21P010 failed!");
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(!SoftDecode(midParam, destParam), false, "RGB manual conversion to YUV failed!");
+    CHECK_ERROR_RETURN_RET_LOG((destInfo.format == PixelFormat::YCRCB_P010) && !SwapNV21P010(destInfo), false,
+        "SwapNV21P010 failed!");
     return true;
 }
 
@@ -767,23 +792,24 @@ static bool YuvP010ToYuv(const uint8_t *srcBuffer, const YUVDataInfo &yDInfo, Pi
         return false;
     }
     if (srcParam.format == PixelFormat::YCRCB_P010) {
+        CHECK_ERROR_RETURN_RET(!CheckP010IntermediateBudget(yDInfo), false);
         size_t midBufferSize = (static_cast<size_t>(yDInfo.uvOffset) +
             static_cast<size_t>(yDInfo.uvStride) * yDInfo.uvHeight) * TWO_SLICES;
-        if (midBufferSize == 0 || midBufferSize > PIXEL_MAP_MAX_RAM_SIZE) {
-            IMAGE_LOGE("Invalid destination buffer size is 0!");
+        CHECK_ERROR_RETURN_RET_LOG(midBufferSize == 0 || midBufferSize > PIXEL_MAP_MAX_RAM_SIZE, false,
+            "Invalid destination buffer size is 0!");
+        uint8_t *midBuffer = new(std::nothrow) uint8_t[midBufferSize]();
+        CHECK_ERROR_RETURN_RET_LOG(midBuffer == nullptr, false, "Apply space for dest buffer failed!");
+        if (!NV12P010ToNV21P010SoftDecode(srcParam.slice[0], yDInfo, midBuffer)) {
+            IMAGE_LOGE("NV12P010 to NV21P010 swap failed");
+            delete[] midBuffer;
             return false;
         }
-        uint8_t *midBuffer = nullptr;
-        midBuffer = new(std::nothrow) uint8_t[midBufferSize]();
-        if (midBuffer == nullptr) {
-            IMAGE_LOGE("Apply space for dest buffer failed!");
-            return false;
-        }
-        NV12P010ToNV21P010SoftDecode(srcParam.slice[0], yDInfo, midBuffer);
         SrcConvertParam midParam = {yDInfo.yWidth, yDInfo.yHeight};
         midParam.format = srcFormat;
         midParam.buffer = midBuffer;
-        midParam.slice[0] = midParam.buffer + yDInfo.yOffset;
+        // The swap helper copied the source Y plane (already advanced by yOffset) to midBuffer offset 0, so
+        // the converted buffer has no leading yOffset prefix.
+        midParam.slice[0] = midParam.buffer;
         midParam.slice[1] = midParam.buffer + yDInfo.uvOffset * TWO_SLICES;
         midParam.stride[0] = static_cast<int>(yDInfo.yStride) * TWO_SLICES;
         midParam.stride[1] = static_cast<int>(yDInfo.uvStride) * TWO_SLICES;
@@ -878,23 +904,24 @@ static bool YuvP010ToRGB(const uint8_t *srcBuffer, const YUVDataInfo &yDInfo, Pi
         return false;
     }
     if (srcParam.format == PixelFormat::YCRCB_P010) {
+        CHECK_ERROR_RETURN_RET(!CheckP010IntermediateBudget(yDInfo), false);
         size_t midBufferSize = (static_cast<size_t>(yDInfo.uvOffset) +
             static_cast<size_t>(yDInfo.uvStride) * yDInfo.uvHeight) * TWO_SLICES;
-        if (midBufferSize == 0 || midBufferSize > PIXEL_MAP_MAX_RAM_SIZE) {
-            IMAGE_LOGE("Invalid destination buffer size is 0!");
+        CHECK_ERROR_RETURN_RET_LOG(midBufferSize == 0 || midBufferSize > PIXEL_MAP_MAX_RAM_SIZE, false,
+            "Invalid destination buffer size is 0!");
+        uint8_t *midBuffer = new(std::nothrow) uint8_t[midBufferSize]();
+        CHECK_ERROR_RETURN_RET_LOG(midBuffer == nullptr, false, "Apply space for dest buffer failed!");
+        if (!NV12P010ToNV21P010SoftDecode(srcParam.slice[0], yDInfo, midBuffer)) {
+            IMAGE_LOGE("NV12P010 to NV21P010 swap failed");
+            delete[] midBuffer;
             return false;
         }
-        uint8_t *midBuffer = nullptr;
-        midBuffer = new(std::nothrow) uint8_t[midBufferSize]();
-        if (midBuffer == nullptr) {
-            IMAGE_LOGE("Apply space for dest buffer failed!");
-            return false;
-        }
-        NV12P010ToNV21P010SoftDecode(srcParam.slice[0], yDInfo, midBuffer);
         SrcConvertParam midParam = {yDInfo.yWidth, yDInfo.yHeight};
         midParam.format = srcFormat;
         midParam.buffer = midBuffer;
-        midParam.slice[0] = midParam.buffer + yDInfo.yOffset;
+        // The swap helper copied the source Y plane (already advanced by yOffset) to midBuffer offset 0, so
+        // the converted buffer has no leading yOffset prefix.
+        midParam.slice[0] = midParam.buffer;
         midParam.slice[1] = midParam.buffer + yDInfo.uvOffset * TWO_SLICES;
         midParam.stride[0] = static_cast<int>(yDInfo.yStride) * TWO_SLICES;
         midParam.stride[1] = static_cast<int>(yDInfo.uvStride) * TWO_SLICES;
@@ -1217,7 +1244,7 @@ bool ImageFormatConvertUtils::AlignBufferCore(const Size& srcBufferSize, PixelFo
         return false;
     }
 
-    copySrcBuffer = std::make_unique<uint8_t[]>(copyBufferLen);
+    copySrcBuffer.reset(new (std::nothrow) uint8_t[copyBufferLen]);
     if (copySrcBuffer == nullptr || EOK != memcpy_s(copySrcBuffer.get(), copyBufferLen, srcBuffer, srcBufferLen)) {
         IMAGE_LOGE("alloc memory or memcpy_s failed!");
         return false;
@@ -1230,6 +1257,9 @@ bool ImageFormatConvertUtils::AlignSrcBuffer(const YUVDataInfo& yDInfo, PixelFor
                                              const uint8_t* srcBuffer, SrcConvertParam& srcParam,
                                              std::unique_ptr<uint8_t[]>& copySrcBuffer)
 {
+    // yStride is a caller-provided field (public innerkits ConvertDataInfo path); dividing by zero would
+    // raise SIGFPE before AlignBufferCore can validate the derived size.
+    CHECK_ERROR_RETURN_RET_LOG(yDInfo.yStride == 0, false, "invalid yStride: 0");
     int32_t yPlaneHeight = static_cast<int32_t>(yDInfo.uvOffset / yDInfo.yStride);
     Size srcBufferSize = {static_cast<int32_t>(yDInfo.yStride), yPlaneHeight};
     return AlignBufferCore(srcBufferSize, srcFormat, srcBuffer, srcParam, copySrcBuffer);

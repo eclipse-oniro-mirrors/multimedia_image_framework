@@ -109,6 +109,43 @@ public:
 };
 
 /**
+ * @tc.name: MovieBoxesRejectSuppressedInvalidChild
+ * @tc.desc: A malformed CLLI child is suppressed by MakeFromReader and must not enter the entry list.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, MovieBoxesRejectSuppressedInvalidChild, TestSize.Level3)
+{
+    const uint8_t data[] = {0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 8, 'c', 'l', 'l', 'i'};
+    auto stream = std::make_shared<HeifBufferInputStream>(data, sizeof(data), true);
+    HeifStreamReader drefReader(stream, 0, sizeof(data));
+    HeifDrefBox dref;
+    EXPECT_EQ(dref.ParseContent(drefReader), heif_error_invalid_dref);
+    EXPECT_TRUE(dref.entries_.empty());
+    auto secondStream = std::make_shared<HeifBufferInputStream>(data, sizeof(data), true);
+    HeifStreamReader stsdReader(secondStream, 0, sizeof(data));
+    HeifStsdBox stsd;
+    EXPECT_EQ(stsd.ParseContent(stsdReader), heif_error_invalid_stsd);
+    EXPECT_TRUE(stsd.entries_.empty());
+}
+
+/**
+ * @tc.name: MovieBoxesRejectNullEntriesWhenWriting
+ * @tc.desc: Cover the added guard and its valid counterpart.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, MovieBoxesRejectNullEntriesWhenWriting, TestSize.Level3)
+{
+    HeifStreamWriter drefWriter;
+    HeifDrefBox dref;
+    dref.entries_.push_back(nullptr);
+    EXPECT_EQ(dref.Write(drefWriter), heif_error_invalid_dref);
+    HeifStreamWriter stsdWriter;
+    HeifStsdBox stsd;
+    stsd.entries_.push_back(nullptr);
+    EXPECT_EQ(stsd.Write(stsdWriter), heif_error_invalid_stsd);
+}
+
+/**
  * @tc.name: ParseNalUnitArrayTest001
  * @tc.desc: Test HeifHvccBox.ParseNalUnitArray with one NAL entry where payload size matches available data.
  * @tc.type: FUNC

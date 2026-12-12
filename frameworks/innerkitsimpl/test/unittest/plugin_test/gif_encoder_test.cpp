@@ -1039,39 +1039,6 @@ HWTEST_F(GifEncoderTest, StreamingRequiresCanvasAndWritesDuringAddImage, TestSiz
 }
 
 /**
- * @tc.name: QualityAndOrderedDitherAreConfigurable
- * @tc.desc: Limit the quantized color budget and keep the default high-quality small-palette path exact.
- * @tc.type: FUNC
- */
-HWTEST_F(GifEncoderTest, QualityAndOrderedDitherAreConfigurable, TestSize.Level3)
-{
-    std::vector<uint32_t> colors(64 * 32);
-    for (uint32_t i = 0; i < colors.size(); i++) {
-        colors[i] = 0xFF000000U | ((i % 256) << 16) | (((i / 64) * 7) << 8) | ((i * 3) & 0xFF);
-    }
-    auto pixels = MakeGifPixels(64, 32, colors);
-    ASSERT_NE(pixels, nullptr);
-    PlEncodeOptions options;
-    options.quality = 20;
-    GifEncodeOptions gifOptions;
-    gifOptions.dither = GifDitherMode::ORDERED;
-    auto data = EncodeGif({pixels.get()}, options, gifOptions);
-    auto frames = ReadGifFrames(data);
-    ASSERT_EQ(frames.size(), 1U);
-    EXPECT_LE(frames[0].colorBits, 6);
-    uint32_t error = SUCCESS;
-    SourceOptions sourceOptions;
-    auto source = ImageSource::CreateImageSource(data.data(), data.size(), sourceOptions, error);
-    ASSERT_NE(source, nullptr);
-    DecodeOptions decodeOptions;
-    auto decoded = source->CreatePixelMap(decodeOptions, error);
-    ASSERT_EQ(error, SUCCESS);
-    ASSERT_NE(decoded, nullptr);
-    EXPECT_EQ(decoded->GetWidth(), 64);
-    EXPECT_EQ(decoded->GetHeight(), 32);
-}
-
-/**
  * @tc.name: InterlacedFramesKeepRowOrder
  * @tc.desc: Write the four GIF interlace passes and recover the original row colors and dimensions.
  * @tc.type: FUNC

@@ -16,6 +16,7 @@
 #include "jpeg_yuvdata_converter.h"
 
 #include <algorithm>
+#include <cstdint>
 
 #include "yuv_helper.h"
 #include "securec.h"
@@ -322,10 +323,10 @@ int I400ToI420_wrapper(const YuvPlaneInfo &src, const YuvPlaneInfo &dest)
             CopyLineData(outY, dest.strides[YCOM], srcY, src.strides[YCOM]);
         }
         const uint8_t chromaValueForGray = 0x80;
-        uint32_t UVCOMSize = dest.planeWidth[UCOM] * dest.planeHeight[UCOM];
-        UVCOMSize += dest.planeWidth[VCOM] * dest.planeHeight[VCOM];
+        uint32_t uvcomSize = dest.planeWidth[UCOM] * dest.planeHeight[UCOM];
+        uvcomSize += dest.planeWidth[VCOM] * dest.planeHeight[VCOM];
         // U/V planes must be physically contiguous in memory; non-contiguous buffers may cause heap buffer overflow.
-        errno_t ret = memset_s(dest.planes[UCOM], UVCOMSize, chromaValueForGray, UVCOMSize);
+        errno_t ret = memset_s(dest.planes[UCOM], uvcomSize, chromaValueForGray, uvcomSize);
         CHECK_ERROR_RETURN_RET(ret != EOK, -1);
         return 0;
     }
@@ -335,7 +336,10 @@ int I400ToYUV420Sp(const YuvPlaneInfo &src, const YuvPlaneInfo &dest)
 {
     uint32_t width = src.imageWidth;
     uint32_t height = src.imageHeight;
-    bool cond = !IsValidYuvGrayData(src) || !IsValidYuvData(dest) || !IsValidSize(width, height);
+    // I400ToYUV420Sp writes the interleaved UV plane, so validate that plane explicitly instead of only
+    // the separate U/V fields checked by IsValidYuvData.
+    bool cond = !IsValidYuvGrayData(src) || !IsValidYuvData(dest) || dest.planes[UVCOM] == nullptr ||
+        !IsValidSize(width, height);
     CHECK_ERROR_RETURN_RET(cond, -1);
     const uint8_t* srcY = nullptr;
     for (uint32_t k = 0; k < height; k++) {
@@ -348,9 +352,11 @@ int I400ToYUV420Sp(const YuvPlaneInfo &src, const YuvPlaneInfo &dest)
         CopyLineData(outY, dest.strides[YCOM], srcY, src.strides[YCOM]);
     }
     const uint8_t chromaValueForGray = 0x80;
-    uint32_t UVCOMSize = dest.strides[UCOM] * dest.planeHeight[UCOM];
-    UVCOMSize += dest.strides[VCOM] * dest.planeHeight[VCOM];
-    errno_t ret = memset_s(dest.planes[UVCOM], UVCOMSize, chromaValueForGray, UVCOMSize);
+    uint64_t uvSize = static_cast<uint64_t>(dest.strides[UCOM]) * dest.planeHeight[UCOM] +
+        static_cast<uint64_t>(dest.strides[VCOM]) * dest.planeHeight[VCOM];
+    CHECK_ERROR_RETURN_RET(uvSize == 0 || uvSize > UINT32_MAX, -1);
+    uint32_t uvcomSize = static_cast<uint32_t>(uvSize);
+    errno_t ret = memset_s(dest.planes[UVCOM], uvcomSize, chromaValueForGray, uvcomSize);
     CHECK_ERROR_RETURN_RET(ret != EOK, -1);
     return 0;
 }

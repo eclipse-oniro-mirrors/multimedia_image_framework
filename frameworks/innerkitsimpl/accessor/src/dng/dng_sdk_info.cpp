@@ -46,6 +46,9 @@ static constexpr uint32_t BYTE3_SHIFT = 24; // 3 * BITS_PER_BYTE
 static constexpr uint32_t BYTE2_SHIFT = 16; // 2 * BITS_PER_BYTE
 static constexpr uint32_t BYTE1_SHIFT = 8;  // 1 * BITS_PER_BYTE
 static constexpr uint32_t LENS_INFO_ELEMENTS = 4;
+// Bound the amount of per-tag bookkeeping kept for one DNG file. A malicious file can contain millions of
+// IFD entries; the normal DNGs in the wild are far below this limit.
+static constexpr size_t MAX_PARSED_TAG_COUNT = 100000;
 
 std::map<std::string, std::tuple<uint16_t, uint32_t, DngSdkInfo::ExifGetType>> DngSdkInfo::exifPropertyMap_ = {
     {"ImageDescription", {tcImageDescription, 0, DngSdkInfo::GetExifImageDescription}},
@@ -1516,10 +1519,13 @@ uint32_t DngSdkInfo::GetIfdBlackLevel(const dng_ifd& fIFD, MetadataValue& value)
         fIFD.fBlackLevelRepeatCols, fIFD.fSamplesPerPixel);
     CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_GET_DATA_ABNORMAL);
     uint32_t count = fIFD.fBlackLevelRepeatRows * fIFD.fBlackLevelRepeatCols * fIFD.fSamplesPerPixel;
-    value.doubleArrayValue.reserve(count);
-    for (uint32_t i = 0; i < fIFD.fBlackLevelRepeatRows; i++) {
-        for (uint32_t j = 0; j < fIFD.fBlackLevelRepeatCols; j++) {
-            for (uint32_t k = 0; k < fIFD.fSamplesPerPixel; k++) {
+    constexpr uint32_t maxBlackLevelCount = kMaxBlackPattern * kMaxBlackPattern * kMaxSamplesPerPixel;
+    value.doubleArrayValue.reserve(std::min(count, maxBlackLevelCount));
+    // The repeat dims and SamplesPerPixel are read from the (untrusted) DNG file. dng_ifd only validates them
+    // when the BlackLevel tag is present, so clamp the loop bounds to the fixed array dimensions here.
+    for (uint32_t i = 0; i < fIFD.fBlackLevelRepeatRows && i < kMaxBlackPattern; i++) {
+        for (uint32_t j = 0; j < fIFD.fBlackLevelRepeatCols && j < kMaxBlackPattern; j++) {
+            for (uint32_t k = 0; k < fIFD.fSamplesPerPixel && k < kMaxSamplesPerPixel; k++) {
                 value.doubleArrayValue.push_back(fIFD.fBlackLevel[i][j][k]);
             }
         }
@@ -1699,6 +1705,11 @@ bool DngSdkInfo::SaveParsedTag(const UniqueTagKey& tagKey, uint16_t tagType, uin
 {
     if (tagKey.first >= tcFirstMakerNoteIFD) {
         IMAGE_LOGD("Storing maker note fields is not supported");
+        return false;
+    }
+    bool isNewTag = parsedTagRecordMap_.find(tagKey) == parsedTagRecordMap_.end();
+    if (isNewTag && parsedTagRecordMap_.size() >= MAX_PARSED_TAG_COUNT) {
+        IMAGE_LOGE("Parsed tag count exceeds limit %{public}zu, stop recording", MAX_PARSED_TAG_COUNT);
         return false;
     }
     parsedParentCode_.insert(tagKey.first);

@@ -1751,6 +1751,10 @@ optional<PixelMap> ImageSourceImpl::CreateThumbnailPromise(optional_view<Decodin
 
 array<string> ImageSourceImpl::GetSupportedFormats()
 {
+    if (nativeImgSrc == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(OHOS::Media::ERR_IMAGE_DATA_ABNORMAL, "nativeImgSrc is nullptr.");
+        return array<string>(0);
+    }
     std::set<std::string> formats;
     nativeImgSrc->GetSupportedFormats(formats);
     std::vector<std::string> vec(formats.begin(), formats.end());

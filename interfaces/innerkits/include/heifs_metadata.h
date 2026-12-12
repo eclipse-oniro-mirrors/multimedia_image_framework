@@ -26,6 +26,17 @@ public:
     {
         metadataType_ = MetadataType::HEIFS;
     }
+
+    // ImageKvMetadata::CloneMetadata returns make_shared<ImageKvMetadata>, which loses the derived type.
+    // Keep the clone of a HeifsMetadata an actual HeifsMetadata.
+    std::shared_ptr<ImageMetadata> CloneMetadata() override
+    {
+        constexpr uint64_t maxKvMetaCount = 20; // keep in sync with ImageKvMetadata's clone limit
+        if (properties_ == nullptr || properties_->size() > maxKvMetaCount) {
+            return nullptr;
+        }
+        return std::make_shared<HeifsMetadata>(*this);
+    }
 };
 } // namespace Media
 } // namespace OHOS

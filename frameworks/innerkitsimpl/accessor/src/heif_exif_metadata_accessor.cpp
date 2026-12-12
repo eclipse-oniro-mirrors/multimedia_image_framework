@@ -194,6 +194,7 @@ bool HeifExifMetadataAccessor::GetExifItemIdByHeifParser(std::shared_ptr<ImagePl
     ImagePlugin::heif_item_id &exifItemId)
 {
     auto image = parser->GetPrimaryImage();
+    CHECK_ERROR_RETURN_RET_LOG(image == nullptr, false, "%{public}s primary image is nullptr", __func__);
     const std::vector<std::shared_ptr<HeifMetadata>> metadata = image->GetAllMetadata();
     for (auto meta: metadata) {
         if (meta == nullptr) {
