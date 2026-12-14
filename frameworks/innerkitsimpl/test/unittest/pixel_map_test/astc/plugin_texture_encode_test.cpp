@@ -15,8 +15,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <memory>
 #include <securec.h>
 #include <sys/time.h>
 #include <thread>
@@ -54,6 +56,8 @@ constexpr int32_t TEXTURE_BLOCK_BYTES = 16;
 constexpr int32_t TEXTURE_HEAD_BYTES = 16;
 constexpr int32_t ASTC_BLOCK_WIDTH = 4;
 constexpr int32_t ASTC_BLOCK_HEIGHT = 4;
+constexpr int32_t ASTC_6X6_DIM = 6;
+constexpr uint8_t ASTC_6X6_QUALITY_FAST = 85;
 constexpr int32_t RGBA_MAX_WIDTH = 8192;
 constexpr int32_t RGBA_MAX_HEIGHT = 8192;
 constexpr int32_t OUTPUT_SIZE_MAX = 200000;
@@ -151,6 +155,111 @@ static std::unique_ptr<PixelMap> ConstructPixmap(int32_t width, int32_t height)
     pixelMap->SetPixelsAddr(buffer, nullptr, bufferSize, AllocatorType::HEAP_ALLOC, nullptr);
 
     return pixelMap;
+}
+
+/**
+ * Build a RGBA pixelmap whose rows are padded to stridePixels, mimicking a
+ * DMA/SurfaceBuffer row stride larger than the image width. The visible pixels
+ * are filled exactly like ConstructPixmap(); padding bytes use a sentinel so an
+ * incorrect stride walk is detectable by output comparison.
+ */
+static std::unique_ptr<PixelMap> ConstructStridedPixmap(int32_t width, int32_t height, int32_t stridePixels)
+{
+    if (width <= 0 || height <= 0 || stridePixels < width) {
+        return nullptr;
+    }
+    std::unique_ptr<PixelMap> pixelMap = std::make_unique<PixelMap>();
+    ImageInfo info;
+    info.size.width = width;
+    info.size.height = height;
+    info.pixelFormat = PixelFormat::RGBA_8888;
+    info.colorSpace = ColorSpace::SRGB;
+    info.alphaType = AlphaType::IMAGE_ALPHA_TYPE_UNPREMUL;
+    pixelMap->SetImageInfo(info);
+
+    const int32_t rowDataSize = width * BYTES_PER_PIXEL;
+    const int32_t rowStrideBytes = stridePixels * BYTES_PER_PIXEL;
+    const size_t bufferSize = static_cast<size_t>(rowStrideBytes) * static_cast<size_t>(height);
+    if (bufferSize == 0) {
+        return nullptr;
+    }
+    uint8_t *buffer = static_cast<uint8_t *>(malloc(bufferSize));
+    if (buffer == nullptr) {
+        return nullptr;
+    }
+    constexpr uint8_t paddingSentinel = 0x5A;
+    for (int32_t y = 0; y < height; ++y) {
+        uint8_t *row = buffer + static_cast<size_t>(y) * rowStrideBytes;
+        for (int32_t x = 0; x < rowDataSize; ++x) {
+            row[x] = static_cast<uint8_t>((static_cast<size_t>(y) * rowDataSize + x) % PIXEL_VALUE_MAX);
+        }
+        for (int32_t x = rowDataSize; x < rowStrideBytes; ++x) {
+            row[x] = paddingSentinel;
+        }
+    }
+    pixelMap->SetPixelsAddr(buffer, nullptr, static_cast<uint32_t>(bufferSize),
+        AllocatorType::HEAP_ALLOC, nullptr);
+    pixelMap->SetRowStride(static_cast<uint32_t>(rowStrideBytes));
+    return pixelMap;
+}
+
+/**
+ * Overwrite the alpha channel only. patterned == true alternates 0x00/0xFF on a
+ * 3x3 grid so every 6x6 block contains both extremes; patterned == false sets
+ * the whole image opaque. RGB is left untouched.
+ */
+static void SetPixmapAlpha(Media::PixelMap &pixelMap, bool patterned)
+{
+    constexpr int32_t alphaCellSize = 3; // 3x3 alpha cells inside every 6x6 ASTC block
+    constexpr uint8_t alphaMin = 0x00;
+    constexpr uint8_t alphaMax = 0xFF;
+    const int32_t width = pixelMap.GetWidth();
+    const int32_t height = pixelMap.GetHeight();
+    const int32_t rowStride = pixelMap.GetRowStride();
+    uint8_t *pixels = static_cast<uint8_t *>(pixelMap.GetWritablePixels());
+    if (pixels == nullptr || rowStride <= 0) {
+        return;
+    }
+    for (int32_t y = 0; y < height; ++y) {
+        for (int32_t x = 0; x < width; ++x) {
+            const size_t alphaOffset = static_cast<size_t>(y) * rowStride +
+                static_cast<size_t>(x) * BYTES_PER_PIXEL + (BYTES_PER_PIXEL - 1);
+            pixels[alphaOffset] = (patterned && (((x / alphaCellSize) + (y / alphaCellSize)) & 1)) ?
+                alphaMin : alphaMax;
+        }
+    }
+}
+
+/**
+ * Encode with image/sdr_astc_6x6 quality 85 through the software entry so the
+ * enableGPUEncode-dependent alpha handling and the strided copy path are used.
+ */
+static uint32_t Encode6x6Q85Software(Media::PixelMap *pixelMap, bool enableGPUEncode,
+    std::unique_ptr<uint8_t[]> &outBuffer, int32_t &outSize)
+{
+    if (pixelMap == nullptr) {
+        return ERROR;
+    }
+    auto streamBuffer = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
+    auto stream = std::make_unique<BufferPackerStream>(streamBuffer.get(), OUTPUT_SIZE_MAX);
+    if (stream == nullptr) {
+        return ERROR;
+    }
+    struct PlEncodeOptions option = { "image/sdr_astc_6x6", ASTC_6X6_QUALITY_FAST, 1 };
+    option.astcPackingOption.enableGPUEncode = enableGPUEncode;
+    AstcCodec astcEncoder;
+    if (astcEncoder.SetAstcEncode(stream.get(), option, pixelMap) != SUCCESS) {
+        return ERROR;
+    }
+    const int32_t blocksNum = ((pixelMap->GetWidth() + ASTC_6X6_DIM - 1) / ASTC_6X6_DIM) *
+        ((pixelMap->GetHeight() + ASTC_6X6_DIM - 1) / ASTC_6X6_DIM);
+    outSize = blocksNum * TEXTURE_BLOCK_BYTES + TEXTURE_HEAD_BYTES;
+    outBuffer = std::make_unique<uint8_t[]>(outSize);
+    if (outBuffer == nullptr) {
+        return ERROR;
+    }
+    TextureEncodeOptions param = CreateDefaultEncParam();
+    return astcEncoder.AstcSoftwareEncode(param, false, blocksNum, outBuffer.get(), outSize);
 }
 
 bool ConstructAstcBody(uint8_t* astcBody, size_t& blockNums, const uint8_t* astcBlockPart)
@@ -689,17 +798,24 @@ HWTEST_F(PluginTextureEncodeTest, AstcEncBasedOnCl002, TestSize.Level3)
     ClAstcHandle *astcClEncoder = static_cast<ClAstcHandle *>(malloc(sizeof(ClAstcHandle)));
     uint8_t *buffer = static_cast<uint8_t *>(malloc(OUTPUT_SIZE_MAX));
     ClAstcImageOption imageIn;
+    ASSERT_NE(astcClEncoder, nullptr);
+    ASSERT_NE(buffer, nullptr);
+    astcClEncoder->blockDim = ASTC_BLOCK_WIDTH;
 
-    uint32_t ret = AstcClEncImage(nullptr, &imageIn, buffer);
+    uint32_t ret = AstcClEncImage(nullptr, &imageIn, buffer, OUTPUT_SIZE_MAX);
     ASSERT_EQ(ret, CL_ASTC_ENC_FAILED);
 
-    ret = AstcClEncImage(astcClEncoder, nullptr, buffer);
+    ret = AstcClEncImage(astcClEncoder, nullptr, buffer, OUTPUT_SIZE_MAX);
     ASSERT_EQ(ret, CL_ASTC_ENC_FAILED);
 
-    ret = AstcClEncImage(astcClEncoder, &imageIn, nullptr);
+    ret = AstcClEncImage(astcClEncoder, &imageIn, nullptr, OUTPUT_SIZE_MAX);
     ASSERT_EQ(ret, CL_ASTC_ENC_FAILED);
 
     astcClEncoder->encObj.blockErrs_ = nullptr;
+    ret = AstcClEncImage(astcClEncoder, &imageIn, buffer, OUTPUT_SIZE_MAX);
+    ASSERT_EQ(ret, CL_ASTC_ENC_FAILED);
+
+    // Legacy ABI overload: still accepted by the shared library.
     ret = AstcClEncImage(astcClEncoder, &imageIn, buffer);
     ASSERT_EQ(ret, CL_ASTC_ENC_FAILED);
 
@@ -743,7 +859,10 @@ HWTEST_F(PluginTextureEncodeTest, AstcEncBasedOnCl006, TestSize.Level3)
 {
     GTEST_LOG_(INFO) << "PluginTextureEncodeTest: AstcEncBasedOnCl006 start";
 
-    uint32_t ret = AstcClCreate(nullptr, "");
+    uint32_t ret = AstcClCreate(nullptr, "", ASTC_BLOCK_WIDTH);
+    ASSERT_EQ(ret, CL_ASTC_ENC_FAILED);
+    // Legacy ABI overload: still accepted by the shared library.
+    ret = AstcClCreate(nullptr, "");
     ASSERT_EQ(ret, CL_ASTC_ENC_FAILED);
 
     GTEST_LOG_(INFO) << "PluginTextureEncodeTest: AstcEncBasedOnCl006 end";
@@ -802,10 +921,10 @@ HWTEST_F(PluginTextureEncodeTest, AstcEncBasedOnCl005, TestSize.Level3)
     AstcCodec::FinishAstcClWarmup();
     EXPECT_TRUE(AstcCodec::TryStartAstcClWarmup());
     EXPECT_FALSE(AstcCodec::TryStartAstcClWarmup());
-    EXPECT_FALSE(AstcCodec::TriggerAstcClBinWarmup("/"));
+    EXPECT_FALSE(AstcCodec::TriggerAstcClBinWarmup("/", ASTC_BLOCK_WIDTH));
     AstcCodec::FinishAstcClWarmup();
 
-    EXPECT_TRUE(AstcCodec::TriggerAstcClBinWarmup("/"));
+    EXPECT_TRUE(AstcCodec::TriggerAstcClBinWarmup("/", ASTC_BLOCK_WIDTH));
     bool isWarmupFinished = false;
     for (int32_t retry = 0; retry < ASTC_CL_WARMUP_RETRY_TIMES; retry++) {
         if (AstcCodec::TryStartAstcClWarmup()) {
@@ -818,13 +937,13 @@ HWTEST_F(PluginTextureEncodeTest, AstcEncBasedOnCl005, TestSize.Level3)
     EXPECT_TRUE(isWarmupFinished);
 
     AstcCodec::FinishAstcClWarmup();
-    AstcCodec::DoAstcClBinWarmup("/");
+    AstcCodec::DoAstcClBinWarmup("/", ASTC_BLOCK_WIDTH);
     EXPECT_TRUE(AstcCodec::TryStartAstcClWarmup());
     AstcCodec::FinishAstcClWarmup();
 
     const std::string warmupPath = "/data/local/tmp/astc_cl_warmup_for_unit_test.bin";
     RemoveAstcClTestFile(warmupPath);
-    AstcCodec::DoAstcClBinWarmup(warmupPath);
+    AstcCodec::DoAstcClBinWarmup(warmupPath, ASTC_BLOCK_WIDTH);
     EXPECT_TRUE(AstcCodec::TryStartAstcClWarmup());
     AstcCodec::FinishAstcClWarmup();
     RemoveAstcClTestFile(warmupPath);
@@ -862,7 +981,7 @@ static bool TryAstcEncBasedOnCl(TextureEncodeOptions &param, uint8_t *inData,
         GTEST_LOG_(ERROR) << "astc Please check TryAstcEncBasedOnCl input!";
         return false;
     }
-    if (AstcClCreate(&astcClEncoder, clBinPath) != CL_ASTC_ENC_SUCCESS) {
+    if (AstcClCreate(&astcClEncoder, clBinPath, param.blockX_) != CL_ASTC_ENC_SUCCESS) {
         GTEST_LOG_(ERROR) << "astc AstcClCreate failed!";
         return false;
     }
@@ -872,7 +991,8 @@ static bool TryAstcEncBasedOnCl(TextureEncodeOptions &param, uint8_t *inData,
         AstcClClose(astcClEncoder);
         return false;
     }
-    if (AstcClEncImage(astcClEncoder, &imageIn, buffer) != CL_ASTC_ENC_SUCCESS) {
+    if (AstcClEncImage(astcClEncoder, &imageIn, buffer, static_cast<size_t>(param.astcBytes)) !=
+        CL_ASTC_ENC_SUCCESS) {
         GTEST_LOG_(ERROR) << "astc AstcClEncImage failed!";
         AstcClClose(astcClEncoder);
         return false;
@@ -1480,14 +1600,14 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6001, TestSize.Level3)
     std::unique_ptr<PixelMap> pixelMap = ConstructPixmap(RGBA_TEST0001_WIDTH, RGBA_TEST0001_HEIGHT);
     ASSERT_NE(pixelMap, nullptr);
 
-    uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+    auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
     ASSERT_NE(output, nullptr);
-    BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+    auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
     ASSERT_NE(stream, nullptr);
 
     struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
     AstcCodec astcEncoder;
-    ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+    ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
     ASSERT_EQ(astcEncoder.ASTCEncode(), SUCCESS);
 
     // ASTC header: magic id, then block dim x/y at offset 4/5.
@@ -1512,8 +1632,6 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6001, TestSize.Level3)
     ASSERT_TRUE(stream->GetCurrentSize(written));
     EXPECT_EQ(written, expectedSize);
 
-    free(output);
-    delete stream;
     GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCEncode6x6001 end";
 }
 
@@ -1529,23 +1647,21 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6002, TestSize.Level3)
     std::unique_ptr<PixelMap> pixelMap = ConstructPixmap(RGBA_TEST0001_WIDTH, RGBA_TEST0001_HEIGHT);
     ASSERT_NE(pixelMap, nullptr);
 
-    uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+    auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
     ASSERT_NE(output, nullptr);
-    BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+    auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
     ASSERT_NE(stream, nullptr);
 
-    // 100 is not a valid quality for image/sdr_astc_6x6 (only 92 is mapped).
+    // 100 is not a valid quality for image/sdr_astc_6x6 (only 92 and 85 are mapped).
     struct PlEncodeOptions option = { "image/sdr_astc_6x6", ASTC_INVALID_QUALITY, 1 };
     AstcCodec astcEncoder;
-    ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+    ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
     ASSERT_EQ(astcEncoder.ASTCEncode(), ERROR);
     // On failure no encoded bytes must be flushed to the output stream.
     size_t written = 0;
     stream->GetCurrentSize(written);
     EXPECT_EQ(written, 0);
 
-    free(output);
-    delete stream;
     GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCEncode6x6002 end";
 }
 
@@ -1564,22 +1680,19 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6DimZero001, TestSize.Level3)
         ASSERT_NE(pixelMap, nullptr);
         pixelMap->imageInfo_.size.width = 0;
 
-        uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+        auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
         ASSERT_NE(output, nullptr);
-        BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+        auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
         ASSERT_NE(stream, nullptr);
 
         struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
         AstcCodec astcEncoder;
-        ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+        ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
         EXPECT_EQ(astcEncoder.ASTCEncode(), ERROR);
         // Range rejection happens before encoding, so nothing is flushed to the stream.
         size_t written = 0;
         stream->GetCurrentSize(written);
         EXPECT_EQ(written, 0);
-
-        free(output);
-        delete stream;
     }
 
     // height == 0: declared height 0 with a small backing buffer; the range check rejects before pixels.
@@ -1588,22 +1701,19 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6DimZero001, TestSize.Level3)
         ASSERT_NE(pixelMap, nullptr);
         pixelMap->imageInfo_.size.height = 0;
 
-        uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+        auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
         ASSERT_NE(output, nullptr);
-        BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+        auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
         ASSERT_NE(stream, nullptr);
 
         struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
         AstcCodec astcEncoder;
-        ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+        ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
         EXPECT_EQ(astcEncoder.ASTCEncode(), ERROR);
         // Range rejection happens before encoding, so nothing is flushed to the stream.
         size_t written = 0;
         stream->GetCurrentSize(written);
         EXPECT_EQ(written, 0);
-
-        free(output);
-        delete stream;
     }
 
     GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCEncode6x6DimZero001 end";
@@ -1623,22 +1733,19 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6DimOverMax001, TestSize.Level3)
         std::unique_ptr<PixelMap> pixelMap = ConstructPixmap(RGBA_MAX_WIDTH + 1, ASTC_BLOCK_HEIGHT);
         ASSERT_NE(pixelMap, nullptr);
 
-        uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+        auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
         ASSERT_NE(output, nullptr);
-        BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+        auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
         ASSERT_NE(stream, nullptr);
 
         struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
         AstcCodec astcEncoder;
-        ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+        ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
         EXPECT_EQ(astcEncoder.ASTCEncode(), ERROR);
         // Range rejection happens before encoding, so nothing is flushed to the stream.
         size_t written = 0;
         stream->GetCurrentSize(written);
         EXPECT_EQ(written, 0);
-
-        free(output);
-        delete stream;
     }
 
     // height == 8193: 4 x 8193 RGBA buffer is ~128KB; the range check rejects before any encode work.
@@ -1646,22 +1753,19 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6DimOverMax001, TestSize.Level3)
         std::unique_ptr<PixelMap> pixelMap = ConstructPixmap(ASTC_BLOCK_WIDTH, RGBA_MAX_HEIGHT + 1);
         ASSERT_NE(pixelMap, nullptr);
 
-        uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+        auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
         ASSERT_NE(output, nullptr);
-        BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+        auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
         ASSERT_NE(stream, nullptr);
 
         struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
         AstcCodec astcEncoder;
-        ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+        ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
         EXPECT_EQ(astcEncoder.ASTCEncode(), ERROR);
         // Range rejection happens before encoding, so nothing is flushed to the stream.
         size_t written = 0;
         stream->GetCurrentSize(written);
         EXPECT_EQ(written, 0);
-
-        free(output);
-        delete stream;
     }
 
     GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCEncode6x6DimOverMax001 end";
@@ -1683,14 +1787,14 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6DimMaxBoundary001, TestSize.Level
         std::unique_ptr<PixelMap> pixelMap = ConstructPixmap(RGBA_MAX_WIDTH, ASTC_BLOCK_HEIGHT);
         ASSERT_NE(pixelMap, nullptr);
 
-        uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+        auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
         ASSERT_NE(output, nullptr);
-        BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+        auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
         ASSERT_NE(stream, nullptr);
 
         struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
         AstcCodec astcEncoder;
-        ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+        ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
         ASSERT_EQ(astcEncoder.ASTCEncode(), SUCCESS);
         // Header width 8192 (0x2000 little-endian) at offset 7..9, height 4 at offset 10..12.
         EXPECT_EQ(output[7], 0);
@@ -1699,9 +1803,6 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6DimMaxBoundary001, TestSize.Level
         EXPECT_EQ(output[10], 4);
         EXPECT_EQ(output[11], 0);
         EXPECT_EQ(output[12], 0);
-
-        free(output);
-        delete stream;
     }
 
     // height == 8192 (4 x 8192)
@@ -1709,14 +1810,14 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6DimMaxBoundary001, TestSize.Level
         std::unique_ptr<PixelMap> pixelMap = ConstructPixmap(ASTC_BLOCK_WIDTH, RGBA_MAX_HEIGHT);
         ASSERT_NE(pixelMap, nullptr);
 
-        uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+        auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
         ASSERT_NE(output, nullptr);
-        BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+        auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
         ASSERT_NE(stream, nullptr);
 
         struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
         AstcCodec astcEncoder;
-        ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+        ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
         ASSERT_EQ(astcEncoder.ASTCEncode(), SUCCESS);
         // Header width 4 at offset 7..9, height 8192 (0x2000 little-endian) at offset 10..12.
         EXPECT_EQ(output[7], 4);
@@ -1725,9 +1826,6 @@ HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6DimMaxBoundary001, TestSize.Level
         EXPECT_EQ(output[10], 0);
         EXPECT_EQ(output[11], 0x20);
         EXPECT_EQ(output[12], 0);
-
-        free(output);
-        delete stream;
     }
 
     GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCEncode6x6DimMaxBoundary001 end";
@@ -1746,32 +1844,107 @@ HWTEST_F(PluginTextureEncodeTest, ASTCSoftwareEncode6x6001, TestSize.Level3)
     std::unique_ptr<PixelMap> pixelMap = ConstructPixmap(RGBA_TEST0001_WIDTH, RGBA_TEST0001_HEIGHT);
     ASSERT_NE(pixelMap, nullptr);
 
-    uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+    auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
     ASSERT_NE(output, nullptr);
-    BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+    auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
     ASSERT_NE(stream, nullptr);
 
     struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
     AstcCodec astcEncoder;
-    ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
-    
+    ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
+
     // blockX_/blockY_/privateProfile_ are intentionally left at CreateDefaultEncParam()
     // defaults: InitAstcEncPara (called inside AstcSoftwareEncode) overrides them for
     // image/sdr_astc_6x6 (blockX_/blockY_ -> ASTC_6X6_DIM, privateProfile_ from quality 92).
     TextureEncodeOptions param = CreateDefaultEncParam();
     int32_t blocksNum = ((param.width_ + 6 - 1) / 6) * ((param.height_ + 6 - 1) / 6);
     int32_t outSize = blocksNum * TEXTURE_BLOCK_BYTES + TEXTURE_HEAD_BYTES;
-    auto outBuffer = static_cast<uint8_t*>(malloc(outSize));
+    auto outBuffer = std::make_unique<uint8_t[]>(outSize);
     ASSERT_NE(outBuffer, nullptr);
 
-    ASSERT_EQ(astcEncoder.AstcSoftwareEncode(param, false, blocksNum, outBuffer, outSize), SUCCESS);
+    ASSERT_EQ(astcEncoder.AstcSoftwareEncode(param, false, blocksNum, outBuffer.get(), outSize), SUCCESS);
     EXPECT_EQ(outBuffer[4], 6);
     EXPECT_EQ(outBuffer[5], 6);
 
-    free(outBuffer);
-    free(output);
-    delete stream;
     GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCSoftwareEncode6x6001 end";
+}
+
+/**
+ * @tc.name: ASTCSoftwareEncode6x6Q85Stride001
+ * @tc.desc: q85 6x6 strided (DMA-like) input goes through CreateTightPixmapCopy and produces the same blocks
+ *           as the equivalent pre-repacked tight input, both encoded through the identity-swizzle fast loader.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PluginTextureEncodeTest, ASTCSoftwareEncode6x6Q85Stride001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCSoftwareEncode6x6Q85Stride001 start";
+
+    constexpr int32_t width = 64;
+    constexpr int32_t height = 64;
+    constexpr int32_t stridePadding = 8;
+    constexpr int32_t stride = width + stridePadding;
+    // The strided path repacks to a tight buffer with alpha forced opaque and keeps the identity swizzle.
+    // Build the reference the same way and encode it with enableGPUEncode disabled so it also uses the
+    // identity swizzle; using enableGPUEncode on a tight input would switch to SWZ_1 and the slow load_image_block()
+    // path, whose block statistics are accumulated differently, so encoded bytes are not guaranteed to match.
+    std::unique_ptr<PixelMap> tight = ConstructPixmap(width, height);
+    ASSERT_NE(tight, nullptr);
+    SetPixmapAlpha(*tight, false);
+    std::unique_ptr<PixelMap> strided = ConstructStridedPixmap(width, height, stride);
+    ASSERT_NE(strided, nullptr);
+    ASSERT_EQ(tight->GetRowStride(), width * BYTES_PER_PIXEL);
+    ASSERT_EQ(strided->GetRowStride(), stride * BYTES_PER_PIXEL);
+
+    std::unique_ptr<uint8_t[]> tightOut;
+    std::unique_ptr<uint8_t[]> stridedOut;
+    int32_t tightSize = 0;
+    int32_t stridedSize = 0;
+    ASSERT_EQ(Encode6x6Q85Software(tight.get(), false, tightOut, tightSize), SUCCESS);
+    ASSERT_EQ(Encode6x6Q85Software(strided.get(), true, stridedOut, stridedSize), SUCCESS);
+    ASSERT_EQ(tightSize, stridedSize);
+    EXPECT_EQ(memcmp(tightOut.get(), stridedOut.get(), tightSize), 0);
+
+    GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCSoftwareEncode6x6Q85Stride001 end";
+}
+
+/**
+ * @tc.name: ASTCSoftwareEncode6x6Q85Alpha001
+ * @tc.desc: With enableGPUEncode, q85 6x6 drops alpha and produces the same blocks as an opaque input;
+ *           without it, alpha is preserved and the blocks differ.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PluginTextureEncodeTest, ASTCSoftwareEncode6x6Q85Alpha001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCSoftwareEncode6x6Q85Alpha001 start";
+
+    constexpr int32_t width = 64;
+    constexpr int32_t height = 64;
+    std::unique_ptr<PixelMap> alphaPattern = ConstructPixmap(width, height);
+    ASSERT_NE(alphaPattern, nullptr);
+    std::unique_ptr<PixelMap> opaque = ConstructPixmap(width, height);
+    ASSERT_NE(opaque, nullptr);
+    SetPixmapAlpha(*alphaPattern, true);
+    SetPixmapAlpha(*opaque, false);
+
+    std::unique_ptr<uint8_t[]> gpuAlphaOut;
+    std::unique_ptr<uint8_t[]> gpuOpaqueOut;
+    int32_t gpuAlphaSize = 0;
+    int32_t gpuOpaqueSize = 0;
+    ASSERT_EQ(Encode6x6Q85Software(alphaPattern.get(), true, gpuAlphaOut, gpuAlphaSize), SUCCESS);
+    ASSERT_EQ(Encode6x6Q85Software(opaque.get(), true, gpuOpaqueOut, gpuOpaqueSize), SUCCESS);
+    ASSERT_EQ(gpuAlphaSize, gpuOpaqueSize);
+    EXPECT_EQ(memcmp(gpuAlphaOut.get(), gpuOpaqueOut.get(), gpuAlphaSize), 0);
+
+    std::unique_ptr<uint8_t[]> cpuAlphaOut;
+    std::unique_ptr<uint8_t[]> cpuOpaqueOut;
+    int32_t cpuAlphaSize = 0;
+    int32_t cpuOpaqueSize = 0;
+    ASSERT_EQ(Encode6x6Q85Software(alphaPattern.get(), false, cpuAlphaOut, cpuAlphaSize), SUCCESS);
+    ASSERT_EQ(Encode6x6Q85Software(opaque.get(), false, cpuOpaqueOut, cpuOpaqueSize), SUCCESS);
+    ASSERT_EQ(cpuAlphaSize, cpuOpaqueSize);
+    EXPECT_NE(memcmp(cpuAlphaOut.get(), cpuOpaqueOut.get(), cpuAlphaSize), 0);
+
+    GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCSoftwareEncode6x6Q85Alpha001 end";
 }
 
 /**
@@ -1787,72 +1960,61 @@ HWTEST_F(PluginTextureEncodeTest, ASTCSoftwareEncodeBoundary001, TestSize.Level3
     std::unique_ptr<PixelMap> pixelMap = ConstructPixmap(RGBA_TEST0001_WIDTH, RGBA_TEST0001_HEIGHT);
     ASSERT_NE(pixelMap, nullptr);
 
-    uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+    auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
     ASSERT_NE(output, nullptr);
-    BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+    auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
     ASSERT_NE(stream, nullptr);
 
     struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
     AstcCodec astcEncoder;
-    ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+    ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
     
     TextureEncodeOptions param = CreateDefaultEncParam();
     int32_t blocksNum = ((param.width_ + param.blockX_ - 1) / param.blockX_) *
         ((param.height_ + param.blockY_ - 1) / param.blockY_);
     int32_t outSize = blocksNum * TEXTURE_BLOCK_BYTES + TEXTURE_HEAD_BYTES;
-    auto outBuffer = static_cast<uint8_t*>(malloc(outSize));
+    auto outBuffer = std::make_unique<uint8_t[]>(outSize);
     ASSERT_NE(outBuffer, nullptr);
 
     EXPECT_EQ(astcEncoder.AstcSoftwareEncode(param, false, blocksNum, nullptr, outSize), ERROR);
-    EXPECT_EQ(astcEncoder.AstcSoftwareEncode(param, false, blocksNum, outBuffer, 0), ERROR);
-    EXPECT_EQ(astcEncoder.AstcSoftwareEncode(param, false, blocksNum, outBuffer, 1), ERROR);
+    EXPECT_EQ(astcEncoder.AstcSoftwareEncode(param, false, blocksNum, outBuffer.get(), 0), ERROR);
+    EXPECT_EQ(astcEncoder.AstcSoftwareEncode(param, false, blocksNum, outBuffer.get(), 1), ERROR);
 
-    free(outBuffer);
-    free(output);
-    delete stream;
     GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCSoftwareEncodeBoundary001 end";
 }
 
 /**
- * @tc.name: IsAstcEnc6x6001
- * @tc.desc: An ASTC_6x6 pixelmap encoded as image/sdr_astc_6x6 is written through
- *           directly (passthrough) by IsAstcEnc.
+ * @tc.name: ASTCEncode6x6Passthrough001
+ * @tc.desc: An ASTC_6x6 pixelmap encoded as image/sdr_astc_6x6 goes through the
+ *           ASTCEncode() -> IsAstc() -> IsAstcEnc() passthrough path end-to-end.
  * @tc.type: FUNC
  */
-HWTEST_F(PluginTextureEncodeTest, IsAstcEnc6x6001, TestSize.Level3)
+HWTEST_F(PluginTextureEncodeTest, ASTCEncode6x6Passthrough001, TestSize.Level3)
 {
-    GTEST_LOG_(INFO) << "PluginTextureEncodeTest: IsAstcEnc6x6001 start";
+    GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCEncode6x6Passthrough001 start";
 
     const int32_t astcWidth = 64;
     const int32_t astcHeight = 64;
     std::unique_ptr<PixelMap> pixelMap = ConstructPixmap(astcWidth, astcHeight);
     ASSERT_NE(pixelMap, nullptr);
     pixelMap->imageInfo_.pixelFormat = PixelFormat::ASTC_6x6;
+    pixelMap->SetAstc(true);
 
-    uint8_t *output = static_cast<uint8_t*>(malloc(OUTPUT_SIZE_MAX));
+    auto output = std::make_unique<uint8_t[]>(OUTPUT_SIZE_MAX);
     ASSERT_NE(output, nullptr);
-    BufferPackerStream *stream = new (std::nothrow) BufferPackerStream(output, OUTPUT_SIZE_MAX);
+    auto stream = std::make_unique<BufferPackerStream>(output.get(), OUTPUT_SIZE_MAX);
     ASSERT_NE(stream, nullptr);
 
     struct PlEncodeOptions option = { "image/sdr_astc_6x6", 92, 1 };
     AstcCodec astcEncoder;
-    ASSERT_EQ(astcEncoder.SetAstcEncode(stream, option, pixelMap.get()), SUCCESS);
+    ASSERT_EQ(astcEncoder.SetAstcEncode(stream.get(), option, pixelMap.get()), SUCCESS);
+    ASSERT_EQ(astcEncoder.ASTCEncode(), SUCCESS);
 
-    ImageInfo info;
-    info.pixelFormat = PixelFormat::ASTC_6x6;
-    TextureEncodeOptions param = {};
-    AstcExtendInfo extendInfo = {0};
-    uint8_t *pixelmapIn = static_cast<uint8_t*>(pixelMap->GetWritablePixels());
-    ASSERT_NE(pixelmapIn, nullptr);
-
-    EXPECT_TRUE(astcEncoder.IsAstcEnc(info, pixelmapIn, param, extendInfo));
     size_t written = 0;
     stream->GetCurrentSize(written);
     EXPECT_EQ(written, static_cast<size_t>(pixelMap->GetCapacity()));
 
-    free(output);
-    delete stream;
-    GTEST_LOG_(INFO) << "PluginTextureEncodeTest: IsAstcEnc6x6001 end";
+    GTEST_LOG_(INFO) << "PluginTextureEncodeTest: ASTCEncode6x6Passthrough001 end";
 }
 
 #ifdef SUT_ENCODE_ENABLE

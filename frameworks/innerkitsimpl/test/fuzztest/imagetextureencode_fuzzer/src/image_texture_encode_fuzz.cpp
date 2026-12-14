@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <fuzzer/FuzzedDataProvider.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -46,16 +47,17 @@ constexpr uint8_t MAX_DIM = 12;
 constexpr int32_t MAX_LENGTH_MODULO = 8449;
 constexpr int32_t MAX_QUALITY_MODULO = 101;
 constexpr uint8_t MAX_BLOCK_MODULO = 14;
-constexpr int32_t MAX_RANDOM_BYTES = 8; // 2bytes width/height, 1 byte quality/blockX/blockY
-constexpr uint8_t MOVE_ONE_BYTE = 8;
-constexpr uint8_t NUM_TWO_BYTES = 2;
+constexpr int32_t MAX_RANDOM_BYTES = 8; // below this size, keep the default parameters
 
 constexpr uint8_t ASTC_NUM_4 = 4;   // represents ASTC_EXTEND_INFO_SIZE_DEFINITION_LENGTH
 constexpr uint8_t ASTC_6X6_DIM = 6;
-// image/sdr_astc_6x6 only maps quality 92 in ASTC_FORMAT_MAP. Pin it for the 6x6
-// format so the fuzz input actually reaches AstcSoftwareEncodeCore instead of
-// bailing out in GetAstcProfile (~0.2% hit rate otherwise).
-constexpr int32_t ASTC_6X6_QUALITY = 92;
+// image/sdr_astc_6x6 maps quality 92 and 85 in ASTC_FORMAT_MAP. Both are
+// selected from one fuzz byte so the medium and fast software paths are covered.
+constexpr int32_t ASTC_6X6_QUALITY_HIGH = 92;
+constexpr int32_t ASTC_6X6_QUALITY_FAST = 85;
+constexpr uint8_t ASTC_6X6_QUALITY_SELECT_MASK = 0x01;
+constexpr uint8_t ASTC_6X6_GPU_ENCODE_MASK = 0x02;
+constexpr uint8_t MAX_STRIDE_PADDING_PIXELS = 15;
 constexpr uint8_t TEXTURE_HEAD_BYTES = 16;
 constexpr int32_t PIXEL_VALUE_MAX = 256;
 #ifdef ENABLE_ASTC_ENCODE_BASED_GPU
@@ -70,14 +72,16 @@ constexpr int32_t HEIGHT_MAX_ASTC = 8192;
 struct ParamRand {
     int32_t width = 0;
     int32_t height = 0;
+    int32_t stride = 0;
     int32_t quality = 0;
     uint8_t blockX = 0;
     uint8_t blockY = 0;
+    bool enableGPUEncode = false;
     std::string format = "";
 };
 
 constexpr uint8_t FORMAT_ARRAY_SIZE = 5;
-std::string g_formatArray[FORMAT_ARRAY_SIZE] = {"image/sdr_sut_superfast_4x4", "image/sdr_astc_4x4",
+static const std::string FORMAT_ARRAY[FORMAT_ARRAY_SIZE] = {"image/sdr_sut_superfast_4x4", "image/sdr_astc_4x4",
     "image/hdr_astc_4x4", "image/astc/4*4", "image/sdr_astc_6x6"};
 
 struct AstcEncCheckInfo {
@@ -112,34 +116,36 @@ static ParamRand GetParametersRandom(const uint8_t *data, size_t size)
     ParamRand paramRand;
     paramRand.width = DEFAULT_WIDTH;
     paramRand.height = DEFAULT_HEIGHT;
+    paramRand.stride = DEFAULT_WIDTH;
     paramRand.quality = HIGH_SPEED_PROFILE_MAP_QUALITY;
     paramRand.blockX = DEFAULT_DIM;
     paramRand.blockY = DEFAULT_DIM;
-    // Fill param with data if any
-    uint8_t *dataTmp = const_cast<uint8_t *>(data);
-    if (size >= MAX_RANDOM_BYTES) {
-        paramRand.width = static_cast<int32_t>(dataTmp[0]) |
-            static_cast<int32_t>(dataTmp[1] << MOVE_ONE_BYTE);
-        paramRand.width %= MAX_LENGTH_MODULO;
-        dataTmp += NUM_TWO_BYTES;
-        paramRand.height = static_cast<int32_t>(dataTmp[0]) |
-            static_cast<int32_t>(dataTmp[1] << MOVE_ONE_BYTE);
-        paramRand.height %= MAX_LENGTH_MODULO;
-        dataTmp += NUM_TWO_BYTES;
-        paramRand.quality = static_cast<int32_t>(*dataTmp++) % MAX_QUALITY_MODULO;
-        paramRand.blockX = *dataTmp++ % MAX_BLOCK_MODULO;
-        paramRand.blockY = *dataTmp++ % MAX_BLOCK_MODULO;
-        paramRand.format = g_formatArray[*dataTmp++ % FORMAT_ARRAY_SIZE];
+    if (data != nullptr && size >= MAX_RANDOM_BYTES) {
+        FuzzedDataProvider fdp(data, size);
+        paramRand.width = fdp.ConsumeIntegralInRange<int32_t>(0, MAX_LENGTH_MODULO - 1);
+        paramRand.height = fdp.ConsumeIntegralInRange<int32_t>(0, MAX_LENGTH_MODULO - 1);
+        paramRand.quality = fdp.ConsumeIntegralInRange<int32_t>(0, MAX_QUALITY_MODULO - 1);
+        // Keep the full 0..MAX_BLOCK_MODULO-1 range so invalid block sizes still
+        // exercise the rejection paths in InitAstcEncPara/CheckAstcEncInput.
+        paramRand.blockX = static_cast<uint8_t>(fdp.ConsumeIntegralInRange<int32_t>(0, MAX_BLOCK_MODULO - 1));
+        paramRand.blockY = static_cast<uint8_t>(fdp.ConsumeIntegralInRange<int32_t>(0, MAX_BLOCK_MODULO - 1));
+        const size_t formatIndex = fdp.ConsumeIntegralInRange<size_t>(0, FORMAT_ARRAY_SIZE - 1);
+        paramRand.format = FORMAT_ARRAY[formatIndex];
+        paramRand.stride = paramRand.width;
+        if (paramRand.format == "image/sdr_astc_6x6") {
+            // image/sdr_astc_6x6 only maps quality 92 and 85. Use one fuzz byte to select the quality and
+            // toggle enableGPUEncode, then consume the row padding so the strided tight-copy path is reachable.
+            const uint8_t sixBySixFlags = fdp.ConsumeIntegral<uint8_t>();
+            paramRand.quality = (sixBySixFlags & ASTC_6X6_QUALITY_SELECT_MASK) ?
+                ASTC_6X6_QUALITY_FAST : ASTC_6X6_QUALITY_HIGH;
+            paramRand.enableGPUEncode = (sixBySixFlags & ASTC_6X6_GPU_ENCODE_MASK) != 0;
+            paramRand.stride = paramRand.width + fdp.ConsumeIntegralInRange<int32_t>(0, MAX_STRIDE_PADDING_PIXELS);
+        }
     }
-    // image/sdr_astc_6x6 only accepts quality 92; pin it so the 6x6 encode path is
-    // actually exercised regardless of the fuzzed quality byte.
-    if (paramRand.format == "image/sdr_astc_6x6") {
-        paramRand.quality = ASTC_6X6_QUALITY;
-    }
-    IMAGE_LOGI("GetParametersRandom success, width %{public}d height %{public}d quality %{public}d \
-        blockX %{public}d blockY %{public}d",
-        paramRand.width, paramRand.height, paramRand.quality,
-        paramRand.blockX, paramRand.blockY);
+    IMAGE_LOGI("GetParametersRandom success, width %{public}d height %{public}d stride %{public}d \
+        quality %{public}d blockX %{public}d blockY %{public}d gpuEnable %{public}d",
+        paramRand.width, paramRand.height, paramRand.stride, paramRand.quality,
+        paramRand.blockX, paramRand.blockY, static_cast<int32_t>(paramRand.enableGPUEncode));
     return paramRand;
 }
 
@@ -263,8 +269,10 @@ static bool InitAstcEncPara(TextureEncodeOptions &param, ParamRand paramRand, Pl
     param.sutProfile = sutProfile;
     param.width_ = paramRand.width;
     param.height_ = paramRand.height;
-    param.stride_ = paramRand.width;
+    param.stride_ = paramRand.stride;
+    param.enableGPUEncode = paramRand.enableGPUEncode;
     param.privateProfile_ = qualityProfile;
+    param.quality_ = astcOpts.quality;
     param.outIsSut = false;
     param.blockX_ = paramRand.blockX;
     param.blockY_ = paramRand.blockY;
@@ -413,8 +421,10 @@ static bool AstcEncProcess(TextureEncodeOptions &param, uint8_t *pixmapIn, uint8
 bool TextureEncMainFuzzTest(const uint8_t *data, size_t size)
 {
     ParamRand paramRand = GetParametersRandom(data, size);
-    // Create pixelMap
-    size_t pixelMapBytes = paramRand.width * paramRand.height * BYTES_PER_PIXEL;
+    // Create pixelMap. Use the (possibly padded) stride so strided inputs, e.g. DMA-backed rows,
+    // are actually covered by the fuzz corpus.
+    const size_t pixelMapStrideBytes = static_cast<size_t>(paramRand.stride) * BYTES_PER_PIXEL;
+    size_t pixelMapBytes = pixelMapStrideBytes * static_cast<size_t>(paramRand.height);
     uint8_t *pixmapIn = static_cast<uint8_t *>(malloc(pixelMapBytes));
     if (pixmapIn == nullptr) {
         IMAGE_LOGE("TextureEncMainFuzzTest pixmapIn invalid!");

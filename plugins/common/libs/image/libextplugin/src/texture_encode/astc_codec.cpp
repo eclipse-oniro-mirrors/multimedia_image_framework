@@ -13,11 +13,16 @@
  * limitations under the License.
  */
 
+#include <array>
 #include <charconv>
 #include <dlfcn.h>
 #include <atomic>
+#include <limits>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 #ifdef USE_M133_SKIA
 #include <unistd.h>
 #endif
@@ -33,6 +38,7 @@
 #include "securec.h"
 #include "media_errors.h"
 #if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+#include "ffrt.h"
 #include "v1_0/buffer_handle_meta_key_type.h"
 #include "vpe_utils.h"
 #endif
@@ -61,6 +67,11 @@ constexpr uint8_t ASTC_NUM_24 = 24;
 static const uint32_t ASTC_MAGIC_ID = 0x5CA1AB13;
 constexpr uint8_t DEFAULT_DIM = 4;
 constexpr uint8_t ASTC_6X6_DIM = 6;
+constexpr uint8_t ASTC_6X6_QUALITY_HIGH = 92;
+constexpr uint8_t ASTC_6X6_QUALITY_FAST = 85;
+// astcenc context thread count for image/sdr_astc_6x6. The same value is used
+// when allocating the context and when submitting compression tasks.
+constexpr uint32_t ASTC_6X6_THREAD_COUNT = 2;
 constexpr uint8_t MAX_DIM = 12;
 constexpr uint8_t HIGH_SPEED_PROFILE_MAP_QUALITY = 20; // quality level is 20 for thumbnail
 constexpr uint8_t RGBA_BYTES_PIXEL_LOG2 = 2;
@@ -73,6 +84,7 @@ constexpr int32_t WIDTH_CL_THRESHOLD = 256;
 constexpr int32_t HEIGHT_CL_THRESHOLD = 256;
 constexpr char ASTC_CL_PREBUILT_BIN_PATH[] = "/sys_prod/etc/graphic/AstcEncShader_ALN-AL00.bin";
 constexpr char ASTC_CL_RUNTIME_BIN_PATH[] = "/data/storage/el1/base/AstcEncShader.bin";
+constexpr char ASTC_6X6_CL_RUNTIME_BIN_PATH[] = "/data/storage/el1/base/AstcEncShader_6x6.bin";
 std::atomic<bool> g_astcClCompileInProgress = false;
 std::mutex g_astcClCompileMutex;
 #endif
@@ -114,12 +126,12 @@ void AstcCodec::FinishAstcClWarmup()
     g_astcClCompileInProgress.store(false);
 }
 
-void AstcCodec::DoAstcClBinWarmup(const std::string &clBinPath)
+void AstcCodec::DoAstcClBinWarmup(const std::string &clBinPath, int32_t blockDim)
 {
     std::lock_guard<std::mutex> lock(g_astcClCompileMutex);
     if (!CheckClBinIsExistWithLock(clBinPath)) {
         AstcEncBasedCl::ClAstcHandle *astcClEncoder = nullptr;
-        bool warmupSuccess = AstcClCreate(&astcClEncoder, clBinPath) == CL_ASTC_ENC_SUCCESS;
+        bool warmupSuccess = AstcClCreate(&astcClEncoder, clBinPath, blockDim) == CL_ASTC_ENC_SUCCESS;
         if (warmupSuccess) {
             (void)AstcClClose(astcClEncoder);
         }
@@ -129,13 +141,13 @@ void AstcCodec::DoAstcClBinWarmup(const std::string &clBinPath)
     FinishAstcClWarmup();
 }
 
-bool AstcCodec::TriggerAstcClBinWarmup(const std::string &clBinPath)
+bool AstcCodec::TriggerAstcClBinWarmup(const std::string &clBinPath, int32_t blockDim)
 {
     if (!TryStartAstcClWarmup()) {
         return false;
     }
-    std::thread astcClWarmupThread([clBinPath]() {
-        AstcCodec::DoAstcClBinWarmup(clBinPath);
+    std::thread astcClWarmupThread([clBinPath, blockDim]() {
+        AstcCodec::DoAstcClBinWarmup(clBinPath, blockDim);
     });
     astcClWarmupThread.detach();
     return true;
@@ -276,8 +288,15 @@ uint32_t InitAstcencConfig(AstcEncoder* work, TextureEncodeOptions* option)
     unsigned int blockX = option->blockX_;
     unsigned int blockY = option->blockY_;
     unsigned int blockZ = 1;
+    const bool is6x6 = (blockX == ASTC_6X6_DIM) && (blockY == ASTC_6X6_DIM) &&
+        (option->textureEncodeType == TextureEncodeType::SDR_ASTC_6X6);
 
     float quality = ASTCENC_PRE_FAST;
+    // image/sdr_astc_6x6 uses HIGH_QUALITY_PROFILE for both qualities:
+    // q92 -> medium preset, q85 -> fast preset.
+    if (is6x6 && option->quality_ == ASTC_6X6_QUALITY_HIGH) {
+        quality = ASTCENC_PRE_MEDIUM;
+    }
     unsigned int flags = ASTCENC_FLG_SELF_DECOMPRESS_ONLY;
     astcenc_error status = astcenc_config_init(work->profile, blockX, blockY,
         blockZ, quality, flags, &work->config);
@@ -291,7 +310,9 @@ uint32_t InitAstcencConfig(AstcEncoder* work, TextureEncodeOptions* option)
         work->config.tune_candidate_limit = 1;
         work->config.tune_partition_count_limit = 1;
     }
-    if (astcenc_context_alloc(&work->config, 1, &work->codec_context) != ASTCENC_SUCCESS) {
+    // Both image/sdr_astc_6x6 quality 92 (medium) and quality 85 (fast fallback) use ASTC_6X6_THREAD_COUNT threads.
+    const uint32_t numThreads = is6x6 ? ASTC_6X6_THREAD_COUNT : 1U;
+    if (astcenc_context_alloc(&work->config, numThreads, &work->codec_context) != ASTCENC_SUCCESS) {
         return ERROR;
     }
     return SUCCESS;
@@ -393,12 +414,71 @@ static void FreeMem(AstcEncoder *work)
     work->data_out_ = nullptr;
 }
 
+static bool IsGpuEncodeEnabledFor6x6Q85(const TextureEncodeOptions &param)
+{
+    // 6x6 hardware encode is fixed opaque, so its software fallback also drops alpha.
+    return param.enableGPUEncode &&
+        (param.textureEncodeType == TextureEncodeType::SDR_ASTC_6X6) &&
+        (param.quality_ == ASTC_6X6_QUALITY_FAST);
+}
+
+// Temporary workaround for third_party_astc-encoder: load_image_block() ignores dim_stride
+// (only load_image_block_fast_ldr honors it), so stride-padded DMA input must be repacked.
+// Remove this copy after the cross-repo fix in third_party_astc-encoder makes load_image_block() honor dim_stride.
+static bool NeedTightPixmapCopy(const TextureEncodeOptions &param)
+{
+    return IsGpuEncodeEnabledFor6x6Q85(param) && (param.stride_ != param.width_);
+}
+
+static bool CreateTightPixmapCopy(const TextureEncodeOptions &param, const uint8_t *pixmapIn,
+    std::vector<uint8_t> &tightPixmap)
+{
+    if (pixmapIn == nullptr || param.width_ <= 0 || param.height_ <= 0 ||
+        param.stride_ < param.width_) {
+        IMAGE_LOGE("astc tight pixmap invalid w %{public}d, h %{public}d, stride %{public}d",
+            param.width_, param.height_, param.stride_);
+        return false;
+    }
+    constexpr size_t rgbaBytes = sizeof(uint32_t);
+    constexpr size_t alphaOffset = rgbaBytes - 1;
+    constexpr uint8_t opaqueAlpha = std::numeric_limits<uint8_t>::max();
+    const size_t width = static_cast<size_t>(param.width_);
+    const size_t height = static_cast<size_t>(param.height_);
+    if (height != 0 && width > (std::numeric_limits<size_t>::max() / rgbaBytes) / height) {
+        IMAGE_LOGE("astc tight pixmap size overflow");
+        return false;
+    }
+    const size_t dstStride = width * rgbaBytes;
+    tightPixmap.resize(dstStride * height);
+    const size_t srcStride = static_cast<size_t>(param.stride_) * rgbaBytes;
+    for (size_t y = 0; y < height; ++y) {
+        const uint8_t *src = pixmapIn + srcStride * y;
+        uint8_t *dst = tightPixmap.data() + dstStride * y;
+        if (memcpy_s(dst, dstStride, src, dstStride) != 0) {
+            IMAGE_LOGE("astc tight pixmap memcpy failed");
+            tightPixmap.clear();
+            return false;
+        }
+        for (size_t x = 0; x < width; ++x) {
+            dst[x * rgbaBytes + alphaOffset] = opaqueAlpha;
+        }
+    }
+    IMAGE_LOGW("astc 6x6 q85 tight copy: stride %{public}d -> width %{public}d, alpha forced FF",
+        param.stride_, param.width_);
+    return true;
+}
+
 static bool InitMem(AstcEncoder *work, TextureEncodeOptions param)
 {
     if (!work) {
         return false;
     }
     work->swizzle_ = {ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A};
+    if (IsGpuEncodeEnabledFor6x6Q85(param) && (param.stride_ == param.width_)) {
+        // Media-library q85 6x6 drops alpha. For strided input we repack with alpha=FF
+        // and keep the identity swizzle to use the stride-safe fast loader.
+        work->swizzle_.a = ASTCENC_SWZ_1;
+    }
     work->image_.dim_x = static_cast<unsigned int>(param.width_);
     work->image_.dim_y = static_cast<unsigned int>(param.height_);
     work->image_.dim_z = 1;
@@ -435,7 +515,66 @@ static bool InitMem(AstcEncoder *work, TextureEncodeOptions param)
     return true;
 }
 
-bool AstcCodec::AstcSoftwareEncodeCore(TextureEncodeOptions &param, uint8_t *pixmapIn, uint8_t *astcBuffer)
+#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+static bool DoAstcCompressImageMultiThreads(AstcEncoder& work, const TextureEncodeOptions& param)
+{
+    constexpr uint32_t concurrency = ASTC_6X6_THREAD_COUNT;
+    std::array<astcenc_error, concurrency> errors {};
+    auto queue = std::make_unique<ffrt::queue>(ffrt::queue_concurrent, "astcenc_queue",
+        ffrt::queue_attr().max_concurrency(concurrency));
+    if (!queue) {
+        IMAGE_LOGE("Create astcenc queue failed");
+        return false;
+    }
+
+    std::vector<ffrt::task_handle> handles;
+    handles.reserve(concurrency);
+    for (uint32_t c = 0; c < concurrency; ++c) {
+        auto handle = queue->submit_h(
+            [&work, &param, &errors, c]() -> void {
+                errors[c] = astcenc_compress_image(
+                    work.codec_context, &work.image_, &work.swizzle_,
+                    work.data_out_ + TEXTURE_HEAD_BYTES, param.astcBytes - TEXTURE_HEAD_BYTES,
+#if defined(QUALITY_CONTROL) && (QUALITY_CONTROL == 1)
+                    work.calQualityEnable, work.mse,
+#endif
+                    c);
+            },
+            ffrt::task_attr().name(c == 0 ? "astcenc_0" : "astcenc_1")
+                .priority(ffrt_queue_priority_t::ffrt_queue_priority_low)
+                .qos(ffrt_qos_default_t::ffrt_qos_user_initiated)
+            );
+        if (handle) {
+            handles.push_back(handle);
+        }
+    }
+    IMAGE_LOGD("Target concurrency: %{public}d, actual concurrency: %{public}zu",
+        static_cast<int32_t>(concurrency), handles.size());
+    if (handles.size() != concurrency) {
+        IMAGE_LOGW("astcenc submitted %{public}zu of %{public}d tasks",
+            handles.size(), static_cast<int32_t>(concurrency));
+    }
+
+    for (const auto& handle : handles) {
+        queue->wait(handle);
+    }
+
+    work.error_ = ASTCENC_SUCCESS;
+    for (const auto& error : errors) {
+        if (error != ASTCENC_SUCCESS) {
+            work.error_ = error;
+        }
+    }
+
+    // Return false when fewer tasks were submitted or any submitted task failed.
+    // The caller resets the codec context before retrying, so it must not rely
+    // on partially consumed astcenc task-manager state.
+    return (handles.size() == concurrency) && (work.error_ == ASTCENC_SUCCESS);
+}
+#endif
+
+static bool CheckAstcSoftwareEncodeInput(const TextureEncodeOptions &param, const uint8_t *pixmapIn,
+    const uint8_t *astcBuffer)
 {
     if ((pixmapIn == nullptr) || (astcBuffer == nullptr)) {
         IMAGE_LOGE("pixmapIn or astcBuffer is nullptr");
@@ -446,29 +585,60 @@ bool AstcCodec::AstcSoftwareEncodeCore(TextureEncodeOptions &param, uint8_t *pix
                    param.astcBytes, param.width_, param.height_);
         return false;
     }
-    AstcEncoder work;
+    return true;
+}
+
+static bool PrepareAstcSoftwareEncode(AstcEncoder &work, TextureEncodeOptions &param,
+    uint8_t *pixmapIn, int32_t pixmapStride, uint8_t *astcBuffer)
+{
     if (!InitMem(&work, param)) {
-        FreeMem(&work);
+        IMAGE_LOGE("astc InitMem failed");
         return false;
     }
     if (InitAstcencConfig(&work, &param) != SUCCESS) {
         IMAGE_LOGE("astc InitAstcencConfig failed");
-        FreeMem(&work);
         return false;
     }
     work.image_.data[0] = pixmapIn;
+    work.image_.dim_stride = static_cast<unsigned int>(pixmapStride);
     work.data_out_ = astcBuffer;
     if (GenAstcHeader(work.data_out_, work.image_, param) != SUCCESS) {
         IMAGE_LOGE("astc GenAstcHeader failed");
-        FreeMem(&work);
         return false;
     }
-    work.error_ = astcenc_compress_image(work.codec_context, &work.image_, &work.swizzle_,
-        work.data_out_ + TEXTURE_HEAD_BYTES, param.astcBytes - TEXTURE_HEAD_BYTES,
-#if defined(QUALITY_CONTROL) && (QUALITY_CONTROL == 1)
-        work.calQualityEnable, work.mse,
+    return true;
+}
+
+static bool CompressAstcSoftwareEncode(AstcEncoder &work, TextureEncodeOptions &param)
+{
+    work.error_ = ASTCENC_SUCCESS;
+    bool multiThreadDone = false;
+    bool needReset = false;
+#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+    // ffrt is only available on OHOS/Linux builds; other platforms stay single-threaded.
+    const bool isSdrAstc6x6 = (param.textureEncodeType == TextureEncodeType::SDR_ASTC_6X6) &&
+        (param.blockX_ == ASTC_6X6_DIM) && (param.blockY_ == ASTC_6X6_DIM);
+    if (isSdrAstc6x6) {
+        multiThreadDone = DoAstcCompressImageMultiThreads(work, param);
+        needReset = !multiThreadDone;
+    }
 #endif
-        0);
+    if (!multiThreadDone) {
+        // A failed multi-threaded attempt leaves astcenc's task manager consumed or in an error state.
+        // Reusing it without a reset makes this retry depend on leftover state: when every block was already
+        // handed out it becomes a no-op, and after an error it can fail again or report false success.
+        // Reset first so the whole image is really encoded again.
+        if (needReset && astcenc_compress_reset(work.codec_context) != ASTCENC_SUCCESS) {
+            IMAGE_LOGE("astc compress reset failed");
+            return false;
+        }
+        work.error_ = astcenc_compress_image(work.codec_context, &work.image_, &work.swizzle_,
+            work.data_out_ + TEXTURE_HEAD_BYTES, param.astcBytes - TEXTURE_HEAD_BYTES,
+#if defined(QUALITY_CONTROL) && (QUALITY_CONTROL == 1)
+            work.calQualityEnable, work.mse,
+#endif
+            0);
+    }
 #if defined(QUALITY_CONTROL) && (QUALITY_CONTROL == 1)
     if ((ASTCENC_SUCCESS != work.error_) ||
         (work.calQualityEnable && !CheckQuality(work.mse, param.blocksNum, param.blockX_ * param.blockY_))) {
@@ -476,6 +646,36 @@ bool AstcCodec::AstcSoftwareEncodeCore(TextureEncodeOptions &param, uint8_t *pix
     if (ASTCENC_SUCCESS != work.error_) {
 #endif
         IMAGE_LOGE("astc compress failed");
+        return false;
+    }
+    return true;
+}
+
+bool AstcCodec::AstcSoftwareEncodeCore(TextureEncodeOptions &param, uint8_t *pixmapIn, uint8_t *astcBuffer)
+{
+    if (!CheckAstcSoftwareEncodeInput(param, pixmapIn, astcBuffer)) {
+        return false;
+    }
+    // GPU-enabled 6x6 q85 drops alpha. astcenc's ASTCENC_SWZ_1 is a non-identity swizzle, which makes it use
+    // load_image_block(); that loader uses dim_x instead of dim_stride and corrupts stride-padded (e.g. DMA) inputs.
+    // Repack strided input to a tight alpha=FF buffer and keep the identity swizzle so astcenc uses the stride-safe
+    // fast loader. Tight inputs need no copy.
+    std::vector<uint8_t> tightPixmap;
+    uint8_t *pixmapForEncode = pixmapIn;
+    int32_t strideForEncode = param.stride_;
+    if (NeedTightPixmapCopy(param)) {
+        if (!CreateTightPixmapCopy(param, pixmapIn, tightPixmap)) {
+            return false;
+        }
+        pixmapForEncode = tightPixmap.data();
+        strideForEncode = param.width_;
+    }
+    AstcEncoder work;
+    if (!PrepareAstcSoftwareEncode(work, param, pixmapForEncode, strideForEncode, astcBuffer)) {
+        FreeMem(&work);
+        return false;
+    }
+    if (!CompressAstcSoftwareEncode(work, param)) {
         FreeMem(&work);
         return false;
     }
@@ -507,7 +707,14 @@ bool AstcCodec::TryAstcEncBasedOnCl(TextureEncodeOptions &param, uint8_t *inData
         IMAGE_LOGE("astc Please check TryAstcEncBasedOnCl input!");
         return false;
     }
-    if (AstcClCreate(&astcClEncoder, clBinPath) != CL_ASTC_ENC_SUCCESS) {
+    const bool is4x4 = (param.blockX_ == DEFAULT_DIM) && (param.blockY_ == DEFAULT_DIM);
+    const bool is6x6 = (param.blockX_ == ASTC_6X6_DIM) && (param.blockY_ == ASTC_6X6_DIM);
+    if (!is4x4 && !is6x6) {
+        IMAGE_LOGE("astc unsupported CL block size %{public}dx%{public}d!", param.blockX_, param.blockY_);
+        return false;
+    }
+    const int32_t blockDim = is6x6 ? ASTC_6X6_DIM : DEFAULT_DIM;
+    if (AstcClCreate(&astcClEncoder, clBinPath, blockDim) != CL_ASTC_ENC_SUCCESS) {
         IMAGE_LOGE("astc AstcClCreate failed!");
         return false;
     }
@@ -517,7 +724,8 @@ bool AstcCodec::TryAstcEncBasedOnCl(TextureEncodeOptions &param, uint8_t *inData
         AstcClClose(astcClEncoder);
         return false;
     }
-    if (AstcClEncImage(astcClEncoder, &imageIn, buffer) != CL_ASTC_ENC_SUCCESS) {
+    if (AstcClEncImage(astcClEncoder, &imageIn, buffer, static_cast<size_t>(param.astcBytes)) !=
+        CL_ASTC_ENC_SUCCESS) {
         IMAGE_LOGE("astc AstcClEncImage failed!");
         AstcClClose(astcClEncoder);
         return false;
@@ -612,11 +820,11 @@ bool AstcCodec::TryTextureSuperCompress(TextureEncodeOptions &param, uint8_t *as
         case TextureEncodeType::SDR_ASTC_4X4:
         case TextureEncodeType::SDR_ASTC_6X6:
             param.sutProfile = SutProfile::SKIP_SUT;
-            IMAGE_LOGD("sdr/hdr astc is not suit to be compressed to sut!");
+            IMAGE_LOGD("sdr/hdr astc is not suitable to be compressed to sut!");
             return true;
         case TextureEncodeType::ASTC:
             if (skipSutEnc) {
-                IMAGE_LOGD("astc is not suit to be compressed to sut!");
+                IMAGE_LOGD("astc is not suitable to be compressed to sut!");
                 param.sutProfile = SutProfile::SKIP_SUT;
                 return true;
             }
@@ -743,6 +951,7 @@ static bool InitAstcEncPara(TextureEncodeOptions &param, int32_t width, int32_t 
     param.height_ = height;
     param.stride_ = stride;
     param.privateProfile_ = qualityProfile;
+    param.quality_ = astcOpts.quality;
     param.outIsSut = false;
     param.enableGPUEncode = astcOpts.astcPackingOption.enableGPUEncode;
     extractDimensions(astcOpts.format, param);
@@ -858,26 +1067,38 @@ static bool AstcEncProcess(TextureEncodeOptions &param, uint8_t *pixmapIn, uint8
         return false;
     }
 #ifdef ENABLE_ASTC_ENCODE_BASED_GPU
-    bool openClEnc = param.width_ >= WIDTH_CL_THRESHOLD && param.height_ >= HEIGHT_CL_THRESHOLD &&
-        param.privateProfile_ == QualityProfile::HIGH_SPEED_PROFILE;
-    bool enableClEnc = openClEnc && ImageSystemProperties::GetGenThumbWithGpu() &&
-        param.enableGPUEncode &&
-        (param.blockX_ == DEFAULT_DIM) && (param.blockY_ == DEFAULT_DIM); // HardWare only support 4x4 now
-    if (enableClEnc) {
+    const bool gpuBasicEnable = param.width_ >= WIDTH_CL_THRESHOLD && param.height_ >= HEIGHT_CL_THRESHOLD &&
+        ImageSystemProperties::GetGenThumbWithGpu() && param.enableGPUEncode;
+    const bool is4x4EnableCL = gpuBasicEnable &&
+        (param.privateProfile_ == QualityProfile::HIGH_SPEED_PROFILE) &&
+        (param.blockX_ == DEFAULT_DIM) && (param.blockY_ == DEFAULT_DIM);
+    const bool is6x6EnableCL = gpuBasicEnable &&
+        IsGpuEncodeEnabledFor6x6Q85(param) &&
+        (param.blockX_ == ASTC_6X6_DIM) && (param.blockY_ == ASTC_6X6_DIM);
+
+    if (is4x4EnableCL || is6x6EnableCL) {
         IMAGE_LOGI("astc hardware encode begin");
+        std::string prebuiltBinPath {ASTC_CL_PREBUILT_BIN_PATH}; // default: 4x4 prebuiltBin
+        std::string runtimeBinPath {ASTC_CL_RUNTIME_BIN_PATH}; // default: 4x4 runtimeBin
+        if (is6x6EnableCL) {
+            // No prebuilt 6x6 bin currently; use the runtime path for both.
+            prebuiltBinPath = ASTC_6X6_CL_RUNTIME_BIN_PATH;
+            runtimeBinPath = ASTC_6X6_CL_RUNTIME_BIN_PATH;
+        }
         std::string clBinPath;
-        bool hasClBin = AstcCodec::ResolveAstcClBinPath(ASTC_CL_PREBUILT_BIN_PATH, ASTC_CL_RUNTIME_BIN_PATH,
-            clBinPath);
-        IMAGE_LOGI("AstcEncProcess size: %{public}d, %{public}d, block: %{public}d, %{public}d, stride: %{public}d,"\
-            "privateProfile: %{public}d, blocksNum: %{public}d, astcBytes: %{public}d",
-            param.width_, param.height_,  param.blockX_, param.blockY_, param.stride_, param.privateProfile_,
-            param.blocksNum, param.astcBytes);
+        bool hasClBin = AstcCodec::ResolveAstcClBinPath(prebuiltBinPath, runtimeBinPath, clBinPath);
+        IMAGE_LOGI("AstcEncProcess size: (%{public}d, %{public}d), block: (%{public}d, %{public}d), "
+            "stride: %{public}d, quality: %{public}d, privateProfile: %{public}d, gpuEnable: %{public}d, "
+            "blocksNum: %{public}d, astcBytes: %{public}d",
+            param.width_, param.height_, param.blockX_, param.blockY_, param.stride_, param.quality_,
+            param.privateProfile_, static_cast<int32_t>(param.enableGPUEncode), param.blocksNum, param.astcBytes);
         if (hasClBin) {
             param.hardwareFlag = AstcCodec::TryAstcEncBasedOnCl(param, pixmapIn, astcBuffer, clBinPath);
             IMAGE_LOGI("AstcEncProcess hardwareFlag: %{public}d", param.hardwareFlag);
         } else {
             IMAGE_LOGI("AstcEncProcess cl bin miss, fallback to cpu and trigger warmup");
-            (void)AstcCodec::TriggerAstcClBinWarmup(clBinPath);
+            const int32_t blockDim = is6x6EnableCL ? ASTC_6X6_DIM : DEFAULT_DIM;
+            (void)AstcCodec::TriggerAstcClBinWarmup(clBinPath, blockDim);
         }
     }
 #endif
@@ -1043,8 +1264,11 @@ uint32_t AstcCodec::ASTCEncode() __attribute__((no_sanitize("cfi")))
         return ERROR;
     }
     free(astcBuffer);
-    IMAGE_LOGD("astcenc end: %{public}dx%{public}d, GpuFlag %{public}d, sut%{public}d",
-        imageInfo.size.width, imageInfo.size.height, param.hardwareFlag, param.sutProfile);
+    IMAGE_LOGD(
+        "astcenc end: %{public}dx%{public}d, blockSize %{public}dx%{public}d, quality %{public}d, gpuFlag %{public}d, "
+        "sut %{public}d",
+        imageInfo.size.width, imageInfo.size.height, param.blockX_, param.blockY_, param.quality_, param.hardwareFlag,
+        param.sutProfile);
     astcOutput_->SetOffset(packSize);
     return SUCCESS;
 }

@@ -42,6 +42,15 @@ struct PlPackingOptionsForTiff {
 };
 
 struct PlPackingOptionsForAstc {
+    /**
+     * Allow GPU ASTC encoding.
+     *
+     * For image/sdr_astc_6x6 quality 85, GPU encoding does not preserve alpha.
+     * When this flag is true, the software fallback also drops alpha and emits
+     * an opaque result, even if GPU encoding is not actually used, so that the
+     * GPU and fallback paths stay consistent. Without this flag, the q85 6x6
+     * software path keeps alpha. Other formats and qualities also keep alpha.
+     */
     bool enableGPUEncode = false;
 };
 

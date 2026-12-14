@@ -14,7 +14,13 @@
  */
 
 
-constexpr char ASTCCL_6X6_SRC[] = R"ASTCCL6x6(
+#include "astccl_6x6.h"
+
+namespace OHOS {
+namespace ImagePlugin {
+namespace AstcEncBasedCl {
+
+const char ASTCCL_6X6_SRC[] = R"ASTCCL6x6(
 #define LARGE_FLOAT (1e38f)
 
 #define DIM (6)
@@ -1401,8 +1407,8 @@ void GetBlockFromImage(read_only image2d_t inputImage, int width, int height, fl
     }
 }
 
-__kernel void AstcCl(read_only image2d_t inputImage, __global uint4* astcArr,
-                     __global uint* errs, int width, int height)
+__kernel void AstcCl6x6(read_only image2d_t inputImage, __global uint4* astcArr,
+                        __global uint* errs, int width, int height)
 {
     const uint blocksX = (uint)((width + DIM - 1) / DIM);
     const uint blocksY = (uint)((height + DIM - 1) / DIM);
@@ -1431,3 +1437,9 @@ __kernel void AstcCl(read_only image2d_t inputImage, __global uint4* astcArr,
 }
 
 )ASTCCL6x6";
+
+const size_t ASTCCL_6X6_SRC_LENGTH = sizeof(ASTCCL_6X6_SRC);
+
+} // namespace AstcEncBasedCl
+} // namespace ImagePlugin
+} // namespace OHOS

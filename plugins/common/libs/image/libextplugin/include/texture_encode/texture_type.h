@@ -54,6 +54,7 @@ struct TextureEncodeOptions {
     uint8_t blockY_;
     int32_t stride_;
     QualityProfile privateProfile_; // enum type defined in astc-encoder module: HIGH_QUALITY_PROFILE HIGH_SPEED_PROFILE
+    uint8_t quality_ = 0;
     int32_t blocksNum;
     int32_t astcBytes;
     bool enableQualityCheck;
@@ -64,7 +65,7 @@ struct TextureEncodeOptions {
     uint8_t expandNums;
     uint8_t *extInfoBuf;
     int32_t extInfoBytes;
-    TextureEncodeType textureEncodeType;
+    TextureEncodeType textureEncodeType = TextureEncodeType::ASTC;
     bool enableGPUEncode = false;
 };
 
@@ -75,7 +76,7 @@ struct AstcEncoder {
     astcenc_image image_;
     astcenc_swizzle swizzle_;
     uint8_t* data_out_;
-    astcenc_error error_;
+    astcenc_error error_ = ASTCENC_SUCCESS;
 #if defined(QUALITY_CONTROL) && (QUALITY_CONTROL == 1)
     bool calQualityEnable;
     int32_t *mse[RGBA_COM + 1];
@@ -106,7 +107,11 @@ inline static const std::map<std::string, std::map<uint8_t, QualityProfile>> AST
     {
         "image/sdr_astc_6x6",
         {
-            { 92, QualityProfile::HIGH_QUALITY_PROFILE }
+            // q92: CPU only; medium preset; alpha kept.
+            { 92, QualityProfile::HIGH_QUALITY_PROFILE },
+            // q85: media_library (enableGPUEncode): GPU first; CPU fast preset fallback; alpha dropped.
+            //      Other callers: CPU only; fast preset; alpha kept.
+            { 85, QualityProfile::HIGH_QUALITY_PROFILE }
         }
     }
 };
