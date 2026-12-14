@@ -1022,15 +1022,11 @@ napi_value PictureNapi::Release(napi_env env, napi_callback_info info)
         ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Not a Picture instance"),
         IMAGE_LOGE("Release called on a non Picture object"));
 
+    // napi_remove_wrap() runs the wrap finalize callback (PictureNapi::Destructor), which already
+    // deletes the native object: the returned pointer is dangling and must not be touched or deleted
+    // again here. The previous release()/delete pair read freed memory and freed it a second time.
     PictureNapi *picturenapi = nullptr;
     nVal.status = napi_remove_wrap(env, nVal.thisVar, reinterpret_cast<void**>(&picturenapi));
-    // remove_wrap transfers the ownership of the wrapped native object to this call and disables the
-    // finalize callback, so the object must be destroyed here; otherwise it (and the Picture with its
-    // pixel buffers) leaks for the lifetime of the process.
-    if (nVal.status == napi_ok && picturenapi != nullptr) {
-        picturenapi->release();
-        delete picturenapi;
-    }
 
     return nVal.result;
 }

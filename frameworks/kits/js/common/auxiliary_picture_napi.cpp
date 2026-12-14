@@ -457,13 +457,9 @@ napi_value AuxiliaryPictureNapi::Release(napi_env env, napi_callback_info info)
         ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Not an AuxiliaryPicture instance"),
         IMAGE_LOGE("Release called on a non AuxiliaryPicture object"));
 
+    // napi_remove_wrap() runs the wrap finalize callback (AuxiliaryPictureNapi::Destructor), which
+    // deletes the native object, so the returned pointer must not be touched or deleted again here.
     nVal.status = napi_remove_wrap(env, nVal.thisVar, reinterpret_cast<void**>(&auxiliaryPicture));
-    // remove_wrap hands the wrapped native object over to this call and disables the finalize callback,
-    // so it has to be destroyed here or it (and the AuxiliaryPicture it holds) leaks for good.
-    if (nVal.status == napi_ok && auxiliaryPicture != nullptr) {
-        auxiliaryPicture->release();
-        delete auxiliaryPicture;
-    }
 
     return nVal.result;
 }
