@@ -1241,6 +1241,10 @@ bool ImageSource::CheckAllocatorTypeValid(const DecodeOptions &opts)
     if (opts.isAppUseAllocator && opts.allocatorType == AllocatorType::SHARE_MEM_ALLOC && IsDecodeHdrImage(opts)) {
         IMAGE_LOGE("HDR image can't use SHARE_MEM_ALLOC");
         return false;
+    } else if (!IsDecodeHdrImage(opts) && opts.allocatorType == AllocatorType::DMA_ALLOC &&
+        opts.desiredPixelFormat == PixelFormat::ARGB_8888) {
+        IMAGE_LOGE("%{public}s SDR image can't set ARGB_8888 and DMA_ALLOC at the same time!", __func__);
+        return false;
     }
     return true;
 }

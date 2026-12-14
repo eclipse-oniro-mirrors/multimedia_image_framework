@@ -35,7 +35,7 @@ public:
     virtual ~TiffExifMetadata();
     MetadataType GetExifMetadataType() const override
     {
-        return MetadataType::DNG;
+        return MetadataType::TIFF;
     }
     virtual int GetValue(const std::string& key, std::string& value) const override;
     virtual bool SetValue(const std::string& key, const std::string& value) override;
