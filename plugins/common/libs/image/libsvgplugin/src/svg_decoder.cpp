@@ -453,8 +453,8 @@ bool SvgDecoder::BuildStream()
     if (inputStreamPtr_->GetStreamType() == ImagePlugin::BUFFER_SOURCE_TYPE) {
         svgStream_ = std::make_unique<SkMemoryStream>(inputStreamPtr_->GetDataPtr(), length);
     } else {
-        std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[length]());
-        CHECK_ERROR_RETURN_RET_LOG(data == nullptr, false, "[BuildStream] alloc stream data failed.");
+        // make_unique value-initializes the array, so the buffer is zero filled before it is read.
+        auto data = std::make_unique<uint8_t[]>(length);
         uint32_t readSize = 0;
         if (!inputStreamPtr_->Read(length, data.get(), length, readSize)) {
             IMAGE_LOGE("[BuildStream] read failed.");

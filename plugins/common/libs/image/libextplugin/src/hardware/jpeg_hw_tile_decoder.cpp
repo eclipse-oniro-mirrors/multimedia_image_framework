@@ -542,8 +542,7 @@ public:
             REQUIRE_LOG(tmpReadSize <= MAX_HUFFCODE_LENGTH, "DC Decoding error");
             // SSSSValue comes from the raw HUFFVAL byte, an out of range category would make the
             // following shift (1 << T) undefined behaviour.
-            REQUIRE_LOG(SSSSValue < static_cast<uint32_t>(MAX_DC_CATEGORY),
-                "DC category out of range, SSSSValue(%{public}u)", SSSSValue);
+            REQUIRE_LOG(SSSSValue < MAX_DC_CATEGORY, "DC category out of range, SSSSValue(%{public}u)", SSSSValue);
             CHECK_FIFO(SSSSValue);
             addlBits = READ_N_BITS(SSSSValue);
             du.pre_du_dc_value = preDUDC[du.comp];

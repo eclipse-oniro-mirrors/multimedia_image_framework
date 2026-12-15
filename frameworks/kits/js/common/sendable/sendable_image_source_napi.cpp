@@ -669,6 +669,50 @@ static std::unique_ptr<ImageSource> CreateNativeImageSource(napi_env env, napi_v
     return imageSource;
 }
 
+static bool ParseCreatePixelMapArgs(napi_env env, napi_value *argValue, const size_t argCount,
+    const int32_t refCount, ImageSourceAsyncContext *asyncContext)
+{
+    if (argCount == NUM_0) {
+        IMAGE_LOGD("CreatePixelMap with no arg");
+        return true;
+    }
+    if (argCount != NUM_1 && argCount != NUM_2) {
+        IMAGE_LOGE("argCount mismatch");
+        return false;
+    }
+    if (ImageNapiUtils::getType(env, argValue[NUM_0]) == napi_object) {
+        if (!ParseDecodeOptions(env, argValue[NUM_0], &(asyncContext->decodeOpts),
+                                &(asyncContext->index), asyncContext->errMsg)) {
+            IMAGE_LOGE("DecodeOptions mismatch");
+        }
+    }
+    if (ImageNapiUtils::getType(env, argValue[argCount - 1]) == napi_function) {
+        napi_create_reference(env, argValue[argCount - 1], refCount, &asyncContext->callbackRef);
+    }
+    return true;
+}
+
+static void ReleaseAsyncContextOnFailure(napi_env env, ImageSourceAsyncContext *asyncContext)
+{
+    // The async work was never queued, so the complete callback will not run: release the created
+    // work handle, settle the promise and drop the callback reference here, otherwise the work
+    // handle leaks and the promise never settles.
+    if (asyncContext->work != nullptr) {
+        napi_delete_async_work(env, asyncContext->work);
+        asyncContext->work = nullptr;
+    }
+    if (asyncContext->deferred != nullptr) {
+        napi_value errorValue = nullptr;
+        if (napi_get_undefined(env, &errorValue) != napi_ok || errorValue == nullptr) {
+            IMAGE_LOGE("fail to create undefined value, deferred will not be settled");
+        } else if (napi_reject_deferred(env, asyncContext->deferred, errorValue) != napi_ok) {
+            IMAGE_LOGE("fail to reject deferred");
+        }
+        asyncContext->deferred = nullptr;
+    }
+    NAPI_CHECK_AND_DELETE_REF(env, asyncContext->callbackRef);
+}
+
 napi_value SendableImageSourceNapi::CreatePixelMap(napi_env env, napi_callback_info info)
 {
     napi_value result = nullptr;
@@ -695,20 +739,7 @@ napi_value SendableImageSourceNapi::CreatePixelMap(napi_env env, napi_callback_i
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rImageSource),
         nullptr, IMAGE_LOGE("empty native rImageSource"));
 
-    if (argCount == NUM_0) {
-        IMAGE_LOGD("CreatePixelMap with no arg");
-    } else if (argCount == NUM_1 || argCount == NUM_2) {
-        if (ImageNapiUtils::getType(env, argValue[NUM_0]) == napi_object) {
-            if (!ParseDecodeOptions(env, argValue[NUM_0], &(asyncContext->decodeOpts),
-                                    &(asyncContext->index), asyncContext->errMsg)) {
-                IMAGE_LOGE("DecodeOptions mismatch");
-            }
-        }
-        if (ImageNapiUtils::getType(env, argValue[argCount - 1]) == napi_function) {
-            napi_create_reference(env, argValue[argCount - 1], refCount, &asyncContext->callbackRef);
-        }
-    } else {
-        IMAGE_LOGE("argCount mismatch");
+    if (!ParseCreatePixelMapArgs(env, argValue, argCount, refCount, asyncContext.get())) {
         return result;
     }
     if (asyncContext->callbackRef == nullptr) {
@@ -723,23 +754,7 @@ napi_value SendableImageSourceNapi::CreatePixelMap(napi_env env, napi_callback_i
 
     if (!IMG_IS_OK(status)) {
         IMAGE_LOGE("fail to create async work");
-        // The async work was never queued, so the complete callback will not run: release the created
-        // work handle, settle the promise and drop the callback reference here, otherwise the work
-        // handle leaks and the promise never settles.
-        if (asyncContext->work != nullptr) {
-            napi_delete_async_work(env, asyncContext->work);
-            asyncContext->work = nullptr;
-        }
-        if (asyncContext->deferred != nullptr) {
-            napi_value errorValue = nullptr;
-            if (napi_get_undefined(env, &errorValue) != napi_ok || errorValue == nullptr) {
-                IMAGE_LOGE("fail to create undefined value, deferred will not be settled");
-            } else if (napi_reject_deferred(env, asyncContext->deferred, errorValue) != napi_ok) {
-                IMAGE_LOGE("fail to reject deferred");
-            }
-            asyncContext->deferred = nullptr;
-        }
-        NAPI_CHECK_AND_DELETE_REF(env, asyncContext->callbackRef);
+        ReleaseAsyncContextOnFailure(env, asyncContext.get());
         return nullptr;
     }
     return result;

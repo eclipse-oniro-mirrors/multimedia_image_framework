@@ -452,7 +452,7 @@ static std::unique_ptr<OHOS::Media::AuxiliaryPicture> CreateAuxiliaryPictureExec
     }
     // PixelMap::Create compares the colorLength argument with the pixel count, while buffer.size() is a
     // byte count: an undersized buffer used to be read out of bounds. CreateForApi validates the same
-    // parameters and expands an undersized buffer (zero padded), matching the JS and NDK entries.
+    // parameters and expands an undersized buffer (zero padded), matching the JS and native C entries.
     auto tmpPixelmap = OHOS::Media::PixelMap::CreateForApi(colors, static_cast<uint32_t>(buffer.size()), opts);
     std::shared_ptr<OHOS::Media::PixelMap> pixelmap = std::move(tmpPixelmap);
     auto picture = OHOS::Media::AuxiliaryPicture::Create(pixelmap, type, size);

@@ -1737,6 +1737,56 @@ static bool IsEntryAddedToContent(const ExifContent *content, const ExifEntry *e
     return false;
 }
 
+static ExifEntry *CreateUndefinedEntryWithMem(ExifContent *content, const ExifTag &tag, const size_t valueLen)
+{
+    // Create a memory allocator to manage this ExifEntry
+    ExifMem *exifMem = exif_mem_new_default();
+    if (exifMem == nullptr) {
+        IMAGE_LOGE("Failed to create memory allocator for ExifEntry.");
+        return nullptr;
+    }
+
+    // Create a new ExifEntry using our allocator
+    ExifEntry *entry = exif_entry_new_mem(exifMem);
+    if (entry == nullptr) {
+        IMAGE_LOGE("Failed to create new ExifEntry using memory allocator.");
+        exif_mem_unref(exifMem);
+        return nullptr;
+    }
+
+    // Allocate memory to use for holding the tag data
+    void *buffer = exif_mem_alloc(exifMem, valueLen);
+    if (buffer == nullptr) {
+        IMAGE_LOGE("Failed to allocate memory for tag data.");
+        exif_entry_unref(entry);
+        exif_mem_unref(exifMem);
+        return nullptr;
+    }
+
+    // Fill in the entry
+    entry->data = static_cast<unsigned char *>(buffer);
+    entry->size = valueLen;
+    entry->tag = tag;
+    entry->components = valueLen;
+    entry->format = EXIF_FORMAT_UNDEFINED;
+
+    // Attach the ExifEntry to an IFD
+    exif_content_add_entry(content, entry);
+
+    // The ExifMem is owned by the ExifEntry now
+    exif_mem_unref(exifMem);
+    if (!IsEntryAddedToContent(content, entry)) {
+        // The content did not take a reference, drop the creator reference and fail,
+        // otherwise the returned entry would be a dangling pointer.
+        exif_entry_unref(entry);
+        IMAGE_LOGE("Failed to add the recreated ExifEntry to the IFD.");
+        return nullptr;
+    }
+    // The ExifEntry is now owned by the content
+    exif_entry_unref(entry);
+    return entry;
+}
+
 ExifEntry *ExifMetadata::CreateEntry(const std::string &key, const ExifTag &tag, const size_t valueLen)
 {
     ExifEntry *entry = exif_entry_new();
@@ -1766,50 +1816,10 @@ ExifEntry *ExifMetadata::CreateEntry(const std::string &key, const ExifTag &tag,
 
     if (entry->format == EXIF_FORMAT_UNDEFINED && entry->size != valueLen) {
         exif_content_remove_entry(content, entry);
-
-        // Create a memory allocator to manage this ExifEntry
-        ExifMem *exifMem = exif_mem_new_default();
-        cond = exifMem == nullptr;
-        CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Failed to create memory allocator for ExifEntry.");
-
-        // Create a new ExifEntry using our allocator
-        entry = exif_entry_new_mem(exifMem);
+        entry = CreateUndefinedEntryWithMem(content, tag, valueLen);
         if (entry == nullptr) {
-            IMAGE_LOGE("Failed to create new ExifEntry using memory allocator.");
-            exif_mem_unref(exifMem);
             return nullptr;
         }
-
-        // Allocate memory to use for holding the tag data
-        void *buffer = exif_mem_alloc(exifMem, valueLen);
-        if (buffer == nullptr) {
-            IMAGE_LOGE("Failed to allocate memory for tag data.");
-            exif_entry_unref(entry);
-            exif_mem_unref(exifMem);
-            return nullptr;
-        }
-
-        // Fill in the entry
-        entry->data = static_cast<unsigned char *>(buffer);
-        entry->size = valueLen;
-        entry->tag = tag;
-        entry->components = valueLen;
-        entry->format = EXIF_FORMAT_UNDEFINED;
-
-        // Attach the ExifEntry to an IFD
-        exif_content_add_entry(content, entry);
-
-        // The ExifMem is owned by the ExifEntry now
-        exif_mem_unref(exifMem);
-        if (!IsEntryAddedToContent(content, entry)) {
-            // The content did not take a reference, drop the creator reference and fail,
-            // otherwise the returned entry would be a dangling pointer.
-            exif_entry_unref(entry);
-            IMAGE_LOGE("Failed to add the recreated ExifEntry to the IFD.");
-            return nullptr;
-        }
-        // The ExifEntry is now owned by the content
-        exif_entry_unref(entry);
     }
     return entry;
 }
