@@ -93,8 +93,10 @@ struct HdrMetadata {
     std::vector<uint8_t> staticMetadata;
     std::vector<uint8_t> dynamicMetadata;
     bool extendMetaFlag = false;
-    HDRVividExtendMetadata extendMeta;
-    int32_t hdrMetadataType;
+    // Value-initialized: HdrMetadata is also default-constructed and its scalar metadata is read
+    // afterwards (e.g. the ISO range check), so leaving these fields indeterminate would be UB.
+    HDRVividExtendMetadata extendMeta = {};
+    int32_t hdrMetadataType = 0;
 };
 
 struct LogResMapMetadata {

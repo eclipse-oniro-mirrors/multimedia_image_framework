@@ -513,8 +513,9 @@ static bool GetXYZFromTag(const uint8_t* buffer, uint32_t offset, uint32_t size,
     CHECK_ERROR_RETURN_RET(XYZ_TAG_LENGTH > size || offset > size - XYZ_TAG_LENGTH, false);
     // s15Fixed16Number to float
     auto toFixed16 = [](const uint8_t* p) -> float {
-        int32_t val = (p[OFFSET_0] << SHIFT_BITS_24) | (p[OFFSET_1] << SHIFT_BITS_16) |
-            (p[OFFSET_2] << SHIFT_BITS_8) | p[OFFSET_3];
+        // Shift in the unsigned domain: (int)p[OFFSET_0] << SHIFT_BITS_24 is undefined for
+        // p[OFFSET_0] >= 0x80 and ICC tag bytes are attacker controlled.
+        int32_t val = static_cast<int32_t>(U8ToU32(p));
         return static_cast<float>(val) / OVERFLOW_CHECK;
     };
 
@@ -528,14 +529,11 @@ static bool GetGammaFromTRCTag(const uint8_t* buffer, uint32_t offset, uint32_t 
 {
     CHECK_ERROR_RETURN_RET(buffer == nullptr || gamma == nullptr, false);
     CHECK_ERROR_RETURN_RET(SHIFT_BITS_4 > size || offset > size - SHIFT_BITS_4, false);
-    uint32_t curveType = (buffer[offset] << SHIFT_BITS_24) | (buffer[offset + OFFSET_1] << SHIFT_BITS_16) |
-        (buffer[offset + OFFSET_2] << SHIFT_BITS_8) | buffer[offset + OFFSET_3];
-
+    uint32_t curveType = U8ToU32(buffer + offset);
     if (curveType == TERC_TAG) {
         CHECK_ERROR_RETURN_RET(offset + OFFSET_12 > size, false);
-        int32_t val = (buffer[offset + SHIFT_BITS_8] << SHIFT_BITS_24) |
-            (buffer[offset + SHIFT_BITS_9] << SHIFT_BITS_16) |
-            (buffer[offset + SHIFT_BITS_10] << SHIFT_BITS_8) | buffer[offset + SHIFT_BITS_11];
+        // Same unsigned-domain shift as U8ToU32: the trc/gamma bytes are from the untrusted ICC.
+        int32_t val = static_cast<int32_t>(U8ToU32(buffer + offset + SHIFT_BITS_8));
         *gamma = static_cast<float>(val) / OVERFLOW_CHECK;
         return true;
     }

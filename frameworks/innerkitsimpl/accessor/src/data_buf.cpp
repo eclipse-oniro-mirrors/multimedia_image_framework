@@ -38,7 +38,6 @@ const uint32_t BYTE_2_MASK = 0x0000ff00U;
 const uint32_t BYTE_3_MASK = 0x00ff0000U;
 const uint32_t BYTE_4_MASK = 0xff000000U;
 
-const uint32_t BYTE_1_SHIFT = 0;
 const uint32_t BYTE_2_SHIFT = 8;
 const uint32_t BYTE_3_SHIFT = 16;
 const uint32_t BYTE_4_SHIFT = 24;
@@ -184,12 +183,18 @@ uint32_t GetULong(const byte *buf, ByteOrder byteOrder)
     if (buf == nullptr) {
         return 0;
     }
+    // Shift in the unsigned domain: a byte promoted to int and shifted by 24 is undefined for
+    // values >= 0x80, and these bytes come straight from untrusted image files.
     if (byteOrder == littleEndian) {
-        return (buf[BYTE_4_POSITION] << BYTE_4_SHIFT) | (buf[BYTE_3_POSITION] << BYTE_3_SHIFT) |
-            (buf[BYTE_2_POSITION] << BYTE_2_SHIFT) | (buf[BYTE_1_POSITION] << BYTE_1_SHIFT);
+        return (static_cast<uint32_t>(buf[BYTE_4_POSITION]) << BYTE_4_SHIFT) |
+            (static_cast<uint32_t>(buf[BYTE_3_POSITION]) << BYTE_3_SHIFT) |
+            (static_cast<uint32_t>(buf[BYTE_2_POSITION]) << BYTE_2_SHIFT) |
+            static_cast<uint32_t>(buf[BYTE_1_POSITION]);
     }
-    return (buf[BYTE_1_POSITION] << BYTE_4_SHIFT) | (buf[BYTE_2_POSITION] << BYTE_3_SHIFT) |
-        (buf[BYTE_3_POSITION] << BYTE_2_SHIFT) | (buf[BYTE_4_POSITION] << BYTE_1_SHIFT);
+    return (static_cast<uint32_t>(buf[BYTE_1_POSITION]) << BYTE_4_SHIFT) |
+        (static_cast<uint32_t>(buf[BYTE_2_POSITION]) << BYTE_3_SHIFT) |
+        (static_cast<uint32_t>(buf[BYTE_3_POSITION]) << BYTE_2_SHIFT) |
+        static_cast<uint32_t>(buf[BYTE_4_POSITION]);
 }
 } // namespace Media
 } // namespace OHOS

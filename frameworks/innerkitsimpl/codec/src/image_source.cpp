@@ -1075,8 +1075,17 @@ bool ImageSource::IsSupportAllocatorType(DecodeOptions& decOps, int32_t allocato
 
 static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorType allocType, PlImageBuffer &buffer)
 {
+    if (buffer.buffer == nullptr && buffer.context == nullptr) {
+        // Already released by another path: do not call the application free callback a second time.
+        return;
+    }
     if (func != nullptr) {
         func(buffer.buffer, buffer.context, buffer.bufferSize);
+        // Invalidate as well: the same context can reach a second release path (e.g. the decoder freed
+        // it through the application allocator and the caller then frees the context again).
+        buffer.buffer = nullptr;
+        buffer.bufferSize = 0;
+        buffer.context = nullptr;
         return;
     }
 
@@ -1085,12 +1094,13 @@ static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorTy
         int *fd = static_cast<int *>(buffer.context);
         if (buffer.buffer != nullptr) {
             ::munmap(buffer.buffer, buffer.bufferSize);
-            buffer.buffer = nullptr;
         }
         if (fd != nullptr) {
             ::close(*fd);
+            // The fd wrapper is allocated by the decoders (new int32_t) with freeFunc == nullptr, so
+            // this function owns it; other release paths (PixelMap::ReleaseSharedMemory) delete it too.
+            delete fd;
         }
-        return;
     } else if (allocType == AllocatorType::DMA_ALLOC) {
         if (buffer.buffer != nullptr) {
             ImageUtils::SurfaceBuffer_Unreference(static_cast<SurfaceBuffer *>(buffer.context));
@@ -1108,6 +1118,10 @@ static void FreeContextBuffer(const Media::CustomFreePixelMap &func, AllocatorTy
         buffer.buffer = nullptr;
     }
 #endif
+    // Invalidate the released buffer so a second release path cannot munmap/close/delete it again.
+    buffer.buffer = nullptr;
+    buffer.bufferSize = 0;
+    buffer.context = nullptr;
 }
 
 void ImageSource::ContextToAddrInfos(DecodeContext &context, PixelMapAddrInfos &addrInfos)
@@ -1310,6 +1324,65 @@ void ImageSource::SetAnimationSize(uint32_t index, const DecodeOptions &opts, Im
     }
 }
 
+void ImageSource::UpdateXmageCoordsFromExif()
+{
+    // hasValidXmageCoords_ is used to judge whether the image contains valid xmage coordinates.
+    hasValidXmageCoords_ = false;
+    if (CreatExifMetadataByImageSource() != SUCCESS) {
+        return;
+    }
+    auto metadataPtr = exifMetadata_->Clone();
+    if (metadataPtr != nullptr) {
+        hasValidXmageCoords_ = metadataPtr->ExtractXmageCoordinates(coordMetadata_);
+    }
+}
+
+// The AI post process may have replaced the requested size with a better one; restore the caller's
+// value so the following conversion uses the size the caller asked for.
+static void ApplyRequestedDesiredSize(DecodeOptions &target, const DecodeOptions &requested)
+{
+    if (target.resolutionQuality != ResolutionQuality::HIGH) {
+        return;
+    }
+    if (!IsSizeVailed(requested.desiredSize)) {
+        return;
+    }
+    bool sameWidth = target.desiredSize.width == requested.desiredSize.width;
+    bool sameHeight = target.desiredSize.height == requested.desiredSize.height;
+    if (sameWidth && sameHeight) {
+        return;
+    }
+    target.desiredSize.width = requested.desiredSize.width;
+    target.desiredSize.height = requested.desiredSize.height;
+}
+
+void ImageSource::PrintExtendedDecodeSuccess(const ImageInfo &info, const DecodeContext &context,
+    const DecodeOptions &opts, const std::unique_ptr<PixelMap> &pixelMap, uint64_t decodeStartTime)
+{
+    bool isAnimationFormat = "image/gif" == sourceInfo_.encodedFormat ||
+        "image/webp" == sourceInfo_.encodedFormat;
+    if (isAnimationFormat) {
+        return;
+    }
+    const size_t streamSize = GetDfxStreamSize(sourceStreamPtr_.get());
+    const int complete = sourceStreamPtr_ == nullptr ? -1 :
+        static_cast<int>(sourceStreamPtr_->GetReadState());
+    const int32_t colorSpace = static_cast<int32_t>(pixelMap->InnerGetGrColorSpace().GetColorSpaceName());
+    IMAGE_LOGI("CreatePixelMap success, id:%{public}lu,format:%{public}s, dSize:(%{public}d,%{public}d),"
+        "sSize:(%{public}d,%{public}d),hard:%{public}d,dHdr:%{public}d,sHdr:%{public}d,memType:%{public}d,"
+        "pixelFormat:%{public}d,srcSize:%{public}zu,complete:%{public}d,CS:%{public}d,cost %{public}lu us",
+        static_cast<unsigned long>(imageId_), sourceInfo_.encodedFormat.c_str(), opts.desiredSize.width,
+        opts.desiredSize.height, info.size.width, info.size.height, context.isHardDecode,
+        opts.desiredDynamicRange, context.hdrType, pixelMap->GetAllocatorType(),
+        static_cast<int32_t>(pixelMap->GetPixelFormat()), streamSize, complete, colorSpace,
+        static_cast<unsigned long>(GetNowTimeMicroSeconds() - decodeStartTime));
+    // The sample is a Base64 dump of decoded user pixels written to hilog (readable across
+    // processes), so keep it behind the same DFX switch as the other dump paths (default off).
+    if (ImageSystemProperties::GetDumpImageEnabled()) {
+        ImageUtils::SampleAndPrintPixelMap(pixelMap);
+    }
+}
+
 unique_ptr<PixelMap> ImageSource::CreatePixelMapExtended(uint32_t index, const DecodeOptions &opts,
     uint32_t &errorCode, bool *isPartialOutput)
 {
@@ -1334,6 +1407,13 @@ unique_ptr<PixelMap> ImageSource::CreatePixelMapExtended(uint32_t index, const D
         return nullptr;
     }
     UpdateHdrCanvasFlagFromExif();
+    // The only caller reaches here through IsExtendedCodec(mainDecoder_.get()), i.e. with a live
+    // decoder; keep an explicit guard so a future caller cannot dereference a borrowed/missing decoder.
+    if (mainDecoder_ == nullptr) {
+        IMAGE_LOGE("[ImageSource]mainDecoder_ is nullptr.");
+        errorCode = ERR_IMAGE_DECODE_FAILED;
+        return nullptr;
+    }
     std::string pluginType = mainDecoder_->GetPluginType();
     imageEvent.SetPluginType(pluginType);
     Size heifGridTileSize = mainDecoder_->GetHeifGridTileSize();
@@ -1347,15 +1427,7 @@ unique_ptr<PixelMap> ImageSource::CreatePixelMapExtended(uint32_t index, const D
         PrintDecodeSourceState("get_image_info", errorCode, imageEvent);
         return nullptr;
     }
-    //Extract Exif Metadata，hasValidXmageCoords_ is used for judgeing
-    //whether the image contains valid xmage coordinates.
-    hasValidXmageCoords_ = false;
-    if (CreatExifMetadataByImageSource() == SUCCESS) {
-        auto metadataPtr = exifMetadata_->Clone();
-        if (metadataPtr != nullptr) {
-            hasValidXmageCoords_ = metadataPtr->ExtractXmageCoordinates(coordMetadata_);
-        }
-    }
+    UpdateXmageCoordsFromExif();
     ImagePlugin::PlImageInfo plInfo;
     DecodeContext context = DecodeImageDataToContextExtended(index, info, plInfo, imageEvent, errorCode);
     if (isPartialOutput != nullptr) {
@@ -1376,12 +1448,7 @@ unique_ptr<PixelMap> ImageSource::CreatePixelMapExtended(uint32_t index, const D
     auto res = ImageAiProcess(info.size, opts, isHdr, context, plInfo);
     if (res != SUCCESS) {
         IMAGE_LOGD("[ImageSource] ImageAiProcess fail, isHdr%{public}d, ret:%{public}u.", isHdr, res);
-        if (opts_.resolutionQuality == ResolutionQuality::HIGH && (IsSizeVailed(opts.desiredSize) &&
-            (opts_.desiredSize.width != opts.desiredSize.width ||
-            opts_.desiredSize.height != opts.desiredSize.height))) {
-            opts_.desiredSize.width = opts.desiredSize.width;
-            opts_.desiredSize.height = opts.desiredSize.height;
-        }
+        ApplyRequestedDesiredSize(opts_, opts);
     }
     UpdatePlImageInfo(context, plInfo, mainDecoder_);
 
@@ -1394,35 +1461,12 @@ unique_ptr<PixelMap> ImageSource::CreatePixelMapExtended(uint32_t index, const D
     if (!context.ifPartialOutput) {
         NotifyDecodeEvent(decodeListeners_, DecodeEvent::EVENT_COMPLETE_DECODE, nullptr);
     }
-    const bool isAnimationFormat = "image/gif" == sourceInfo_.encodedFormat ||
-        "image/webp" == sourceInfo_.encodedFormat;
-    if (!isAnimationFormat) {
-        // 成功日志合并源流大小、读取完整性与最终输出色域，避免与 PrintDecodeSourceState 重复输出。
-        const size_t streamSize = GetDfxStreamSize(sourceStreamPtr_.get());
-        const int complete = sourceStreamPtr_ == nullptr ? -1 :
-            static_cast<int>(sourceStreamPtr_->GetReadState());
-        const int32_t colorSpace = static_cast<int32_t>(pixelMap->InnerGetGrColorSpace().GetColorSpaceName());
-        IMAGE_LOGI("CreatePixelMap success, id:%{public}lu,format:%{public}s, dSize:(%{public}d,%{public}d),"
-            "sSize:(%{public}d,%{public}d),hard:%{public}d,dHdr:%{public}d,sHdr:%{public}d,memType:%{public}d,"
-            "pixelFormat:%{public}d,srcSize:%{public}zu,complete:%{public}d,CS:%{public}d,cost %{public}lu us",
-            static_cast<unsigned long>(imageId_), sourceInfo_.encodedFormat.c_str(), opts.desiredSize.width,
-            opts.desiredSize.height, info.size.width, info.size.height, context.isHardDecode,
-            opts.desiredDynamicRange, context.hdrType, pixelMap->GetAllocatorType(),
-            static_cast<int32_t>(pixelMap->GetPixelFormat()), streamSize, complete, colorSpace,
-            static_cast<unsigned long>(GetNowTimeMicroSeconds() - decodeStartTime));
-        ImageUtils::SampleAndPrintPixelMap(pixelMap);
-    }
+    PrintExtendedDecodeSuccess(info, context, opts, pixelMap, decodeStartTime);
     // 成功信息已在上方合并输出（动画格式按既有约定不输出成功日志），此处仅保留 DEBUG 诊断字段。
     PrintDecodeSourceState("decode_done", SUCCESS, imageEvent, static_cast<int32_t>(context.grColorSpaceName),
         pixelMap.get(), true);
 
-    {
-        std::unique_lock<std::recursive_mutex> guard(decodingMutex_);
-        if (CreatExifMetadataByImageSource() == SUCCESS) {
-            auto metadataPtr = exifMetadata_->Clone();
-            pixelMap->SetExifMetadata(metadataPtr);
-        }
-    }
+    AttachExifMetadataToPixelMap(*pixelMap);
     if (NeedConvertToYuv(opts.desiredPixelFormat, pixelMap->GetPixelFormat())) {
         uint32_t convertRes = ImageFormatConvert::RGBConvertImageFormatOptionUnique(
             pixelMap, plInfo.pixelFormat, opts_.desiredPixelFormat);

@@ -58,6 +58,11 @@ private:
     static std::vector<uint8_t> PackBaseISOMarker();
     static std::vector<uint8_t> PackHdrMediaTypeMarker(Media::HdrMetadata& hdrMetadata);
     static uint32_t GetBaseVividMarkerSize();
+    // Write the base image/gainmap blocks; they reuse the private marker packers above.
+    static uint32_t WriteBaseImageBlock(sk_sp<SkData>& baseImage, uint32_t offset, uint32_t gainmapSize,
+        sk_sp<SkData> depthImage, SkWStream& output);
+    static uint32_t WriteGainmapImageBlock(sk_sp<SkData>& gainmapImage, const std::vector<uint8_t>& isoPack,
+        const std::vector<uint8_t>& vividPack, const std::vector<uint8_t>& mediaTypeInfo, SkWStream& output);
 };
 
 class HdrHeifPackerHelper {

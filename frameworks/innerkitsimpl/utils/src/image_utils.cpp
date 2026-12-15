@@ -1218,6 +1218,16 @@ static std::string StringifyHDRVividExtendMetadata(const HDRVividExtendMetadata&
     return hdrExtendMetadataStr;
 }
 
+// Copy one scalar field out of the (untrusted) HDI metadata blob, keeping the bounds check with the copy.
+static void CopyHdrScalarField(void *dst, const std::vector<uint8_t> &src, size_t copySize, size_t offset, size_t size)
+{
+    bool invalid = dst == nullptr || offset > copySize || size > copySize - offset;
+    CHECK_ERROR_RETURN(invalid);
+    if (memcpy_s(dst, size, src.data() + offset, size) != EOK) {
+        IMAGE_LOGW("HDR metadata dump: copy field at offset %{public}zu failed", offset);
+    }
+}
+
 void ImageUtils::DumpHdrExtendMetadataEnabled(sptr<SurfaceBuffer>& buffer, const std::string& fileName)
 {
     bool cond = !ImageSystemProperties::GetDumpHdrEnabled() || buffer == nullptr;
@@ -1230,14 +1240,37 @@ void ImageUtils::DumpHdrExtendMetadataEnabled(sptr<SurfaceBuffer>& buffer, const
     buffer->GetMetadata(HDI::Display::Graphic::Common::V1_0::ATTRKEY_HDR_DYNAMIC_METADATA, dynamicMetadata);
     HDRVividExtendMetadata extendMetadata = {};
 
-    size_t copySize = std::min(sizeof(HDRVividExtendMetadata), dynamicMetadata.size());
-    int32_t memCpyRes = memcpy_s(&extendMetadata, sizeof(HDRVividExtendMetadata),
-        dynamicMetadata.data(), copySize);
-    if (memCpyRes != EOK) {
-        IMAGE_LOGE("%{public}s memcpy_s extendMetadata fail, error: %{public}d", __func__, memCpyRes);
-        return;
-    }
-    SafeResetExtendMetadataVectors(extendMetadata);
+    // The blob comes from the graphics HDI and is only interpreted here on a best-effort basis: copy
+    // the scalar fields at their struct offsets and never overwrite the std::vector members, whose
+    // control blocks would later be handed to the allocator when the vectors are reset (arbitrary free).
+    const size_t copySize = std::min(sizeof(HDRVividExtendMetadata), dynamicMetadata.size());
+    static const HDRVividExtendMetadata LAYOUT = {};
+    auto fieldOffset = [](const void *field) {
+        return static_cast<size_t>(reinterpret_cast<const uint8_t *>(field) -
+            reinterpret_cast<const uint8_t *>(&LAYOUT));
+    };
+    auto copyScalarField = [&dynamicMetadata, copySize](void *dst, size_t offset, size_t size) {
+        CopyHdrScalarField(dst, dynamicMetadata, copySize, offset, size);
+    };
+    const size_t gainmapOffset = fieldOffset(&LAYOUT.gainmapColorMeta);
+    const size_t gainmapIccSize = fieldOffset(&LAYOUT.gainmapColorMeta.enhanceICCSize);
+    const size_t gainmapMappingFlag = fieldOffset(&LAYOUT.gainmapColorMeta.combineMappingFlag);
+    const size_t gainmapMapping = fieldOffset(&LAYOUT.gainmapColorMeta.combineMapping);
+    const size_t baseColorOffset = fieldOffset(&LAYOUT.baseColorMeta);
+    const size_t baseIccSize = fieldOffset(&LAYOUT.baseColorMeta.baseIccSize);
+    const size_t baseMappingFlag = fieldOffset(&LAYOUT.baseColorMeta.baseMappingFlag);
+    const size_t baseMapping = fieldOffset(&LAYOUT.baseColorMeta.baseMapping);
+    copyScalarField(&extendMetadata.metaISO, fieldOffset(&LAYOUT.metaISO), sizeof(ISOMetadata));
+    copyScalarField(&extendMetadata.gainmapColorMeta.enhanceDataColorPrimary, gainmapOffset,
+        gainmapIccSize - gainmapOffset); // colour fields (and alignment padding) before the ICC size
+    copyScalarField(&extendMetadata.gainmapColorMeta.enhanceICCSize, gainmapIccSize, sizeof(unsigned short));
+    copyScalarField(&extendMetadata.gainmapColorMeta.combineMappingFlag, gainmapMappingFlag,
+        gainmapMapping - gainmapMappingFlag); // flag + size + matrix, stopping before the mapping vector
+    copyScalarField(&extendMetadata.baseColorMeta.baseColorPrimary, baseColorOffset,
+        baseIccSize - baseColorOffset);
+    copyScalarField(&extendMetadata.baseColorMeta.baseIccSize, baseIccSize, sizeof(unsigned short));
+    copyScalarField(&extendMetadata.baseColorMeta.baseMappingFlag, baseMappingFlag,
+        baseMapping - baseMappingFlag);
     std::string hdrExtendMetadataStr = StringifyHDRVividExtendMetadata(extendMetadata);
     DumpData(reinterpret_cast<const char*>(hdrExtendMetadataStr.data()), hdrExtendMetadataStr.size(), fileSuffix,
         buffer->GetBufferId());

@@ -30,6 +30,10 @@ public:
     static ConverterHandle& GetInstance();
     void InitConverter();
     void DeInitConverter();
+    // Triggers the lazy load if needed and reports whether converter_ holds valid function pointers.
+    // Callers must check this before GetHandle(): a failed load leaves converter_ zero-initialized and
+    // calling its function pointers would jump to address 0.
+    bool IsReady();
     const OHOS::OpenSourceLibyuv::ImageYuvConverter &GetHandle();
     using DlHandle = void *;
 

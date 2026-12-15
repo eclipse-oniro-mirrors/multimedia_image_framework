@@ -535,10 +535,27 @@ void ImageReceiverImpl::ReleaseSync()
     ReleaseSyncProcess(args, this);
 }
 
+// Same trust-boundary check as createImageCreator: the media layer forwards these int32 values to
+// Surface as-is, so non-positive values must be rejected here (no upper bound is documented).
+static bool IsValidReceiverOptions(int32_t width, int32_t height, int32_t capacity)
+{
+    bool invalidSize = width <= 0 || height <= 0;
+    bool invalidCapacity = capacity <= 0;
+    bool invalid = invalidSize || invalidCapacity;
+    CHECK_ERROR_RETURN_RET_LOG(invalid, false, "invalid size %{public}d-%{public}d or capacity %{public}d",
+        width, height, capacity);
+    return true;
+}
+
 optional<ImageReceiver> CreateImageReceiver(Size const& size, ImageFormat format, int32_t capacity)
 {
     if (!CheckFormat(format.get_value())) {
         ImageTaiheUtils::ThrowExceptionError(OHOS::Media::COMMON_ERR_INVALID_PARAMETER, "Invalid type");
+        return optional<ImageReceiver>(std::nullopt);
+    }
+    if (!IsValidReceiverOptions(size.width, size.height, capacity)) {
+        ImageTaiheUtils::ThrowExceptionError(OHOS::Media::COMMON_ERR_INVALID_PARAMETER,
+            "Invalid size or capacity");
         return optional<ImageReceiver>(std::nullopt);
     }
 
@@ -559,6 +576,11 @@ optional<ImageReceiver> CreateImageReceiverByOption(optional_view<ImageReceiverO
     opts.width = taiheOpts.size.has_value() ? taiheOpts.size.value().width : DEFAULT_WIDTH;
     opts.height = taiheOpts.size.has_value() ? taiheOpts.size.value().height : DEFAULT_HEIGHT;
     opts.capacity = taiheOpts.capacity.has_value() ? taiheOpts.capacity.value() : DEFAULT_CAPACITY;
+    if (!IsValidReceiverOptions(opts.width, opts.height, opts.capacity)) {
+        ImageTaiheUtils::ThrowExceptionError(OHOS::Media::COMMON_ERR_INVALID_PARAMETER,
+            "Invalid size or capacity");
+        return optional<ImageReceiver>(std::nullopt);
+    }
     std::shared_ptr<OHOS::Media::ImageReceiver> imageReceiver = OHOS::Media::ImageReceiver::CreateImageReceiver(opts);
     if (imageReceiver == nullptr) {
         IMAGE_LOGE("Create native image receiver failed");

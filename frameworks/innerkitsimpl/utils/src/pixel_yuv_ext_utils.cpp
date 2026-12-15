@@ -15,6 +15,7 @@
 
 #include "pixel_yuv_ext_utils.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -115,6 +116,7 @@ static uint32_t GetImageSize(int32_t width, int32_t height)
 bool PixelYuvExtUtils::BGRAToYuv420(const uint8_t *src, uint8_t *dst, int srcW, int srcH,
     PixelFormat pixelFormat, YUVDataInfo &info)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto converter = ConverterHandle::GetInstance().GetHandle();
     int32_t r = 0;
     if (pixelFormat == PixelFormat::NV12) {
@@ -138,6 +140,7 @@ bool PixelYuvExtUtils::Yuv420ToBGRA(const uint8_t *sample, uint8_t *dstArgb,
     const uint8_t *srcY = sample + info.yOffset;
     const uint8_t *srcUV = sample + info.uvOffset;
     const uint32_t dstStrideARGB = static_cast<uint32_t>(size.width) * NUM_4;
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto converter = ConverterHandle::GetInstance().GetHandle();
     if (pixelFormat == PixelFormat::NV12) {
         converter.NV12ToARGB(srcY, info.yStride, srcUV, info.uvStride,
@@ -165,6 +168,7 @@ bool PixelYuvExtUtils::Yuv420ToARGB(const uint8_t *sample, uint8_t *dstArgb,
         IMAGE_LOGE("Yuv420ToBGRA failed");
         return false;
     }
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto converter = ConverterHandle::GetInstance().GetHandle();
     bool cond = converter.ARGBToBGRA(temp.get(), size.width * NUM_4, dstArgb,
                                      size.width * NUM_4, size.width, size.height) != SUCCESS;
@@ -187,6 +191,7 @@ bool PixelYuvExtUtils::NV12Rotate(uint8_t *src, PixelSize &size, YUVDataInfo &in
     uint8_t *tmpU = tmpPixels.get()+ GetYSize(size.dstW, size.dstH);
     uint8_t *tmpV = tmpPixels.get()+ GetVOffset(size.dstW, size.dstH);
 
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto converter = ConverterHandle::GetInstance().GetHandle();
 
     int srcYStride = static_cast<int>(info.yStride);
@@ -315,6 +320,7 @@ static bool NV12P010Rotate(YuvPixels yuvPixels, PixelSize& size, YUVDataInfo& in
     uint16_t* dstY = dstPixels.get();
     uint16_t* dstU = dstPixels.get() + GetYSize(info.yStride, size.srcH);
     uint16_t* dstV = dstPixels.get() + GetVOffset(info.yStride, size.srcH);
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto converter = ConverterHandle::GetInstance().GetHandle();
     bool cond = converter.P010ToI010(srcY, info.yStride, srcUV, GetUVStride(info.yStride),
         dstY, info.yStride, dstU, GetUStride(info.yStride),
@@ -396,17 +402,26 @@ static bool CopyP010Pixels(
     uint16_t *src, YUVStrideInfo &srcStrides, uint16_t *dst, YUVStrideInfo &dstStrides, YuvCopyInfo &yuvCopyInfo)
 {
     uint16_t* srcY = src + srcStrides.yOffset;
-    uint16_t* srcUV = srcY + srcStrides.uvOffset;
+    // uvOffset is absolute from the buffer base (ImageUtils::GetYuvInfoFromDmaBuffer fills it from the
+    // surface plane offset), so it must not be applied on top of yOffset again.
+    uint16_t* srcUV = src + srcStrides.uvOffset;
     uint16_t* dstY = dst + dstStrides.yOffset;
-    uint16_t* dstUV = dstY + dstStrides.uvOffset;
+    uint16_t* dstUV = dst + dstStrides.uvOffset; // absolute base, same reason as the source side
     uint32_t stride = std::min(srcStrides.yStride, dstStrides.yStride);
     uint32_t uvStride = std::min(srcStrides.uvStride, dstStrides.uvStride);
     uint32_t yHeight = yuvCopyInfo.dstHeight;
     uint32_t uvHeight = static_cast<uint32_t>(GetUVHeight(yHeight));
-    if ((srcStrides.yOffset + srcStrides.uvOffset + uvStride * uvHeight) * BYTE_PER_PIXEL > yuvCopyInfo.pixelsSize) {
-        IMAGE_LOGE("CopyP010Pixels src buffer size is invalid, pixelsSize:%{public}u", yuvCopyInfo.pixelsSize);
-        return false;
-    }
+    // Both plane reads must fit the source buffer: evaluate in 64 bit (the offsets/strides are uint32,
+    // their sum wraps) and cover the Y rows actually copied, not only the UV plane tail.
+    uint64_t lastRow = (yHeight > 0) ? static_cast<uint64_t>(yHeight - 1) : 0;
+    uint64_t yNeedBytes = (static_cast<uint64_t>(srcStrides.yOffset) +
+        static_cast<uint64_t>(srcStrides.yStride) * lastRow + stride) * BYTE_PER_PIXEL;
+    uint64_t uvNeedBytes = (static_cast<uint64_t>(srcStrides.uvOffset) +
+        static_cast<uint64_t>(uvStride) * uvHeight) * BYTE_PER_PIXEL;
+    uint64_t srcNeedBytes = std::max(yNeedBytes, uvNeedBytes);
+    bool invalidSize = yuvCopyInfo.pixelsSize == 0 || srcNeedBytes > yuvCopyInfo.pixelsSize;
+    CHECK_ERROR_RETURN_RET_LOG(invalidSize, false, "CopyP010Pixels src buffer size is invalid, pixelsSize:%{public}u",
+        yuvCopyInfo.pixelsSize);
 
     uint32_t dstPixelsSize = (dstStrides.uvOffset + dstStrides.uvStride * uvHeight) * BYTE_PER_PIXEL;
     for (uint32_t y = 0; y < yHeight; y++) {
@@ -552,15 +567,33 @@ bool PixelYuvExtUtils::ScaleYuv420(float xAxis, float yAxis, const AntiAliasingO
 bool PixelYuvExtUtils::ScaleYuv420(int32_t dstWidth, int32_t dstHeight, const AntiAliasingOption &option,
     YuvImageInfo &yuvInfo, uint8_t *src, uint8_t *dst, YUVStrideInfo &dstStrides)
 {
+    bool ready = ConverterHandle::GetInstance().IsReady();
+    CHECK_ERROR_RETURN_RET_LOG(!ready, false, "libyuv converter is unavailable");
     OpenSourceLibyuv::FilterMode filterMode = OpenSourceLibyuv ::FilterMode::kFilterLinear;
     ConvertYuvMode(filterMode, option);
 
     uint8_t* srcY = src + yuvInfo.yuvDataInfo.yOffset;
     int srcYStride = static_cast<int>(yuvInfo.yuvDataInfo.yStride);
-    uint8_t* srcUV = srcY + yuvInfo.yuvDataInfo.uvOffset;
+    // uvOffset is absolute from the buffer base, like the other consumers of YUVDataInfo
+    // (NV12Rotate/Yuv420ToBGRA/Mirror); deriving it from srcY shifts the plane by yOffset.
+    uint8_t* srcUV = src + yuvInfo.yuvDataInfo.uvOffset;
     int srcUVStride = static_cast<int>(yuvInfo.yuvDataInfo.uvStride);
     int srcWidth = yuvInfo.width;
     int srcHeight = yuvInfo.height;
+    bool isP010 = (yuvInfo.yuvFormat == PixelFormat::YCBCR_P010 || yuvInfo.yuvFormat == PixelFormat::YCRCB_P010);
+    uint32_t bytesPerSample = isP010 ? BYTE_PER_PIXEL : 1;
+    // Both planes are read by the converter: the Y rows advance by srcYStride and the UV plane starts at
+    // the absolute uvOffset. An unknown size (0) cannot be validated, so it is rejected rather than
+    // silently used as "no limit".
+    uint64_t lastRow = (srcHeight > 0) ? static_cast<uint64_t>(srcHeight - 1) : 0;
+    uint64_t yNeedBytes = (static_cast<uint64_t>(yuvInfo.yuvDataInfo.yOffset) +
+        static_cast<uint64_t>(srcYStride) * lastRow + static_cast<uint64_t>(srcWidth)) * bytesPerSample;
+    uint64_t uvNeedBytes = (static_cast<uint64_t>(yuvInfo.yuvDataInfo.uvOffset) +
+        static_cast<uint64_t>(srcUVStride) * ((static_cast<uint64_t>(srcHeight) + 1) / NUM_2)) * bytesPerSample;
+    uint64_t srcNeedBytes = std::max(yNeedBytes, uvNeedBytes);
+    bool invalidSrcSize = yuvInfo.pixelsSize == 0 || srcNeedBytes > yuvInfo.pixelsSize;
+    CHECK_ERROR_RETURN_RET_LOG(invalidSrcSize, false,
+        "ScaleYuv420 src buffer size is invalid, pixelsSize:%{public}u", yuvInfo.pixelsSize);
 
     uint8_t* dstY = dst + dstStrides.yOffset;
     int dstYStride = static_cast<int>(dstStrides.yStride);
@@ -593,6 +626,7 @@ bool PixelYuvExtUtils::FlipYaxis(uint8_t *src, uint8_t *dst, Size &size, PixelFo
     int dstYStride = static_cast<int>(dstStrides.yStride);
     int dstUVStride = static_cast<int>(dstStrides.uvStride);
 
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto converter = ConverterHandle::GetInstance().GetHandle();
     int iret = converter.NV12Copy(srcY, srcYStride, srcUV, srcUVStride, dstY, dstYStride,
         dstUV, dstUVStride, width, -height);
@@ -605,6 +639,7 @@ bool PixelYuvExtUtils::FlipYaxis(uint8_t *src, uint8_t *dst, Size &size, PixelFo
 bool PixelYuvExtUtils::Mirror(uint8_t *src, uint8_t *dst, Size &size, PixelFormat format, YUVDataInfo &info,
     YUVStrideInfo &dstStrides, bool isReversed)
 {
+    CHECK_ERROR_RETURN_RET_LOG(!ConverterHandle::GetInstance().IsReady(), false, "libyuv converter is unavailable");
     auto converter = ConverterHandle::GetInstance().GetHandle();
     uint8_t *srcY = src + info.yOffset;
     uint8_t *srcUV = src + info.uvOffset;

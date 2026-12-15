@@ -88,6 +88,11 @@ constexpr uint8_t VIVID_METADATA_PRE_INFO_SIZE = 10;
 constexpr uint32_t EXTEND_INFO_MAIN_SIZE = 60;
 constexpr uint32_t ISO_GAINMAP_METADATA_PAYLOAD_MIN_SIZE = 61;
 constexpr uint32_t DENOMINATOR = 1000000;
+// JPEG segment length field is 16 bits (length bytes included).
+constexpr uint32_t JPEG_APP_MARKER_MAX_LENGTH = 65535;
+// Bounds for DENOMINATOR-scaled metadata narrowed to int32/uint32.
+constexpr double SCALED_INT32_LIMIT = 2147483648.0;
+constexpr double SCALED_UINT32_LIMIT = 4294967296.0;
 constexpr uint16_t EMPTY_META_SIZE = 0;
 constexpr uint8_t GAINMAP_CHANNEL_NUM_THREE = 3;
 constexpr uint8_t FIRST_CHANNEL_INDEX = 0;
@@ -338,8 +343,7 @@ static ImageHdrType CheckJpegGainMapHdrType(SkJpegCodec* jpegCodec,
     }
     if (GetVividJpegGainMapOffset(vividMarkerList, vividPreMarkerOffset, offset)) {
         uint32_t tmpOffset = 0;
-        GetISOJpegGainMapOffset(isoMarkerList, isoPreMarkerOffset, offset);
-        if (tmpOffset > 0 && tmpOffset != offset) {
+        if (GetISOJpegGainMapOffset(isoMarkerList, isoPreMarkerOffset, tmpOffset) && tmpOffset != offset) {
             IMAGE_LOGD("vivid gainmap offset from mpf, offset:%{public}d-%{public}d", tmpOffset, offset);
             offset = tmpOffset;
         }
@@ -760,7 +764,9 @@ static bool ParseVividJpegExtendInfo(uint8_t* data, uint32_t length, HDRVividExt
     bool cond = components != THREE_COMPONENTS && components != ONE_COMPONENT;
     CHECK_ERROR_RETURN_RET(cond, false);
     ExtendInfoMain extendInfoMain = ParseExtendInfoMain(data, dataOffset, length, components == THREE_COMPONENTS);
-    ExtendInfoExtention extendInfoExtention;
+    // Value-initialized: ParseColorInfo leaves a ColorInfo untouched when its size byte is 0, and the
+    // fields are unconditionally copied into the output metadata afterwards (would leak stack bytes).
+    ExtendInfoExtention extendInfoExtention {};
     cond = !ParseColorInfo(data, dataOffset, length, extendInfoExtention.baseColor);
     CHECK_ERROR_RETURN_RET(cond, false);
     cond = !ParseColorInfo(data, dataOffset, length, extendInfoExtention.enhanceDataColor);
@@ -1364,11 +1370,15 @@ std::vector<uint8_t> HdrJpegPackerHelper::PackVividMetadataMarker(HdrMetadata& m
     if (extendInfoSize != EMPTY_SIZE) {
         markerLength += (UINT16_BYTE_COUNT + extendInfoSize);
     }
+    uint32_t storeLength = markerLength - JPEG_MARKER_TAG_SIZE;
+    // The APP8 segment length field is 16 bits: a larger payload would be written with a truncated
+    // length that contradicts the actual marker content (dynamic metadata is application supplied).
+    CHECK_ERROR_RETURN_RET_LOG(storeLength > JPEG_APP_MARKER_MAX_LENGTH, {},
+        "vivid metadata marker length overflow %{public}u", storeLength);
     vector<uint8_t> bytes(markerLength);
     uint32_t index = 0;
     bytes[index++] = JPEG_MARKER_PREFIX;
     bytes[index++] = JPEG_MARKER_APP8;
-    uint32_t storeLength = markerLength - JPEG_MARKER_TAG_SIZE;
     ImageUtils::Uint16ToBytes(storeLength, bytes, index);
     ImageUtils::ArrayToBytes(ITUT35_TAG, ITUT35_TAG_SIZE, bytes, index);
     bool cond = PackVividMetadata(bytes, index, metadata);
@@ -1376,52 +1386,112 @@ std::vector<uint8_t> HdrJpegPackerHelper::PackVividMetadataMarker(HdrMetadata& m
     return bytes;
 }
 
-static void PackISOExtendInfo(vector<uint8_t>& bytes, uint32_t& offset, ISOMetadata& metadata)
+// ISO metadata floats are externally supplied (application setMetadata or a parsed source image) and
+// are serialized scaled by DENOMINATOR. Narrow them explicitly: a float-to-integer conversion outside
+// the target range is undefined behaviour (UBSan abort in sanitized builds, garbage values otherwise).
+static bool IsScaledInt32InRange(float value)
 {
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceClippedThreholdMinGainmap[INDEX_ZERO] * DENOMINATOR), bytes, offset);
+    double scaled = static_cast<double>(value) * DENOMINATOR;
+    return scaled > -SCALED_INT32_LIMIT && scaled < SCALED_INT32_LIMIT;
+}
+
+static bool IsScaledUint32InRange(float value)
+{
+    double scaled = static_cast<double>(value) * DENOMINATOR;
+    return scaled >= 0.0 && scaled < SCALED_UINT32_LIMIT;
+}
+
+// Callers must have validated the value with the predicates above.
+static int32_t ScaleToInt32(float value)
+{
+    return static_cast<int32_t>(static_cast<double>(value) * DENOMINATOR);
+}
+
+static uint32_t ScaleToUint32(float value)
+{
+    return static_cast<uint32_t>(static_cast<double>(value) * DENOMINATOR);
+}
+
+static bool CheckISOExtendInfoRange(const ISOMetadata& metadata)
+{
+    for (uint32_t i = 0; i < THREE_COMPONENTS; i++) {
+        bool invalid = !IsScaledInt32InRange(metadata.enhanceClippedThreholdMinGainmap[i]) ||
+            !IsScaledInt32InRange(metadata.enhanceClippedThreholdMaxGainmap[i]) ||
+            !IsScaledUint32InRange(metadata.enhanceMappingGamma[i]) ||
+            !IsScaledInt32InRange(metadata.enhanceMappingBaselineOffset[i]) ||
+            !IsScaledInt32InRange(metadata.enhanceMappingAlternateOffset[i]);
+        CHECK_ERROR_RETURN_RET_LOG(invalid, false, "iso metadata value out of range, index:%{public}u", i);
+    }
+    return true;
+}
+
+static bool PackISOExtendInfo(vector<uint8_t>& bytes, uint32_t& offset, const ISOMetadata& metadata)
+{
+    // Out-of-range metadata is reported as an encode failure instead of being silently rewritten to 0,
+    // so it can never produce a file whose gainmap parameters contradict the application's input.
+    bool valid = CheckISOExtendInfoRange(metadata);
+    CHECK_ERROR_RETURN_RET(!valid, false);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceClippedThreholdMinGainmap[INDEX_ZERO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceClippedThreholdMaxGainmap[INDEX_ZERO] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceClippedThreholdMaxGainmap[INDEX_ZERO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Uint32ToBytes((uint32_t)(DENOMINATOR * metadata.enhanceMappingGamma[INDEX_ZERO]), bytes, offset);
+    ImageUtils::Uint32ToBytes(ScaleToUint32(metadata.enhanceMappingGamma[INDEX_ZERO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceMappingBaselineOffset[INDEX_ZERO] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceMappingBaselineOffset[INDEX_ZERO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceMappingAlternateOffset[INDEX_ZERO] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceMappingAlternateOffset[INDEX_ZERO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
 
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceClippedThreholdMinGainmap[INDEX_ONE] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceClippedThreholdMinGainmap[INDEX_ONE]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceClippedThreholdMaxGainmap[INDEX_ONE] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceClippedThreholdMaxGainmap[INDEX_ONE]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Uint32ToBytes((uint32_t)(DENOMINATOR * metadata.enhanceMappingGamma[INDEX_ONE]), bytes, offset);
+    ImageUtils::Uint32ToBytes(ScaleToUint32(metadata.enhanceMappingGamma[INDEX_ONE]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceMappingBaselineOffset[INDEX_ONE] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceMappingBaselineOffset[INDEX_ONE]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceMappingAlternateOffset[INDEX_ONE] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceMappingAlternateOffset[INDEX_ONE]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
 
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceClippedThreholdMinGainmap[INDEX_TWO] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceClippedThreholdMinGainmap[INDEX_TWO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceClippedThreholdMaxGainmap[INDEX_TWO] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceClippedThreholdMaxGainmap[INDEX_TWO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Uint32ToBytes((uint32_t)(DENOMINATOR * metadata.enhanceMappingGamma[INDEX_TWO]), bytes, offset);
+    ImageUtils::Uint32ToBytes(ScaleToUint32(metadata.enhanceMappingGamma[INDEX_TWO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceMappingBaselineOffset[INDEX_TWO] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceMappingBaselineOffset[INDEX_TWO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
-    ImageUtils::Int32ToBytes(
-        (int32_t)(metadata.enhanceMappingAlternateOffset[INDEX_TWO] * DENOMINATOR), bytes, offset);
+    ImageUtils::Int32ToBytes(ScaleToInt32(metadata.enhanceMappingAlternateOffset[INDEX_TWO]), bytes, offset);
     ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, offset);
+    return true;
+}
+
+// Pack the two headroom rationals (numerator/denominator pairs) of the ISO gainmap header.
+static bool PackISOHeadroom(vector<uint8_t>& bytes, uint32_t& index, const ISOMetadata& meta)
+{
+    uint32_t baseHeadroomNumerator = EMPTY_SIZE;
+    if (meta.baseHeadroom > (float)EMPTY_SIZE) {
+        bool validHeadroom = IsScaledUint32InRange(meta.baseHeadroom);
+        CHECK_ERROR_RETURN_RET_LOG(!validHeadroom, false, "baseHeadroom out of range: %{public}f",
+            meta.baseHeadroom);
+        baseHeadroomNumerator = ScaleToUint32(meta.baseHeadroom);
+    }
+    ImageUtils::Uint32ToBytes(baseHeadroomNumerator, bytes, index);
+    ImageUtils::Uint32ToBytes(DENOMINATOR, bytes, index);
+    uint32_t altHeadroomNumerator = EMPTY_SIZE;
+    uint32_t altHeadroomDenominator = 0x01;
+    if (meta.alternateHeadroom > (float)EMPTY_SIZE) {
+        bool validHeadroom = IsScaledUint32InRange(meta.alternateHeadroom);
+        CHECK_ERROR_RETURN_RET_LOG(!validHeadroom, false, "alternateHeadroom out of range: %{public}f",
+            meta.alternateHeadroom);
+        altHeadroomNumerator = ScaleToUint32(meta.alternateHeadroom);
+        altHeadroomDenominator = DENOMINATOR;
+    }
+    IMAGE_LOGD("HDR-IMAGE baseHeadroom: %{public}d, altHeadroom: %{public}d",
+        baseHeadroomNumerator, altHeadroomNumerator);
+    ImageUtils::Uint32ToBytes(altHeadroomNumerator, bytes, index);
+    ImageUtils::Uint32ToBytes(altHeadroomDenominator, bytes, index);
+    return true;
 }
 
 vector<uint8_t> HdrJpegPackerHelper::PackISOMetadataMarker(HdrMetadata& metadata)
@@ -1453,24 +1523,10 @@ vector<uint8_t> HdrJpegPackerHelper::PackISOMetadataMarker(HdrMetadata& metadata
         bytes[index] |= 0x80;
     }
     index++;
-    uint32_t baseHeadroomNumerator = EMPTY_SIZE;
-    if (extendMeta.metaISO.baseHeadroom > (float)EMPTY_SIZE) {
-        baseHeadroomNumerator = (uint32_t)(extendMeta.metaISO.baseHeadroom * DENOMINATOR);
-    }
-    uint32_t baseHeadroomDenominator = DENOMINATOR;
-    ImageUtils::Uint32ToBytes(baseHeadroomNumerator, bytes, index);
-    ImageUtils::Uint32ToBytes(baseHeadroomDenominator, bytes, index);
-    uint32_t altHeadroomNumerator = EMPTY_SIZE;
-    uint32_t altHeadroomDenominator = 0x01;
-    if (extendMeta.metaISO.alternateHeadroom > (float)EMPTY_SIZE) {
-        altHeadroomNumerator = (uint32_t)(extendMeta.metaISO.alternateHeadroom * DENOMINATOR);
-        altHeadroomDenominator = DENOMINATOR;
-    }
-    IMAGE_LOGD("HDR-IMAGE baseHeadroom: %{public}d, altHeadroom: %{public}d",
-        baseHeadroomNumerator, altHeadroomNumerator);
-    ImageUtils::Uint32ToBytes(altHeadroomNumerator, bytes, index);
-    ImageUtils::Uint32ToBytes(altHeadroomDenominator, bytes, index);
-    PackISOExtendInfo(bytes, index, extendMeta.metaISO);
+    bool headroomPacked = PackISOHeadroom(bytes, index, extendMeta.metaISO);
+    CHECK_ERROR_RETURN_RET_LOG(!headroomPacked, {}, "iso headroom pack failed");
+    bool packed = PackISOExtendInfo(bytes, index, extendMeta.metaISO);
+    CHECK_ERROR_RETURN_RET_LOG(!packed, {}, "iso extend info pack failed");
     return bytes;
 }
 
@@ -1614,6 +1670,54 @@ std::vector<uint8_t> HdrJpegPackerHelper::SpliceUrnIntoJpeg(const sk_sp<SkData>&
     return result;
 }
 
+// Write the base image together with the vivid/ISO/MPF APP segments that reference the gainmap.
+uint32_t HdrJpegPackerHelper::WriteBaseImageBlock(sk_sp<SkData>& baseImage, uint32_t offset,
+    uint32_t gainmapSize, sk_sp<SkData> depthImage, SkWStream& output)
+{
+    std::vector<uint8_t> baseISOInfo = PackBaseISOMarker();
+    uint32_t baseVividApp8Size = GetBaseVividMarkerSize();
+    uint32_t baseMpfApp2Size = JpegMpfPacker::GetMpfMarkerSize(
+        depthImage != nullptr ? JPEG_IMAGE_NUM_THREE : JPEG_IMAGE_NUM_TWO);
+    uint32_t baseSize = baseImage->size() + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
+    uint32_t allAppSize = offset + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
+    CHECK_ERROR_RETURN_RET(offset > baseSize || allAppSize > baseSize, ERR_IMAGE_ENCODE_FAILED);
+    std::vector<uint8_t> baseVividInfo = PackBaseVividMarker(baseSize, offset, allAppSize);
+    // MPF entry offsets are relative to the TIFF base (after FF E2 + length + "MPF\0") per CIPA DC-007.
+    uint32_t depthSize = depthImage != nullptr ? static_cast<uint32_t>(depthImage->size()) : 0;
+    std::vector<uint8_t> mpfInfo = PackBaseMpfMarker(baseSize, gainmapSize, offset + baseVividApp8Size, depthSize);
+    CHECK_ERROR_RETURN_RET(mpfInfo.empty(), ERR_IMAGE_ENCODE_FAILED);
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseVividInfo.data(), baseVividInfo.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write baseVividInfo failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(mpfInfo.data(), mpfInfo.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write mpfInfo failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseISOInfo.data(), baseISOInfo.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write baseISOInfo failed");
+    const uint8_t* baseBytes = reinterpret_cast<const uint8_t*>(baseImage->data());
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseBytes + offset, baseImage->size() - offset),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write base image failed");
+    return SUCCESS;
+}
+
+// Write the gainmap image with its ISO/vivid/media-type APP segments.
+uint32_t HdrJpegPackerHelper::WriteGainmapImageBlock(sk_sp<SkData>& gainmapImage,
+    const std::vector<uint8_t>& isoPack, const std::vector<uint8_t>& vividPack,
+    const std::vector<uint8_t>& mediaTypeInfo, SkWStream& output)
+{
+    const uint8_t* gainmapBytes = reinterpret_cast<const uint8_t*>(gainmapImage->data());
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes, JPEG_MARKER_TAG_SIZE),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmap SOI failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(isoPack.data(), isoPack.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapISO failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(vividPack.data(), vividPack.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapMetadata failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(mediaTypeInfo.data(), mediaTypeInfo.size()),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapMediaType failed");
+    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes + JPEG_MARKER_TAG_SIZE,
+        gainmapImage->size() - JPEG_MARKER_TAG_SIZE),
+        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmap image failed");
+    return SUCCESS;
+}
+
 uint32_t HdrJpegPackerHelper::SpliceHdrStream(sk_sp<SkData>& baseImage, sk_sp<SkData>& gainmapImage,
     SkWStream& output, HdrMetadata& metadata, sk_sp<SkData> depthImage)
 {
@@ -1628,51 +1732,17 @@ uint32_t HdrJpegPackerHelper::SpliceHdrStream(sk_sp<SkData>& baseImage, sk_sp<Sk
         metadata.staticMetadata.size(), metadata.dynamicMetadata.size());
     std::vector<uint8_t> gainmapMetadataPack = PackVividMetadataMarker(metadata);
     std::vector<uint8_t> gainmapISOMetadataPack = PackISOMetadataMarker(metadata);
+    cond = (gainmapMetadataPack.empty() || gainmapISOMetadataPack.empty());
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_ENCODE_FAILED,
+        "SpliceHdrStream pack vivid/ISO metadata marker failed");
     std::vector<uint8_t> gainmapHdrMediaTypeInfo = PackHdrMediaTypeMarker(metadata);
     uint32_t gainmapSize = gainmapImage->size() + gainmapMetadataPack.size() +
-            gainmapISOMetadataPack.size() + gainmapHdrMediaTypeInfo.size();
-    std::vector<uint8_t> baseISOInfo = PackBaseISOMarker();
-    uint32_t baseVividApp8Size = GetBaseVividMarkerSize();
-    uint32_t baseMpfApp2Size = JpegMpfPacker::GetMpfMarkerSize(
-        depthImage != nullptr ? JPEG_IMAGE_NUM_THREE : JPEG_IMAGE_NUM_TWO); // 3 images: base + gainmap + depth
-    uint32_t baseSize = baseImage->size() + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
-    uint32_t allAppSize = offset + baseISOInfo.size() + baseVividApp8Size + baseMpfApp2Size;
-    cond = (offset > baseSize || allAppSize > baseSize);
-    CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_ENCODE_FAILED);
-    std::vector<uint8_t> baseVividInfo = PackBaseVividMarker(baseSize, offset, allAppSize);
-
-    // MPF entry offsets are relative to the TIFF base (after FF E2 + length + "MPF\0")
-    // per CIPA DC-007 (MPF specification).
-    uint32_t depthSize = depthImage != nullptr ? static_cast<uint32_t>(depthImage->size()) : 0;
-    std::vector<uint8_t> mpfInfo = PackBaseMpfMarker(baseSize, gainmapSize, offset + baseVividApp8Size, depthSize);
-    cond = (mpfInfo.empty());
-    CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_ENCODE_FAILED);
-
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseVividInfo.data(), baseVividInfo.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write baseVividInfo failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(mpfInfo.data(), mpfInfo.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write mpfInfo failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseISOInfo.data(), baseISOInfo.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write baseISOInfo failed");
-    const uint8_t* baseBytes = reinterpret_cast<const uint8_t*>(baseImage->data());
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(baseBytes + offset, baseImage->size() - offset),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write base image failed");
-
-    // write gainmap
-    const uint8_t* gainmapBytes = reinterpret_cast<const uint8_t*>(gainmapImage->data());
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes, JPEG_MARKER_TAG_SIZE),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmap SOI failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapISOMetadataPack.data(), gainmapISOMetadataPack.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapISO failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapMetadataPack.data(), gainmapMetadataPack.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapMetadata failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapHdrMediaTypeInfo.data(), gainmapHdrMediaTypeInfo.size()),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmapMediaType failed");
-    CHECK_ERROR_RETURN_RET_LOG(!output.write(gainmapBytes + JPEG_MARKER_TAG_SIZE,
-        gainmapImage->size() - JPEG_MARKER_TAG_SIZE),
-        ERR_IMAGE_ENCODE_FAILED, "SpliceHdrStream write gainmap image failed");
-
-    // write depth (if present)
+        gainmapISOMetadataPack.size() + gainmapHdrMediaTypeInfo.size();
+    uint32_t ret = WriteBaseImageBlock(baseImage, offset, gainmapSize, depthImage, output);
+    CHECK_ERROR_RETURN_RET(ret != SUCCESS, ret);
+    ret = WriteGainmapImageBlock(gainmapImage, gainmapISOMetadataPack, gainmapMetadataPack,
+        gainmapHdrMediaTypeInfo, output);
+    CHECK_ERROR_RETURN_RET(ret != SUCCESS, ret);
     if (depthImage != nullptr) {
         const uint8_t* depthBytes = reinterpret_cast<const uint8_t*>(depthImage->data());
         CHECK_ERROR_RETURN_RET_LOG(!output.write(depthBytes, depthImage->size()),

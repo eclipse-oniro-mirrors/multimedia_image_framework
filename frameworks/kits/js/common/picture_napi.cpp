@@ -50,9 +50,6 @@ static const std::map<std::string, std::set<uint32_t>> ETS_API_ERROR_CODE = {
 static const std::string CLASS_NAME = "Picture";
 thread_local napi_ref PictureNapi::sConstructor_ = nullptr;
 thread_local std::shared_ptr<Picture> PictureNapi::sPicture_ = nullptr;
-#if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
-NAPI_MessageSequence* messageSequence = nullptr;
-#endif
 
 struct PictureAsyncContext {
     napi_env env;
@@ -62,7 +59,7 @@ struct PictureAsyncContext {
     napi_ref error = nullptr;
     uint32_t status;
     std::shared_ptr<Picture> rPicture;
-    PictureNapi *nConstructor;
+    PictureNapi *nConstructor = nullptr;
     std::shared_ptr<PixelMap> rPixelMap;
     std::shared_ptr<PixelMap> rHdrPixelMap;
     MetadataNapi *metadataNapi;
@@ -228,10 +225,8 @@ static bool prepareNapiEnv(napi_env env, napi_callback_info info, struct NapiVal
     }
     nVal->context = std::make_unique<PictureAsyncContext>();
     nVal->status = napi_unwrap(env, nVal->thisVar, reinterpret_cast<void**>(&(nVal->context->nConstructor)));
-    if (nVal->status != napi_ok) {
-        IMAGE_LOGE("Fail to unwrap context");
-        return false;
-    }
+    IMG_NAPI_CHECK_RET_D(IMG_IS_READY(nVal->status, nVal->context->nConstructor), false,
+        IMAGE_LOGE("Fail to unwrap context"));
     nVal->context->status = SUCCESS;
     return true;
 }
@@ -883,6 +878,21 @@ napi_value PictureNapi::ThrowExceptionError(napi_env env,
     return ImageNapiUtils::ThrowExceptionError(env, ERROR, "Operation failed");
 }
 
+napi_status PictureNapi::NewPictureInstance(napi_env env, std::shared_ptr<Picture> picture, napi_value &result)
+{
+    sPicture_ = std::move(picture);
+    napi_value constructor = nullptr;
+    napi_status status = napi_get_reference_value(env, sConstructor_, &constructor);
+    if (!IMG_IS_OK(status)) {
+        return status;
+    }
+    if (sPicture_ == nullptr) {
+        IMAGE_LOGE("NewPictureNapiInstance picture is nullptr");
+        return napi_invalid_arg;
+    }
+    return napi_new_instance(env, constructor, NUM_0, nullptr, &result);
+}
+
 napi_value PictureNapi::CreatePictureFromParcel(napi_env env, napi_callback_info info)
 {
     if (sConstructor_ == nullptr) {
@@ -902,8 +912,11 @@ napi_value PictureNapi::CreatePictureFromParcel(napi_env env, napi_callback_info
         return PictureNapi::ThrowExceptionError(env,
             CREATE_PICTURE_FROM_PARCEL, IMAGE_BAD_PARAMETER, "Fail to napi_get_cb_info");
     }
-    napi_unwrap(env, argValue[NUM_0], (void **)&messageSequence);
-    if (messageSequence == nullptr) {
+    // Local borrow only: a file-scope cache would keep the pointer of a previous call (and outlive the
+    // JS object that owns it) whenever this unwrap fails, turning the null check below into a UAF.
+    NAPI_MessageSequence *messageSequence = nullptr;
+    napi_status unwrapStatus = napi_unwrap(env, argValue[NUM_0], reinterpret_cast<void **>(&messageSequence));
+    if (!IMG_IS_OK(unwrapStatus) || messageSequence == nullptr) {
         return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Fail to unwrap messageSequence");
     }
     auto messageParcel = messageSequence->GetMessageParcel();
@@ -916,18 +929,8 @@ napi_value PictureNapi::CreatePictureFromParcel(napi_env env, napi_callback_info
         return ImageNapiUtils::ThrowExceptionError(env, ERR_IPC, "Unmarshalling picture failed");
     }
     std::shared_ptr<OHOS::Media::Picture> picturePtr(picture);
-    sPicture_ = std::move(picturePtr);
-    napi_value constructor = nullptr;
-    status = napi_get_reference_value(env, sConstructor_, &constructor);
-    if (IMG_IS_OK(status)) {
-        if (sPicture_ == nullptr) {
-            status = napi_invalid_arg;
-            IMAGE_LOGE("NewPictureNapiInstance picture is nullptr");
-        } else {
-            status = napi_new_instance(env, constructor, NUM_0, nullptr, &result);
-        }
-    }
-    if (!IMG_IS_OK(status)) {
+    napi_status newStatus = NewPictureInstance(env, std::move(picturePtr), result);
+    if (!IMG_IS_OK(newStatus)) {
         IMAGE_LOGE("New instance could not be obtained");
         return PictureNapi::ThrowExceptionError(env,
             CREATE_PICTURE_FROM_PARCEL, ERR_IMAGE_NAPI_ERROR, "New instance could not be obtained");
@@ -1004,6 +1007,20 @@ napi_value PictureNapi::Release(napi_env env, napi_callback_info info)
     IMG_JS_ARGS(env, info, nVal.status, nVal.argc, nullptr, nVal.thisVar);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(nVal.status), nVal.result, IMAGE_LOGE("Fail to arg info"));
 
+    // `this` may be any JS object (e.g. Picture.prototype.release.call(pixelMap)); remove_wrap would
+    // hand over that object's wrap and the delete below would run the wrong destructor for it.
+    napi_value constructor = nullptr;
+    bool isPicture = false;
+    napi_status consStatus = napi_get_reference_value(env, sConstructor_, &constructor);
+    bool validReceiver = IMG_IS_OK(consStatus) && constructor != nullptr &&
+        IMG_IS_OK(napi_instanceof(env, nVal.thisVar, constructor, &isPicture)) && isPicture;
+    IMG_NAPI_CHECK_RET_D(validReceiver,
+        ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Not a Picture instance"),
+        IMAGE_LOGE("Release called on a non Picture object"));
+
+    // napi_remove_wrap() runs the wrap finalize callback (PictureNapi::Destructor), which already
+    // deletes the native object: the returned pointer is dangling and must not be touched or deleted
+    // again here. The previous release()/delete pair read freed memory and freed it a second time.
     PictureNapi *picturenapi = nullptr;
     nVal.status = napi_remove_wrap(env, nVal.thisVar, reinterpret_cast<void**>(&picturenapi));
 

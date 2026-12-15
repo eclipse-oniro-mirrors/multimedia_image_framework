@@ -44,8 +44,8 @@ static ImageReceiver* CheckAndGetReceiver(ImageReceiverNapi* native, const struc
 
 static int32_t ImageReceiverNapiCreate(napi_env env, struct ImageReceiverArgs* args)
 {
-    if (args == nullptr) {
-        return IMAGE_RESULT_JNI_ENV_ABNORMAL;
+    if (args == nullptr || args->outValue == nullptr) {
+        return IMAGE_RESULT_BAD_PARAMETER;
     }
 
     ImageReceiverCreateArgs createArgs;
@@ -67,10 +67,12 @@ static int32_t ImageReceiverNapiGetReceiverId(ImageReceiverNapi* native, struct 
         return IMAGE_RESULT_BAD_PARAMETER;
     }
     auto sId = receiver->iraContext_->GetReceiverKey();
-    if (sId.empty() || sId.c_str() == nullptr || args->inLen < sId.size()) {
+    // The native interface hands the receiver key out as an "ID string": the terminator must be
+    // written too, so the buffer must hold size() + 1 bytes. Otherwise C string callers read past it.
+    if (sId.empty() || args->inLen < sId.size() + 1) {
         return IMAGE_RESULT_BAD_PARAMETER;
     }
-    if (EOK != memcpy_s(args->id, args->inLen, sId.c_str(), sId.size())) {
+    if (EOK != memcpy_s(args->id, args->inLen, sId.c_str(), sId.size() + 1)) {
         return IMAGE_RESULT_BAD_PARAMETER;
     }
     return IMAGE_RESULT_SUCCESS;
@@ -78,6 +80,9 @@ static int32_t ImageReceiverNapiGetReceiverId(ImageReceiverNapi* native, struct 
 
 static int32_t ImageReceiverNapiReadLatestImage(ImageReceiverNapi* native, struct ImageReceiverArgs* args)
 {
+    if (args == nullptr || args->outValue == nullptr) {
+        return IMAGE_RESULT_BAD_PARAMETER;
+    }
     auto receiver = CheckAndGetReceiver(native, args);
     if (receiver == nullptr || args->inEnv == nullptr) {
         return IMAGE_RESULT_JNI_ENV_ABNORMAL;
@@ -86,12 +91,19 @@ static int32_t ImageReceiverNapiReadLatestImage(ImageReceiverNapi* native, struc
     if (image == nullptr) {
         return IMAGE_RESULT_BAD_PARAMETER;
     }
-    *(args->outValue) = ImageNapi::Create(args->inEnv, image);
+    napi_value result = ImageNapi::Create(args->inEnv, image);
+    if (result == nullptr) {
+        return IMAGE_RESULT_BAD_PARAMETER;
+    }
+    *(args->outValue) = result;
     return IMAGE_RESULT_SUCCESS;
 }
 
 static int32_t ImageReceiverNapiReadNextImage(ImageReceiverNapi* native, struct ImageReceiverArgs* args)
 {
+    if (args == nullptr || args->outValue == nullptr) {
+        return IMAGE_RESULT_BAD_PARAMETER;
+    }
     auto receiver = CheckAndGetReceiver(native, args);
     if (receiver == nullptr || args->inEnv == nullptr) {
         return IMAGE_RESULT_JNI_ENV_ABNORMAL;
@@ -100,7 +112,11 @@ static int32_t ImageReceiverNapiReadNextImage(ImageReceiverNapi* native, struct 
     if (image == nullptr) {
         return IMAGE_RESULT_BAD_PARAMETER;
     }
-    *(args->outValue) = ImageNapi::Create(args->inEnv, image);
+    napi_value result = ImageNapi::Create(args->inEnv, image);
+    if (result == nullptr) {
+        return IMAGE_RESULT_BAD_PARAMETER;
+    }
+    *(args->outValue) = result;
     return IMAGE_RESULT_SUCCESS;
 }
 
@@ -182,15 +198,20 @@ int32_t ImageReceiverNativeCtxCall(int32_t mode, ImageReceiverNapi* native, stru
 MIDK_EXPORT
 ImageReceiverNapi* ImageReceiver_Unwrap(napi_env env, napi_value value)
 {
-    napi_valuetype valueType;
-    napi_typeof(env, value, &valueType);
-    if (valueType != napi_object) {
+    napi_valuetype valueType = napi_undefined;
+    napi_status status = napi_typeof(env, value, &valueType);
+    if (status != napi_ok || valueType != napi_object) {
         return nullptr;
     }
-    std::unique_ptr<ImageReceiverNapi> receiverNapi = nullptr;
-    napi_status status = napi_unwrap(env, value, reinterpret_cast<void**>(&receiverNapi));
+    // Typed unwrap: only objects wrapped with the ImageReceiverNapi type tag are accepted, so passing
+    // another image module's wrapped object to the native entry cannot yield a mis-typed pointer.
+    // The result is a borrowed pointer owned by napi (its wrap finalizer deletes it): never wrap it in
+    // an owning smart pointer, or a failed tag check could delete an object napi still owns.
+    ImageReceiverNapi* receiverNapi = nullptr;
+    status = napi_unwrap_s(env, value, &ImageReceiverNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&receiverNapi));
     if ((status == napi_ok) && receiverNapi != nullptr) {
-        return receiverNapi.release();
+        return receiverNapi;
     }
     return nullptr;
 }

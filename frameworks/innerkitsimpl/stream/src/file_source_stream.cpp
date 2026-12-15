@@ -410,6 +410,12 @@ uint8_t *FileSourceStream::ReadWholeStreamToBuffer()
 {
     size_t streamSize = GetStreamSize();
     CHECK_ERROR_RETURN_RET_LOG(streamSize > UINT32_MAX, nullptr, "[FileSourceStream] GetStreamSize overflow");
+    // For an fd+offset+length source the extent is caller supplied and is not reconciled with the
+    // real file when the stream is created; validate it here (as the mmap branch does) so a small
+    // file cannot force a huge heap allocation.
+    size_t actualFileSize = 0;
+    CHECK_ERROR_RETURN_RET_LOG(filePtr_ == nullptr || !ImageUtils::GetFileSize(fileno(filePtr_), actualFileSize) ||
+        fileSize_ > actualFileSize, nullptr, "[FileSourceStream] Invalid heap read range.");
     uint32_t size = static_cast<uint32_t>(streamSize);
     uint8_t* buffer = new (std::nothrow) uint8_t [size];
     if (buffer == nullptr) {
@@ -424,8 +430,12 @@ uint8_t *FileSourceStream::ReadWholeStreamToBuffer()
     }
     uint32_t readSize = 0;
     bool retRead = Read(size, buffer, size, readSize);
-    if (!Seek(savedPosition) || !retRead) {
-        IMAGE_LOGE("[FileSourceStream] GetDataPtr read failed.");
+    // A short read means the file changed between the size check and the read: the buffer tail would
+    // otherwise be uninitialized heap memory that the decoder treats as valid stream data.
+    bool shortRead = readSize != size;
+    if (!Seek(savedPosition) || !retRead || shortRead) {
+        IMAGE_LOGE("[FileSourceStream] GetDataPtr read failed, readSize:%{public}u size:%{public}u.",
+            readSize, size);
         delete[] buffer;
         return nullptr;
     }

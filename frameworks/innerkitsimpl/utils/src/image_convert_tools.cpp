@@ -72,11 +72,17 @@ void ConverterHandle::DeInitConverter()
     isInited_.store(false);
 }
 
-const OHOS::OpenSourceLibyuv::ImageYuvConverter &ConverterHandle::GetHandle()
+bool ConverterHandle::IsReady()
 {
     if (!isInited_.load()) {
         InitConverter();
     }
+    return isInited_.load();
+}
+
+const OHOS::OpenSourceLibyuv::ImageYuvConverter &ConverterHandle::GetHandle()
+{
+    (void)IsReady();
     return converter_;
 }
 #endif

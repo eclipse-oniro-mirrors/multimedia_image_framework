@@ -435,6 +435,19 @@ napi_value AuxiliaryPictureNapi::Release(napi_env env, napi_callback_info info)
 
     IMG_JS_ARGS(env, info, nVal.status, nVal.argc, nullptr, nVal.thisVar);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(nVal.status), nVal.result, IMAGE_LOGE("Fail to call napi_get_cb_info"));
+    // `this` may be any JS object; verify it really is an AuxiliaryPicture before taking over its wrap
+    // and deleting it through this type.
+    napi_value constructor = nullptr;
+    bool isAuxiliaryPicture = false;
+    napi_status consStatus = napi_get_reference_value(env, sConstructor_, &constructor);
+    bool validReceiver = IMG_IS_OK(consStatus) && constructor != nullptr &&
+        IMG_IS_OK(napi_instanceof(env, nVal.thisVar, constructor, &isAuxiliaryPicture)) && isAuxiliaryPicture;
+    IMG_NAPI_CHECK_RET_D(validReceiver,
+        ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Not an AuxiliaryPicture instance"),
+        IMAGE_LOGE("Release called on a non AuxiliaryPicture object"));
+
+    // napi_remove_wrap() runs the wrap finalize callback (AuxiliaryPictureNapi::Destructor), which
+    // deletes the native object, so the returned pointer must not be touched or deleted again here.
     nVal.status = napi_remove_wrap(env, nVal.thisVar, reinterpret_cast<void**>(&auxiliaryPicture));
 
     return nVal.result;

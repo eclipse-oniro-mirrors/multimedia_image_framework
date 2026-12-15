@@ -58,6 +58,8 @@ private:
     /* static method */
     static napi_value CreatePicture(napi_env env, napi_callback_info info);
     static napi_value CreatePictureFromParcel(napi_env env, napi_callback_info info);
+    // Wrap an unmarshalled Picture into a new JS Picture instance and report the napi status.
+    static napi_status NewPictureInstance(napi_env env, std::shared_ptr<Picture> picture, napi_value &result);
     static napi_value CreatePictureByHdrAndSdrPixelMap(napi_env env, napi_callback_info info);
     static napi_value DecomposeToPicture(napi_env env, napi_callback_info info);
     static napi_value ThrowExceptionError(napi_env env,
