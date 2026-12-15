@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 
+#include <cstdint>
 #include <zlib.h>
 
 #include "data_buf.h"
@@ -350,7 +351,12 @@ uint32_t PngExifMetadataAccessor::GetFilterArea(const std::vector<std::string> &
     cond = ranges.empty();
     CHECK_ERROR_RETURN_RET(cond, E_NO_EXIF_TAG);
     for (auto& range : ranges) {
-        range.first += static_cast<uint32_t>(GetTiffOffset());
+        long tiffOffset = GetTiffOffset();
+        uint64_t absoluteOffset = static_cast<uint64_t>(range.first) + static_cast<uint64_t>(tiffOffset);
+        bool invalidOffset = tiffOffset < 0 || absoluteOffset > UINT32_MAX;
+        CHECK_ERROR_RETURN_RET_LOG(invalidOffset, E_NO_EXIF_TAG,
+            "Failed to get filter area, the range offset exceeds UINT32_MAX.");
+        range.first = static_cast<uint32_t>(absoluteOffset);
     }
     return SUCCESS;
 }

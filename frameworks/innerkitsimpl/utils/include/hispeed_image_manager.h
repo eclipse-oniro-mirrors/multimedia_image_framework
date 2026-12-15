@@ -93,7 +93,7 @@ private:
     void UnloadHispeedImageSo();
     bool LoadYuvJpegEncoderSym();
     bool LoadYuvConvertSym();
-    void YuvConvertPara(const YUVDataInfo& yuvInfo, SrcConvertParam& srcParam, DestConvertParam& destParam,
+    bool YuvConvertPara(const YUVDataInfo& yuvInfo, SrcConvertParam& srcParam, DestConvertParam& destParam,
                        DestConvertInfo& destInfo);
     const int* GetYuvCoeffFromDest(const DestConvertParam &destParam);
     bool isHispeedImageSoOpened_;

@@ -959,6 +959,18 @@ FFI_EXPORT uint32_t FfiOHOSGetComponent(int64_t id, int32_t componentType, CRetC
     return errCode;
 }
 
+FFI_EXPORT void FfiOHOSFreeComponentBuffer(CRetComponent* ptr)
+{
+    if (ptr == nullptr) {
+        return;
+    }
+    if (ptr->byteBuffer != nullptr) {
+        free(ptr->byteBuffer);
+        ptr->byteBuffer = nullptr;
+    }
+    ptr->bufSize = 0;
+}
+
 FFI_EXPORT int64_t FfiImageImageImplGetTimestamp(int64_t id)
 {
     IMAGE_LOGD("FfiImageImageImplGetTimestamp start");

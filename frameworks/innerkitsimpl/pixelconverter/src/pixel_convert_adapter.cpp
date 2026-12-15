@@ -187,6 +187,9 @@ static bool ConvertRGB888ToRGBx(const void *&srcPixels, uint32_t &srcRowBytes,
     }
     outRGBx = std::make_unique<uint8_t[]>(srcRGBxSize);
     uint32_t srcCompactRowBytes = static_cast<uint32_t>(srcInfo.size.width) * NUM_3;
+    CHECK_ERROR_RETURN_RET_LOG(srcRowBytes < srcCompactRowBytes, false,
+        "WritePixelsConvert src row bytes %{public}u is less than compact row bytes %{public}u.",
+        srcRowBytes, srcCompactRowBytes);
     uint32_t dstRowStep = static_cast<uint32_t>(GetRGBxRowBytes(srcInfo));
     const uint8_t *src = static_cast<const uint8_t*>(srcPixels);
     uint8_t *dst = &outRGBx[0];

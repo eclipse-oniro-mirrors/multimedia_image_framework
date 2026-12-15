@@ -203,6 +203,9 @@ int32_t OH_Image_GetComponent(const ImageNative* native,
  * Note: This API is not used to release a JavaScript native API <b>Image</b> object.
  * It is used to release the object {@link ImageNative} at the native layer
  * parsed by calling {@link OH_Image_InitImageNative}.
+ * Note: This API must be called on the same JS thread as {@link OH_Image_InitImageNative},
+ * because the release operation deletes the reference to the JavaScript native API <b>Image</b> object
+ * held by the {@link ImageNative} object.
  *
  * @param native Indicates the pointer to an {@link ImageNative} object at the native layer.
  * @return Returns {@link IRNdkErrCode} IMAGE_RESULT_SUCCESS - if the operation is successful.

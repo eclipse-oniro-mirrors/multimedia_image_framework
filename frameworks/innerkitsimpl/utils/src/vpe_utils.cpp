@@ -136,16 +136,35 @@ int32_t VpeUtils::ColorSpaceConverterComposeImage(VpeSurfaceBuffers& sb, bool le
 {
     std::lock_guard<std::mutex> lock(vpeMtx_);
     CHECK_ERROR_RETURN_RET((dlHandler_ == nullptr || dlHandler_->GetSoHandle() == nullptr), VPE_ERROR_FAILED);
+    CHECK_ERROR_RETURN_RET((sb.sdr == nullptr || sb.gainmap == nullptr || sb.hdr == nullptr), VPE_ERROR_FAILED);
+    ComposeImageT composeImage = (ComposeImageT)dlsym(dlHandler_->GetSoHandle(), "ColorSpaceConverterComposeImage");
+    CHECK_ERROR_RETURN_RET(!composeImage, VPE_ERROR_FAILED);
+
     int32_t instanceId = VPE_ERROR_FAILED;
     int32_t res = ColorSpaceConverterCreate(dlHandler_->GetSoHandle(), &instanceId);
     CHECK_ERROR_RETURN_RET((instanceId == VPE_ERROR_FAILED || res != VPE_ERROR_OK), VPE_ERROR_FAILED);
 
-    ComposeImageT composeImage = (ComposeImageT)dlsym(dlHandler_->GetSoHandle(), "ColorSpaceConverterComposeImage");
-    CHECK_ERROR_RETURN_RET(!composeImage, VPE_ERROR_FAILED);
-    CHECK_ERROR_RETURN_RET((sb.sdr == nullptr || sb.gainmap == nullptr || sb.hdr == nullptr), VPE_ERROR_FAILED);
     OHNativeWindowBuffer* sdr = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&sb.sdr);
     OHNativeWindowBuffer* gainmap = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&sb.gainmap);
     OHNativeWindowBuffer* hdr = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&sb.hdr);
+    if (sdr == nullptr || gainmap == nullptr || hdr == nullptr) {
+        IMAGE_LOGE("[VpeUtils] create native window buffer failed, sdr:%{public}d gainmap:%{public}d hdr:%{public}d",
+            sdr != nullptr, gainmap != nullptr, hdr != nullptr);
+        if (sdr != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(sdr);
+        }
+        if (gainmap != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(gainmap);
+        }
+        if (hdr != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(hdr);
+        }
+        int32_t destroyRet = ColorSpaceConverterDestory(dlHandler_->GetSoHandle(), &instanceId);
+        if (destroyRet != VPE_ERROR_OK) {
+            IMAGE_LOGE("[VpeUtils] destroy color space converter failed, ret:%{public}d", destroyRet);
+        }
+        return VPE_ERROR_FAILED;
+    }
     res = composeImage(instanceId, sdr, gainmap, hdr, legacy);
     OH_NativeWindow_DestroyNativeWindowBuffer(sdr);
     OH_NativeWindow_DestroyNativeWindowBuffer(gainmap);
@@ -158,20 +177,37 @@ int32_t VpeUtils::ColorSpaceConverterDecomposeImage(VpeSurfaceBuffers& sb)
 {
     std::lock_guard<std::mutex> lock(vpeMtx_);
     CHECK_ERROR_RETURN_RET((dlHandler_ == nullptr || dlHandler_->GetSoHandle() == nullptr), VPE_ERROR_FAILED);
- 
-    int32_t res;
-    int32_t instanceId = VPE_ERROR_FAILED;
-    res = ColorSpaceConverterCreate(dlHandler_->GetSoHandle(), &instanceId);
-    CHECK_ERROR_RETURN_RET((instanceId == VPE_ERROR_FAILED || res != VPE_ERROR_OK), VPE_ERROR_FAILED);
+    CHECK_ERROR_RETURN_RET((sb.sdr == nullptr || sb.gainmap == nullptr || sb.hdr == nullptr), VPE_ERROR_FAILED);
 
     DecomposeImageT decomposeImage = (DecomposeImageT)dlsym(dlHandler_->GetSoHandle(),
         "ColorSpaceConverterDecomposeImage");
     CHECK_ERROR_RETURN_RET(!decomposeImage, VPE_ERROR_FAILED);
 
-    CHECK_ERROR_RETURN_RET((sb.sdr == nullptr || sb.gainmap == nullptr || sb.hdr == nullptr), VPE_ERROR_FAILED);
+    int32_t instanceId = VPE_ERROR_FAILED;
+    int32_t res = ColorSpaceConverterCreate(dlHandler_->GetSoHandle(), &instanceId);
+    CHECK_ERROR_RETURN_RET((instanceId == VPE_ERROR_FAILED || res != VPE_ERROR_OK), VPE_ERROR_FAILED);
+
     OHNativeWindowBuffer* sdr = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&sb.sdr);
     OHNativeWindowBuffer* gainmap = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&sb.gainmap);
     OHNativeWindowBuffer* hdr = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&sb.hdr);
+    if (sdr == nullptr || gainmap == nullptr || hdr == nullptr) {
+        IMAGE_LOGE("[VpeUtils] create native window buffer failed, sdr:%{public}d gainmap:%{public}d hdr:%{public}d",
+            sdr != nullptr, gainmap != nullptr, hdr != nullptr);
+        if (sdr != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(sdr);
+        }
+        if (gainmap != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(gainmap);
+        }
+        if (hdr != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(hdr);
+        }
+        int32_t destroyRet = ColorSpaceConverterDestory(dlHandler_->GetSoHandle(), &instanceId);
+        if (destroyRet != VPE_ERROR_OK) {
+            IMAGE_LOGE("[VpeUtils] destroy color space converter failed, ret:%{public}d", destroyRet);
+        }
+        return VPE_ERROR_FAILED;
+    }
     res = decomposeImage(instanceId, hdr, sdr, gainmap);
     OH_NativeWindow_DestroyNativeWindowBuffer(sdr);
     OH_NativeWindow_DestroyNativeWindowBuffer(gainmap);
@@ -220,8 +256,9 @@ void DoTruncateP010ToYUV420(const SurfaceBufferInfo& srcInfo, const SurfaceBuffe
     
     // transfer y : p010 (10-bit) - > yuv420 (8-bit)
     for (int32_t y = 0; y < srcInfo.height; y++) {
-        const uint16_t* srcYLine = reinterpret_cast<const uint16_t*>(srcY + y * srcYStride);
-        uint8_t* dstYLine = dstY + y * dstYStride;
+        const uint16_t* srcYLine = reinterpret_cast<const uint16_t*>(
+            srcY + static_cast<uint64_t>(y) * static_cast<uint64_t>(srcYStride));
+        uint8_t* dstYLine = dstY + static_cast<uint64_t>(y) * static_cast<uint64_t>(dstYStride);
 
         for (int32_t x = 0; x < srcInfo.width; x++) {
             uint16_t p010Pixel = srcYLine[x];
@@ -234,8 +271,9 @@ void DoTruncateP010ToYUV420(const SurfaceBufferInfo& srcInfo, const SurfaceBuffe
 
     // tranfer uv : P010 (10-bit) - > YUV420 (8-bit) 420
     for (int32_t y = 0; y < uvHeight; y++) {
-        const uint16_t* srcUVLine = reinterpret_cast<const uint16_t*>(srcUV + y * srcUVStride);
-        uint8_t* dstUVLine = dstUV + y * dstUVStride;
+        const uint16_t* srcUVLine = reinterpret_cast<const uint16_t*>(
+            srcUV + static_cast<uint64_t>(y) * static_cast<uint64_t>(srcUVStride));
+        uint8_t* dstUVLine = dstUV + static_cast<uint64_t>(y) * static_cast<uint64_t>(dstUVStride);
 
         // same as vu
         for (int32_t x = 0; x < uvWidth; x++) {
@@ -261,9 +299,9 @@ void DoTruncateRGBA1010102ToRGBA8888(const SurfaceBufferInfo& srcInfo, const Sur
     CHECK_ERROR_RETURN_LOG(cond, "[VpeUtils] DoTruncateRGBA1010102ToRGBA8888 buffer size invalid");
     for (int32_t y = 0; y < dstInfo.height; ++y) {
         const uint32_t* srcRow = reinterpret_cast<const uint32_t*>(
-            srcInfo.buffer + y * srcInfo.stride);
+            srcInfo.buffer + static_cast<uint64_t>(y) * static_cast<uint64_t>(srcInfo.stride));
         uint32_t* dstRow = reinterpret_cast<uint32_t*>(
-            dstInfo.buffer + y * dstInfo.stride);
+            dstInfo.buffer + static_cast<uint64_t>(y) * static_cast<uint64_t>(dstInfo.stride));
 
         for (int x = 0; x < dstInfo.width; ++x) {
             uint32_t pixel = srcRow[x];
@@ -352,17 +390,37 @@ int32_t VpeUtils::ColorSpaceCalGainmap(VpeSurfaceBuffers& sb)
 #ifdef IMAGE_VPE_FLAG
     std::lock_guard<std::mutex> lock(vpeMtx_);
     CHECK_ERROR_RETURN_RET((dlHandler_ == nullptr || dlHandler_->GetSoHandle() == nullptr), VPE_ERROR_FAILED);
-    int32_t instanceId = VPE_ERROR_FAILED;
-    res = ColorSpaceConverterCreate(dlHandler_->GetSoHandle(), &instanceId);
-    CHECK_ERROR_RETURN_RET((instanceId == VPE_ERROR_FAILED || res != VPE_ERROR_OK), VPE_ERROR_FAILED);
-    
+    CHECK_ERROR_RETURN_RET((sb.sdr == nullptr || sb.gainmap == nullptr || sb.hdr == nullptr), VPE_ERROR_FAILED);
+
     CalGainmapImageT calGainmapImage = (CalGainmapImageT)dlsym(dlHandler_->GetSoHandle(),
         "ColorSpaceConverterCalGainmap");
     CHECK_ERROR_RETURN_RET(!calGainmapImage, VPE_ERROR_FAILED);
-    CHECK_ERROR_RETURN_RET((sb.sdr == nullptr || sb.gainmap == nullptr || sb.hdr == nullptr), VPE_ERROR_FAILED);
+
+    int32_t instanceId = VPE_ERROR_FAILED;
+    res = ColorSpaceConverterCreate(dlHandler_->GetSoHandle(), &instanceId);
+    CHECK_ERROR_RETURN_RET((instanceId == VPE_ERROR_FAILED || res != VPE_ERROR_OK), VPE_ERROR_FAILED);
+
     OHNativeWindowBuffer* sdr = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&sb.sdr);
     OHNativeWindowBuffer* gainmap = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&sb.gainmap);
     OHNativeWindowBuffer* hdr = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&sb.hdr);
+    if (sdr == nullptr || gainmap == nullptr || hdr == nullptr) {
+        IMAGE_LOGE("[VpeUtils] create native window buffer failed, sdr:%{public}d gainmap:%{public}d hdr:%{public}d",
+            sdr != nullptr, gainmap != nullptr, hdr != nullptr);
+        if (sdr != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(sdr);
+        }
+        if (gainmap != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(gainmap);
+        }
+        if (hdr != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(hdr);
+        }
+        int32_t destroyRet = ColorSpaceConverterDestory(dlHandler_->GetSoHandle(), &instanceId);
+        if (destroyRet != VPE_ERROR_OK) {
+            IMAGE_LOGE("[VpeUtils] destroy color space converter failed, ret:%{public}d", destroyRet);
+        }
+        return VPE_ERROR_FAILED;
+    }
     res = calGainmapImage(instanceId, hdr, sdr, gainmap);
     OH_NativeWindow_DestroyNativeWindowBuffer(sdr);
     OH_NativeWindow_DestroyNativeWindowBuffer(gainmap);
@@ -571,18 +629,33 @@ int32_t VpeUtils::ColorSpaceConverterImageProcess(sptr<SurfaceBuffer> &input, sp
 {
     std::lock_guard<std::mutex> lock(vpeMtx_);
     CHECK_ERROR_RETURN_RET((dlHandler_ == nullptr || dlHandler_->GetSoHandle() == nullptr), VPE_ERROR_FAILED);
-
-    int32_t res;
-    int32_t instanceId = VPE_ERROR_FAILED;
-    res = ColorSpaceConverterCreate(dlHandler_->GetSoHandle(), &instanceId);
-    CHECK_ERROR_RETURN_RET((instanceId == VPE_ERROR_FAILED || res != VPE_ERROR_OK), VPE_ERROR_FAILED);
+    CHECK_ERROR_RETURN_RET((input == nullptr || output == nullptr), VPE_ERROR_FAILED);
 
     HdrProcessImageT hdrProcessImage = (HdrProcessImageT)dlsym(dlHandler_->GetSoHandle(),
         "ColorSpaceConverterProcessImage");
     CHECK_ERROR_RETURN_RET(!hdrProcessImage, VPE_ERROR_FAILED);
-    CHECK_ERROR_RETURN_RET((input == nullptr || output == nullptr), VPE_ERROR_FAILED);
+
+    int32_t instanceId = VPE_ERROR_FAILED;
+    int32_t res = ColorSpaceConverterCreate(dlHandler_->GetSoHandle(), &instanceId);
+    CHECK_ERROR_RETURN_RET((instanceId == VPE_ERROR_FAILED || res != VPE_ERROR_OK), VPE_ERROR_FAILED);
+
     OHNativeWindowBuffer* sdr = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&input);
     OHNativeWindowBuffer* hdr = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&output);
+    if (sdr == nullptr || hdr == nullptr) {
+        IMAGE_LOGE("[VpeUtils] create native window buffer failed, sdr:%{public}d hdr:%{public}d",
+            sdr != nullptr, hdr != nullptr);
+        if (sdr != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(sdr);
+        }
+        if (hdr != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(hdr);
+        }
+        int32_t destroyRet = ColorSpaceConverterDestory(dlHandler_->GetSoHandle(), &instanceId);
+        if (destroyRet != VPE_ERROR_OK) {
+            IMAGE_LOGE("[VpeUtils] destroy color space converter failed, ret:%{public}d", destroyRet);
+        }
+        return VPE_ERROR_FAILED;
+    }
     res = hdrProcessImage(instanceId, sdr, hdr);
     OH_NativeWindow_DestroyNativeWindowBuffer(sdr);
     OH_NativeWindow_DestroyNativeWindowBuffer(hdr);
@@ -594,17 +667,32 @@ int32_t VpeUtils::DetailEnhancerImageProcess(sptr<SurfaceBuffer> &input, sptr<Su
 {
     std::lock_guard<std::mutex> lock(vpeMtx_);
     CHECK_ERROR_RETURN_RET((dlHandler_ == nullptr || dlHandler_->GetSoHandle() == nullptr), VPE_ERROR_FAILED);
-
-    int32_t res;
-    int32_t instanceId = VPE_ERROR_FAILED;
-    res = DetailEnhancerCreate(dlHandler_->GetSoHandle(), &instanceId);
-    CHECK_ERROR_RETURN_RET((instanceId == VPE_ERROR_FAILED || res != VPE_ERROR_OK), VPE_ERROR_FAILED);
+    CHECK_ERROR_RETURN_RET((input == nullptr || output == nullptr), VPE_ERROR_FAILED);
 
     SrProcessImageT srProcessImage = (SrProcessImageT)dlsym(dlHandler_->GetSoHandle(), "DetailEnhancerProcessImage");
     CHECK_ERROR_RETURN_RET(!srProcessImage, VPE_ERROR_FAILED);
-    CHECK_ERROR_RETURN_RET((input == nullptr || output == nullptr), VPE_ERROR_FAILED);
+
+    int32_t instanceId = VPE_ERROR_FAILED;
+    int32_t res = DetailEnhancerCreate(dlHandler_->GetSoHandle(), &instanceId);
+    CHECK_ERROR_RETURN_RET((instanceId == VPE_ERROR_FAILED || res != VPE_ERROR_OK), VPE_ERROR_FAILED);
+
     OHNativeWindowBuffer* inBuffer = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&input);
     OHNativeWindowBuffer* outBuffer = OH_NativeWindow_CreateNativeWindowBufferFromSurfaceBuffer(&output);
+    if (inBuffer == nullptr || outBuffer == nullptr) {
+        IMAGE_LOGE("[VpeUtils] create native window buffer failed, inBuffer:%{public}d outBuffer:%{public}d",
+            inBuffer != nullptr, outBuffer != nullptr);
+        if (inBuffer != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(inBuffer);
+        }
+        if (outBuffer != nullptr) {
+            OH_NativeWindow_DestroyNativeWindowBuffer(outBuffer);
+        }
+        int32_t destroyRet = DetailEnhancerDestory(dlHandler_->GetSoHandle(), &instanceId);
+        if (destroyRet != VPE_ERROR_OK) {
+            IMAGE_LOGE("[VpeUtils] destroy detail enhancer failed, ret:%{public}d", destroyRet);
+        }
+        return VPE_ERROR_FAILED;
+    }
     res = srProcessImage(instanceId, inBuffer, outBuffer, level);
     OH_NativeWindow_DestroyNativeWindowBuffer(inBuffer);
     OH_NativeWindow_DestroyNativeWindowBuffer(outBuffer);

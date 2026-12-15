@@ -17,6 +17,7 @@
 #define INTERFACES_KITS_JS_COMMON_INCLUDE_IMAGE_RECEIVER_NAPI_H
 
 #include <cerrno>
+#include <cstdint>
 #include <dirent.h>
 #include <fcntl.h>
 #include <ftw.h>
@@ -64,6 +65,14 @@ public:
         .upper = 0x6d2e9f1a3c8b7e04
     };
 
+    // Instance marker used to reject void* pointers that are not ImageReceiverNapi objects when the
+    // pointer crosses a module boundary through GetNativeImageReceiver(void*, ...).
+    static constexpr uint64_t NAPI_MAGIC = 0x494D67524356524E;
+    bool IsValidInstance() const
+    {
+        return magic_ == NAPI_MAGIC;
+    }
+
 private:
     static napi_value Constructor(napi_env env, napi_callback_info info);
     static void Destructor(napi_env env, void *nativeObject, void *finalize);
@@ -92,6 +101,7 @@ private:
     napi_env env_ = nullptr;
     std::shared_ptr<ImageReceiver> imageReceiver_;
     bool isRelease = false;
+    uint64_t magic_ = NAPI_MAGIC;
 };
 struct ImageReceiverAsyncContext {
     napi_env env = nullptr;

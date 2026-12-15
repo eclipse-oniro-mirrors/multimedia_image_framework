@@ -178,8 +178,9 @@ void AuxiliaryPictureImpl::SetMetadataSync(MetadataType metadataType, weak::Meta
         return;
     }
     MetadataImpl* metadataImpl = reinterpret_cast<MetadataImpl*>(metadata->GetImplPtr());
-    if (metadataImpl == nullptr) {
+    if (metadataImpl == nullptr || !IsRegisteredMetadataImpl(metadataImpl)) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Failed to unwrap MetadataImpl");
+        IMAGE_LOGE("Failed to unwrap MetadataImpl");
         return;
     }
     context->imageMetadata = metadataImpl->GetNativeMetadata();
@@ -358,6 +359,10 @@ static OHOS::Media::PixelFormat ParsePixelFormat(int32_t val)
 static bool ParseColorSpace(uintptr_t val, AuxiliaryPictureTaiheContext* taiheContext)
 {
 #ifdef IMAGE_COLORSPACE_FLAG
+    if (val == 0) {
+        IMAGE_LOGE("Invalid colorSpace handle");
+        return false;
+    }
     ani_object obj = reinterpret_cast<ani_object>(val);
     taiheContext->AuxColorSpace = OHOS::ColorManager::GetColorSpaceByAniObject(get_env(), obj);
     if (taiheContext->AuxColorSpace == nullptr) {
@@ -389,7 +394,14 @@ static bool ParseAuxiliaryPictureInfo(AuxiliaryPictureInfo const& info, Auxiliar
     taiheContext->auxiliaryPictureInfo.pixelFormat = ParsePixelFormat(info.pixelFormat);
 
     taiheContext->rPixelmap = taiheContext->auxPicture->GetContentPixel();
-    ParseColorSpace(info.colorSpace, taiheContext);
+    if (taiheContext->rPixelmap == nullptr) {
+        IMAGE_LOGE("Failed to get content pixel");
+        return false;
+    }
+    if (!ParseColorSpace(info.colorSpace, taiheContext)) {
+        IMAGE_LOGE("Failed to parse colorSpace");
+        return false;
+    }
     return true;
 }
 
@@ -434,7 +446,14 @@ static std::unique_ptr<OHOS::Media::AuxiliaryPicture> CreateAuxiliaryPictureExec
     if (colors == nullptr) {
         return nullptr;
     }
-    auto tmpPixelmap = OHOS::Media::PixelMap::Create(colors, buffer.size(), opts);
+    if (buffer.size() > static_cast<size_t>(UINT32_MAX)) {
+        IMAGE_LOGE("CreateAuxiliaryPictureExec buffer size exceeds UINT32_MAX");
+        return nullptr;
+    }
+    // PixelMap::Create compares the colorLength argument with the pixel count, while buffer.size() is a
+    // byte count: an undersized buffer used to be read out of bounds. CreateForApi validates the same
+    // parameters and expands an undersized buffer (zero padded), matching the JS and NDK entries.
+    auto tmpPixelmap = OHOS::Media::PixelMap::CreateForApi(colors, static_cast<uint32_t>(buffer.size()), opts);
     std::shared_ptr<OHOS::Media::PixelMap> pixelmap = std::move(tmpPixelmap);
     auto picture = OHOS::Media::AuxiliaryPicture::Create(pixelmap, type, size);
     return picture;
@@ -497,7 +516,7 @@ static std::shared_ptr<OHOS::Media::PixelMap> CreatePixelMapExec(
 
 static void ApplyColorSpaceToPixelMap(std::shared_ptr<OHOS::Media::PixelMap> &pixelMap, uintptr_t colorSpace)
 {
-    if (pixelMap != nullptr) {
+    if (pixelMap != nullptr && colorSpace != 0) {
         ani_object csObj = reinterpret_cast<ani_object>(colorSpace);
         auto csPtr = OHOS::ColorManager::GetColorSpaceByAniObject(get_env(), csObj);
         if (csPtr != nullptr) {

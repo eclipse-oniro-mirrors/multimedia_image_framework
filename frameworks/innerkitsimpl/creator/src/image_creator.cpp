@@ -147,39 +147,18 @@ int64_t CreatorPackImage(uint8_t *tempBuffer, uint32_t bufferSize, std::unique_p
     imagePacker.StartPacking(tempBuffer, bufferSize, option);
     imagePacker.AddImage(*pixelMap);
     int64_t packedSize = 0;
-    imagePacker.FinalizePacking(packedSize);
+    uint32_t finalizeRet = imagePacker.FinalizePacking(packedSize);
+    CHECK_ERROR_RETURN_RET_LOG(finalizeRet != SUCCESS, 0,
+        "FinalizePacking failed, ret=%{public}u.", finalizeRet);
     IMAGE_LOGI("packedSize=%{public}lld.", static_cast<long long>(packedSize));
     return packedSize;
-}
-static const int BIT4 = 4;
-static const int PRINT_WIDTH = 100;
-static const int PRINT_WIDTH_MOD = 99;
-static const uint8_t BIT4_MASK = 0xf;
-static void dumpBuffer(const uint8_t* tempBuffer, int64_t size)
-{
-    std::vector<char> ss;
-    char xx[] = "0123456789ABCDEF";
-    for (int i = 0; i < size; i++) {
-        ss.push_back(xx[(tempBuffer[i]>>BIT4)&BIT4_MASK]);
-        ss.push_back(xx[tempBuffer[i]&BIT4_MASK]);
-        if (i % PRINT_WIDTH == PRINT_WIDTH_MOD) {
-            ss.push_back('\0');
-            IMAGE_LOGI("buffer[%{public}d] = [%{public}s]", i, ss.data());
-            ss.clear();
-            ss.resize(0);
-        }
-    }
-    ss.push_back('\0');
-    IMAGE_LOGI("buffer[LAST] = [%{public}s]", ss.data());
-    ss.clear();
-    ss.resize(0);
 }
 
 int32_t ImageCreator::SaveSTP(uint32_t *buffer,
     uint8_t *tempBuffer, uint32_t bufferSize, InitializationOptions initializationOpts)
 {
     int64_t errorCode = -1;
-    std::unique_ptr<PixelMap> pixelMap = PixelMap::Create(buffer, bufferSize, initializationOpts);
+    std::unique_ptr<PixelMap> pixelMap = PixelMap::CreateForApi(buffer, bufferSize, initializationOpts);
     if (pixelMap.get() != nullptr) {
         ImageInfo imageInfo;
         pixelMap->GetImageInfo(imageInfo);
@@ -192,8 +171,7 @@ int32_t ImageCreator::SaveSTP(uint32_t *buffer,
     ImagePacker imagePacker;
     errorCode = CreatorPackImage(tempBuffer, bufferSize, std::move(pixelMap));
     if (errorCode > 0) {
-        int64_t len = errorCode < bufferSize ? errorCode : bufferSize;
-        dumpBuffer(tempBuffer, len);
+        IMAGE_LOGD("SaveSTP packed length=%{public}lld.", static_cast<long long>(errorCode));
         errorCode = SUCCESS;
     } else {
         errorCode = ERR_MEDIA_INVALID_VALUE;

@@ -274,6 +274,7 @@ heif_error HeifBox::MakeFromReader(HeifStreamReader &reader,
     }
     if (err && box->GetBoxType() == BOX_TYPE_CLLI) {
         err = heif_error_ok;
+        *result = nullptr;
     }
     contentReader.SkipEnd();
     return err;

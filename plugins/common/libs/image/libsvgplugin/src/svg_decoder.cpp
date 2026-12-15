@@ -15,6 +15,7 @@
 
 #include "svg_decoder.h"
 
+#include <new>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -84,7 +85,7 @@ bool AllocShareBufferInner(DecodeContext &context, uint64_t byteCount)
     }
 
     context.pixelsBuffer.buffer = ptr;
-    void *fdBuffer = new int32_t();
+    void *fdBuffer = new (std::nothrow) int32_t();
     if (fdBuffer == nullptr) {
         IMAGE_LOGE("[AllocShareBuffer] new fdBuffer fail");
         ::munmap(ptr, byteCount);
@@ -245,6 +246,7 @@ void SvgDecoder::Reset()
 
     svgDom_ = nullptr;
     svgStream_ = nullptr;
+    streamData_ = nullptr;
     inputStreamPtr_ = nullptr;
 
     svgSize_.setEmpty();
@@ -451,13 +453,18 @@ bool SvgDecoder::BuildStream()
     if (inputStreamPtr_->GetStreamType() == ImagePlugin::BUFFER_SOURCE_TYPE) {
         svgStream_ = std::make_unique<SkMemoryStream>(inputStreamPtr_->GetDataPtr(), length);
     } else {
-        auto data = std::make_unique<uint8_t[]>(length);
+        std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[length]());
+        CHECK_ERROR_RETURN_RET_LOG(data == nullptr, false, "[BuildStream] alloc stream data failed.");
         uint32_t readSize = 0;
         if (!inputStreamPtr_->Read(length, data.get(), length, readSize)) {
             IMAGE_LOGE("[BuildStream] read failed.");
             return false;
         }
-        svgStream_ = std::make_unique<SkMemoryStream>(data.get(), length, true);
+        // Release the previous stream first, it may still reference the buffer held by streamData_.
+        svgStream_ = nullptr;
+        streamData_ = std::move(data);
+        // copyData = false, the buffer is owned by streamData_ which outlives svgStream_.
+        svgStream_ = std::make_unique<SkMemoryStream>(streamData_.get(), length, false);
     }
 
     IMAGE_LOGD("[BuildStream] OUT");

@@ -24,6 +24,8 @@ extern "C" {
 #endif
 struct ImageNative_ {
     ImageNapi* napi = nullptr;
+    napi_env env = nullptr;
+    napi_ref jsRef = nullptr;
 };
 
 MIDK_EXPORT
@@ -35,6 +37,10 @@ ImageNative* OH_Image_InitImageNative(napi_env env, napi_value source)
     }
     std::unique_ptr<ImageNative> result = std::make_unique<ImageNative>();
     result->napi = napi;
+    result->env = env;
+    if (napi_create_reference(env, source, 1, &result->jsRef) != napi_ok) {
+        return nullptr;
+    }
     return result.release();
 }
 
@@ -92,6 +98,10 @@ MIDK_EXPORT
 int32_t OH_Image_Release(ImageNative* native)
 {
     if (native != nullptr) {
+        if (native->jsRef != nullptr) {
+            napi_delete_reference(native->env, native->jsRef);
+            native->jsRef = nullptr;
+        }
         delete native;
     }
     return IMAGE_RESULT_SUCCESS;

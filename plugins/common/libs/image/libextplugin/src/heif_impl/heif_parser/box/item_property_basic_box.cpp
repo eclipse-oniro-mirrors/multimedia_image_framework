@@ -28,7 +28,17 @@ heif_error HeifIspeBox::ParseContent(HeifStreamReader &reader)
     ParseFullHeader(reader);
     width_ = reader.Read32();
     height_ = reader.Read32();
-    return reader.GetError();
+    heif_error err = reader.GetError();
+    if (err != heif_error_ok) {
+        return err;
+    }
+    // A zero sized image can never be decoded, reject it here instead of letting an empty size reach
+    // the decoder. No upper bound is applied, a large but valid image must still be accepted.
+    if (width_ == 0 || height_ == 0) {
+        IMAGE_LOGW("HeifIspeBox invalid dimension, width: %{public}u, height: %{public}u", width_, height_);
+        return heif_error_invalid_data;
+    }
+    return heif_error_ok;
 }
 
 heif_error HeifIspeBox::Write(HeifStreamWriter &writer) const

@@ -929,7 +929,7 @@ const auto DATETIME_REGEX =
 const auto DATE_REGEX = R"(^[0-9]{4}:(0[1-9]|1[012]):(0[1-9]|[12][0-9]|3[01])$)";
 const auto VERSION_REGEX = R"(^[0-9]+\.[0-9]+$)";
 const auto CHANNEL_REGEX = R"(^[-YCbCrRGB]+(\s[-YCbCrRGB]+)+$)";
-const auto SENSITIVE_REGEX = R"(gps|lati|longi)";
+const auto SENSITIVE_REGEX = R"(gps|lati|longi|serial|owner|uniqueid)";
 const auto FACE_INFO_REGEX = R"(^(\s*-?\d+(\.\d+)?)(\s*[\s,]\s*(-?\d+(\.\d+)?)){0,99}\s*$)";
 const auto FACE_BLUR_INFO_REGEX = R"(^\d+(?:(?:, ?| )\d+){0,9}$)";
 

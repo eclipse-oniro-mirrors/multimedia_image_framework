@@ -34,6 +34,11 @@ public:
     static int32_t CreatePictureNapi(napi_env env, napi_value* result);
     void SetNativePicture(std::shared_ptr<Picture> picture);
     std::shared_ptr<Picture> GetNativePicture();
+
+    static constexpr napi_type_tag NAPI_TYPE_TAG = {
+        .lower = 0x4d7c2b9ea6183f52,
+        .upper = 0xb3196fd4c8a25e07
+    };
     
 private:
     static napi_value Constructor(napi_env env, napi_callback_info info);

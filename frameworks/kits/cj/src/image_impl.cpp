@@ -22,15 +22,25 @@
 namespace OHOS {
 namespace Media {
 
+#if defined(IMAGE_NAPI_TEST_MODE)
 const int32_t DEFAULT_FORMAT = 12;
 const int32_t DEFAULT_HEIGHT = 8;
 const int32_t DEFAULT_WIDTH = 8192;
+#endif
 
 ImageHolderManager<NativeImage> ImageImpl::sNativeImageHolder_;
 
 ImageImpl::ImageImpl(std::shared_ptr<NativeImage> nativeImage)
 {
     ImageImpl::Create(this, nativeImage);
+}
+
+ImageImpl::~ImageImpl()
+{
+    if (!createId_.empty()) {
+        sNativeImageHolder_.release(createId_);
+        createId_.clear();
+    }
 }
 
 std::shared_ptr<NativeImage> ImageImpl::GetNativeImage()
@@ -41,10 +51,15 @@ std::shared_ptr<NativeImage> ImageImpl::GetNativeImage()
 int64_t ImageImpl::Create(ImageImpl* image, std::shared_ptr<NativeImage> nativeImage)
 {
     auto id = sNativeImageHolder_.save(nativeImage);
+    image->createId_ = id;
     image->native_ = sNativeImageHolder_.get(id);
+#if defined(IMAGE_NAPI_TEST_MODE)
     image->isTestImage_ = false;
+#endif
     if (image->native_ == nullptr) {
         IMAGE_LOGE("[ImageImpl] Create : Failed to get native image");
+        sNativeImageHolder_.release(id);
+        image->createId_.clear();
         return INIT_FAILED;
     }
     return SUCCESS;
@@ -52,6 +67,7 @@ int64_t ImageImpl::Create(ImageImpl* image, std::shared_ptr<NativeImage> nativeI
 
 uint32_t ImageImpl::GetClipRect(CRegion& ret)
 {
+#if defined(IMAGE_NAPI_TEST_MODE)
     if (isTestImage_ == true) {
         ret.size.width = DEFAULT_WIDTH;
         ret.size.height = DEFAULT_HEIGHT;
@@ -59,6 +75,7 @@ uint32_t ImageImpl::GetClipRect(CRegion& ret)
         ret.y = 0;
         return SUCCESS;
     }
+#endif
     if (native_ == nullptr) {
         IMAGE_LOGE("Image buffer cannot be nullptr");
         return ERR_IMAGE_INIT_ABNORMAL;
@@ -74,11 +91,13 @@ uint32_t ImageImpl::GetClipRect(CRegion& ret)
 
 uint32_t ImageImpl::GetSize(CSize& ret)
 {
+#if defined(IMAGE_NAPI_TEST_MODE)
     if (isTestImage_ == true) {
         ret.width = DEFAULT_WIDTH;
         ret.height = DEFAULT_HEIGHT;
         return SUCCESS;
     }
+#endif
     if (native_ == nullptr) {
         IMAGE_LOGE("Image buffer cannot be nullptr");
         return ERR_IMAGE_INIT_ABNORMAL;
@@ -92,10 +111,12 @@ uint32_t ImageImpl::GetSize(CSize& ret)
 
 uint32_t ImageImpl::GetFormat(int32_t& ret)
 {
+#if defined(IMAGE_NAPI_TEST_MODE)
     if (isTestImage_ == true) {
         ret = DEFAULT_FORMAT;
         return SUCCESS;
     }
+#endif
     if (native_ == nullptr) {
         IMAGE_LOGE("Image buffer cannot be nullptr");
         return ERR_IMAGE_INIT_ABNORMAL;
@@ -166,6 +187,10 @@ void ImageImpl::Release()
 {
     if (native_ != nullptr) {
         native_ = nullptr;
+    }
+    if (!createId_.empty()) {
+        sNativeImageHolder_.release(createId_);
+        createId_.clear();
     }
 }
 } // namespace Media

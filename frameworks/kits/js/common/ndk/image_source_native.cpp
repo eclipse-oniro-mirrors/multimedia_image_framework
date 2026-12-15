@@ -316,6 +316,10 @@ Image_ErrorCode OH_DecodingOptions_SetDesiredSize(OH_DecodingOptions *options,
     if (options == nullptr || desiredSize == nullptr) {
         return IMAGE_BAD_PARAMETER;
     }
+    if (desiredSize->width > static_cast<uint32_t>(INT32_MAX) ||
+        desiredSize->height > static_cast<uint32_t>(INT32_MAX)) {
+        return IMAGE_BAD_PARAMETER;
+    }
     options->desiredSize.width = desiredSize->width;
     options->desiredSize.height = desiredSize->height;
     return IMAGE_SUCCESS;
@@ -342,6 +346,12 @@ Image_ErrorCode OH_DecodingOptions_SetDesiredRegion(OH_DecodingOptions *options,
     if (options == nullptr || desiredRegion == nullptr) {
         return IMAGE_BAD_PARAMETER;
     }
+    if (desiredRegion->x > static_cast<uint32_t>(INT32_MAX) ||
+        desiredRegion->y > static_cast<uint32_t>(INT32_MAX) ||
+        desiredRegion->width > static_cast<uint32_t>(INT32_MAX) ||
+        desiredRegion->height > static_cast<uint32_t>(INT32_MAX)) {
+        return IMAGE_BAD_PARAMETER;
+    }
     options->desiredRegion.x = desiredRegion->x;
     options->desiredRegion.y = desiredRegion->y;
     options->desiredRegion.width = desiredRegion->width;
@@ -365,6 +375,12 @@ Image_ErrorCode OH_DecodingOptions_SetCropRegion(OH_DecodingOptions *options, Im
 {
     if (options == nullptr || cropRegion == nullptr) {
         return IMAGE_SOURCE_INVALID_PARAMETER;
+    }
+    if (cropRegion->x > static_cast<uint32_t>(INT32_MAX) ||
+        cropRegion->y > static_cast<uint32_t>(INT32_MAX) ||
+        cropRegion->width > static_cast<uint32_t>(INT32_MAX) ||
+        cropRegion->height > static_cast<uint32_t>(INT32_MAX)) {
+        return IMAGE_BAD_PARAMETER;
     }
     options->cropRegion.x = cropRegion->x;
     options->cropRegion.y = cropRegion->y;
@@ -1582,7 +1598,7 @@ Image_ErrorCode OH_ImageSourceNative_Release(OH_ImageSourceNative *source)
     if (source == nullptr) {
         return IMAGE_BAD_PARAMETER;
     }
-    source->~OH_ImageSourceNative();
+    delete source;
     source = nullptr;
     return IMAGE_SUCCESS;
 }

@@ -33,6 +33,10 @@ namespace ANI::Image {
 using namespace taihe;
 using namespace ohos::multimedia::image::image;
 
+// Registry check for native MetadataImpl instances handed over as raw addresses through GetImplPtr().
+// Implemented in metadata_taihe.cpp with a mutex protected static set.
+bool IsRegisteredMetadataImpl(void *impl);
+
 class MetadataImpl {
 public:
     MetadataImpl();

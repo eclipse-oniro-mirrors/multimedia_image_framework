@@ -90,6 +90,12 @@ bool ImageHandle::IsImageSubSample()
 void ImageHandle::HandleSubSample(DecodeOptions& opts, const ImageInfo& info)
 {
     IMAGE_LOGI("HandleSubSample");
+    if (ImageUtils::CheckMulOverflow(info.size.width, NUM_3) ||
+        ImageUtils::CheckMulOverflow(info.size.height, NUM_3)) {
+        IMAGE_LOGE("HandleSubSample size overflow, width:%{public}d, height:%{public}d",
+            info.size.width, info.size.height);
+        return;
+    }
     opts.desiredSize.width = info.size.width * NUM_3 / NUM_4;
     opts.desiredSize.height = info.size.height * NUM_3 / NUM_4;
 }

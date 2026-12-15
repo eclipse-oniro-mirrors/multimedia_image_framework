@@ -21,6 +21,7 @@
 #include <sys/mman.h>
 #include <sstream>
 #include <limits>
+#include <new>
 #include "image_func_timer.h"
 #include "image_system_properties.h"
 #include "image_trace.h"
@@ -229,6 +230,16 @@ std::shared_ptr<Dav1dPicture> Dav1dDecoder::GetOccurDecodeFrame(uint32_t index)
     return resIt != picMap_.end() ? resIt->second : nullptr;
 }
 
+struct Dav1dPictureDeleter {
+    void operator()(Dav1dPicture *picture) const
+    {
+        if (picture != nullptr) {
+            dav1d_picture_unref(picture);
+            delete picture;
+        }
+    }
+};
+
 bool Dav1dDecoder::DecodeFrame(uint32_t index, const std::vector<uint8_t> &frameData)
 {
     Dav1dData data;
@@ -256,8 +267,10 @@ bool Dav1dDecoder::DecodeFrame(uint32_t index, const std::vector<uint8_t> &frame
         IMAGE_LOGE("%{public}s dav1d_send_data failed ret:%{public}d.", __func__, sendRet);
         return false;
     }
-    std::unique_ptr<Dav1dPicture> pic = std::make_unique<Dav1dPicture>();
-    CHECK_ERROR_RETURN_RET_LOG(!pic, false, "%{public}s new Dav1dPicture failed.", __func__);
+    // Use the cache's shared ownership from the start, with the required dav1d unref/delete pairing.
+    Dav1dPicture *rawPicture = new (std::nothrow) Dav1dPicture();
+    CHECK_ERROR_RETURN_RET_LOG(!rawPicture, false, "%{public}s new Dav1dPicture failed.", __func__);
+    std::shared_ptr<Dav1dPicture> pic(rawPicture, Dav1dPictureDeleter{});
     CHECK_ERROR_RETURN_RET_LOG(memset_s(pic.get(), sizeof(*pic), 0, sizeof(*pic)) != EOK, false,
         "%{public}s dav1d_data_wrap failed.", __func__);
     int getRet = dav1d_get_picture(ctx_, pic.get());
@@ -268,13 +281,7 @@ bool Dav1dDecoder::DecodeFrame(uint32_t index, const std::vector<uint8_t> &frame
         pic->p.w, pic->p.h, static_cast<size_t>(pic->stride[Y_STRIDE_INDEX]),
         static_cast<size_t>(pic->stride[U_STRIDE_INDEX]), pic->p.layout, pic->p.bpc);
 
-    auto picDeleter = [](Dav1dPicture *p) {
-        if (p) {
-            dav1d_picture_unref(p);
-            delete p;
-        }
-    };
-    picMap_[index] = std::shared_ptr<Dav1dPicture>(pic.release(), picDeleter);
+    picMap_[index] = std::move(pic);
     return true;
 }
 #endif
@@ -455,7 +462,7 @@ bool AvifDecoderImpl::CopySrcMemory(HeifStream *stream, size_t &len)
     CHECK_ERROR_RETURN_RET_LOG(!stream, false, "%{public}s stream is nullptr.", __func__);
     len = stream->getLength();
     CHECK_ERROR_RETURN_RET_LOG(len == 0 || len > MAX_STREAM_LEN, false, "%{public}s invalid stream size.", __func__);
-    srcMemory_ = std::make_unique<uint8_t[]>(len);
+    srcMemory_.reset(new (std::nothrow) uint8_t[len]());
     CHECK_ERROR_RETURN_RET_LOG(!srcMemory_, false, "%{public}s allocate src memory failed.", __func__);
     size_t actualLen = stream->read(srcMemory_.get(), len);
     CHECK_ERROR_RETURN_RET_LOG(actualLen != len, false, "%{public}s copy src memory failed.", __func__);

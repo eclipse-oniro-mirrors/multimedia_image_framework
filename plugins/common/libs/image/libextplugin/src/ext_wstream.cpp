@@ -13,6 +13,8 @@
  * limitations under the License.
  */
 
+#include <limits>
+
 #include "ext_wstream.h"
 #include "image_log.h"
 
@@ -67,13 +69,18 @@ bool MetadataWStream::write(const void *buffer, size_t size)
         IMAGE_LOGE("MetadataWStream::write stream is nullptr");
         return false;
     }
-    OHOS::Media::byte* bytePtr = reinterpret_cast<OHOS::Media::byte*>(const_cast<void*>(buffer));
-    if (stream_->Write(bytePtr, size) !=0) {
+    if (size == SIZE_ZERO) {
         return true;
     }
+    // The size is converted to ssize_t before writing, so it must not exceed the maximum of ssize_t.
+    CHECK_ERROR_RETURN_RET_LOG(size > static_cast<size_t>(std::numeric_limits<ssize_t>::max()), false,
+        "MetadataWStream::write failed, size:%{public}zu exceeds the maximum of ssize_t", size);
+    OHOS::Media::byte* bytePtr = reinterpret_cast<OHOS::Media::byte*>(const_cast<void*>(buffer));
+    ssize_t written = stream_->Write(bytePtr, static_cast<ssize_t>(size));
     // DFX: 元数据写入失败时记录大小，便于定位编码输出不完整问题。
-    IMAGE_LOGE("MetadataWStream::write failed, size:%{public}zu", size);
-    return false;
+    CHECK_ERROR_RETURN_RET_LOG(written != static_cast<ssize_t>(size), false,
+        "MetadataWStream::write failed, size:%{public}zu, written:%{public}zd", size, written);
+    return true;
 }
 
 size_t MetadataWStream::bytesWritten() const

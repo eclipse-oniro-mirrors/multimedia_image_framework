@@ -329,6 +329,8 @@ uint32_t DngSdkHelper::GetImageRawData(ImagePlugin::InputDataStream* stream, std
             "pixelType=%{public}u, bytesPerSample=%{public}u, totalBytes=%{public}u",
             width, height, planes, pixelType, bytesPerSample, totalBytes);
         CHECK_ERROR_RETURN_RET(bytesPerSample == 0 || planes != 1, ERR_IMAGE_DATA_UNSUPPORT);
+        CHECK_ERROR_RETURN_RET(width > static_cast<uint32_t>(std::numeric_limits<int>::max()),
+            ERR_IMAGE_GET_DATA_ABNORMAL);
         data.clear();
         data.resize(totalBytes);
         bitsPerSample = bytesPerSample * BYTES_SIZE;
@@ -339,11 +341,7 @@ uint32_t DngSdkHelper::GetImageRawData(ImagePlugin::InputDataStream* stream, std
         buffer.fPlaneStep = 1;
         buffer.fPixelType = pixelType;
         buffer.fPixelSize = bytesPerSample;
-        if (width <= static_cast<uint32_t>(std::numeric_limits<int>::max())) {
-            buffer.fRowStep = static_cast<int>(width);
-        } else {
-            return ERR_IMAGE_GET_DATA_ABNORMAL;
-        }
+        buffer.fRowStep = static_cast<int>(width);
         buffer.fData = data.data();
         buffer.fArea = image->Bounds();
         image->Get(buffer, dng_image::edge_zero);

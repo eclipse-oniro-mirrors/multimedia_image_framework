@@ -95,10 +95,17 @@ bool JpegExifMetadataAccessor::ReadBlob(DataBuf &blob)
     while ((marker != JPEG_MARKER_SOS) && (marker != JPEG_MARKER_EOI)) {
         if (marker == JPEG_MARKER_APP1) {
             const auto [sizeBuf, size] = ReadSegmentLength(marker);
+            // A truncated or invalid length field must stop the scan instead of resynchronizing on payload bytes.
+            if (size < SEGMENT_LENGTH_SIZE) {
+                IMAGE_LOGE("Invalid APP1 segment length.");
+                return false;
+            }
             if (size >= APP1_EXIF_LENGTH) {
                 blob.Resize(size - SEGMENT_LENGTH_SIZE);
             }
-            if (size >= APP1_EXIF_LENGTH && (imageStream_->Read(blob.Data(), (size - SEGMENT_LENGTH_SIZE)) == -1)) {
+            const ssize_t expectedSize = static_cast<ssize_t>(size - SEGMENT_LENGTH_SIZE);
+            if (size >= APP1_EXIF_LENGTH && imageStream_->Read(blob.Data(), expectedSize) != expectedSize) {
+                IMAGE_LOGE("Failed to read APP1 segment from image stream.");
                 return false;
             }
             if (size >= APP1_EXIF_LENGTH && (blob.CmpBytes(0, EXIF_ID, EXIF_ID_SIZE) == 0)) {
@@ -181,8 +188,9 @@ std::pair<std::array<byte, 2>, uint16_t> JpegExifMetadataAccessor::ReadSegmentLe
     std::array<byte, READ_BYTES> buf { 0, 0 };
     uint16_t size { 0 };
     if (HasLength(marker)) {
-        if (imageStream_->Read(buf.data(), buf.size()) == -1) {
-            IMAGE_LOGE("Failed to read from image stream. Marker: %{public}u", marker);
+        const ssize_t expectedSize = static_cast<ssize_t>(buf.size());
+        if (imageStream_->Read(buf.data(), buf.size()) != expectedSize) {
+            IMAGE_LOGE("Failed to read segment length from image stream. Marker: %{public}u", marker);
             return { buf, size };
         }
         size = GetUShort(buf.data(), bigEndian);
@@ -193,11 +201,23 @@ std::pair<std::array<byte, 2>, uint16_t> JpegExifMetadataAccessor::ReadSegmentLe
 DataBuf JpegExifMetadataAccessor::ReadNextSegment(byte marker)
 {
     const auto [sizeBuf, size] = ReadSegmentLength(marker);
-    DataBuf buf(size);
-    if (size > SEGMENT_LENGTH_SIZE &&
-        (imageStream_->Read(buf.Data(SEGMENT_LENGTH_SIZE), (size - SEGMENT_LENGTH_SIZE)) != -1)) {
-        std::copy(sizeBuf.begin(), sizeBuf.end(), buf.Begin());
+    if (!HasLength(marker)) {
+        return DataBuf(0);
     }
+    // A segment length is always at least SEGMENT_LENGTH_SIZE; a shorter value means the length field was
+    // truncated or invalid and the caller must not rewrite the stream from it.
+    if (size < SEGMENT_LENGTH_SIZE) {
+        IMAGE_LOGE("Invalid jpeg segment length. Marker: %{public}u", marker);
+        return DataBuf(0);
+    }
+    DataBuf buf(size);
+    const ssize_t expectedSize = static_cast<ssize_t>(size - SEGMENT_LENGTH_SIZE);
+    if (expectedSize > 0 && imageStream_->Read(buf.Data(SEGMENT_LENGTH_SIZE), expectedSize) != expectedSize) {
+        IMAGE_LOGE("Failed to read segment from image stream. Marker: %{public}u", marker);
+        return DataBuf(0);
+    }
+    // Keep the original length bytes, including for a legal zero payload segment.
+    std::copy(sizeBuf.begin(), sizeBuf.end(), buf.Begin());
 
     return buf;
 }
@@ -262,6 +282,10 @@ std::tuple<size_t, size_t> JpegExifMetadataAccessor::GetInsertPosAndMarkerAPP1()
             insertPosApp0 = markerCount + 1;
         } else if (marker == JPEG_MARKER_APP1) {
             DataBuf buf = ReadNextSegment(marker);
+            if (buf.Empty()) {
+                IMAGE_LOGE("Failed to read APP1 segment, stop scanning.");
+                break;
+            }
             if ((buf.Size() >= APP1_EXIF_LENGTH) && (buf.CmpBytes(EXIF_BLOB_OFFSET, EXIF_ID, EXIF_ID_SIZE) == 0)) {
                 skipExifSeqNum = markerCount;
                 insertPosApp1 = markerCount;
@@ -382,6 +406,10 @@ bool JpegExifMetadataAccessor::UpdateExifMetadata(BufferMetadataStream &bufStrea
     byte marker = static_cast<byte>(ret);
     while (marker != JPEG_MARKER_SOS) {
         DataBuf buf = ReadNextSegment(marker);
+        if (HasLength(marker) && buf.Empty()) {
+            IMAGE_LOGE("Failed to read jpeg segment, marker: %{public}d", marker);
+            return false;
+        }
         if (markerCount == insertPos) {
             CHECK_ERROR_RETURN_RET_LOG(!WriteData(bufStream, dataBlob, size), false,
                 "Failed to write exif data segment");

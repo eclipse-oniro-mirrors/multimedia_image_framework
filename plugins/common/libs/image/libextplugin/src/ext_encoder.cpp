@@ -565,6 +565,11 @@ static bool IsYuvImage(PixelFormat format)
 static uint32_t YuvToRgbaSkInfo(ImageInfo info, SkImageInfo &skInfo, uint8_t * dstData, Media::PixelMap *pixelMap)
 {
     uint8_t *srcData = static_cast<uint8_t*>(pixelMap->GetWritablePixels());
+#if !defined(CROSS_PLATFORM)
+    if (pixelMap->GetAllocatorType() == AllocatorType::DMA_ALLOC) {
+        ImageUtils::UpdateYUVDataInfo(*pixelMap);
+    }
+#endif
     YUVDataInfo yuvInfo;
     pixelMap->GetImageYUVInfo(yuvInfo);
     ConvertDataInfo srcDataInfo = {srcData, static_cast<size_t>(pixelMap->GetByteCount()), info.size,
@@ -841,6 +846,11 @@ uint32_t ExtEncoder::FinalizeEncode()
         return EncodePictureChecked();
     }
 #endif
+    if (pixelmap_ == nullptr) {
+        IMAGE_LOGE("[ExtEncoder]FinalizeEncode pixelmap_ is nullptr");
+        ReportEncodeFault(0, 0, opts_.format, "invalid encode parameter");
+        return ERR_IMAGE_INVALID_PARAMETER;
+    }
     ImageInfo imageInfo;
     pixelmap_->GetImageInfo(imageInfo);
     imageDataStatistics.AddTitle("width = %d, height =%d", imageInfo.size.width, imageInfo.size.height);
@@ -1465,6 +1475,31 @@ static sptr<SurfaceBuffer> AllocSurfaceBuffer(int32_t width, int32_t height,
     return sb;
 }
 
+static bool CopyRgbaPixelsToSurfaceBuffer(PixelMap *pixelmap, const sptr<SurfaceBuffer> &surfaceBuffer,
+    uint32_t width, uint32_t height)
+{
+    uint32_t dstStride = static_cast<uint32_t>(surfaceBuffer->GetStride());
+    uint8_t* src = const_cast<uint8_t*>(pixelmap->GetPixels());
+    uint8_t* dst = static_cast<uint8_t*>(surfaceBuffer->GetVirAddr());
+    uint32_t dstSize = surfaceBuffer->GetSize();
+    uint64_t srcStride = static_cast<uint64_t>(width) * NUM_4;
+    if (static_cast<uint64_t>(dstSize) < static_cast<uint64_t>(dstStride) * height) {
+        IMAGE_LOGE("SurfaceBuffer capacity insufficient.");
+        return false;
+    }
+
+    for (uint32_t i = 0; i < height; i++) {
+        if (memcpy_s(dst, dstSize, src, srcStride) != EOK) {
+            IMAGE_LOGE("ConvertToSurfaceBuffer memcpy failed");
+            return false;
+        }
+        dst += dstStride;
+        dstSize -= dstStride;
+        src += srcStride;
+    }
+    return true;
+}
+
 sptr<SurfaceBuffer> ExtEncoder::ConvertToSurfaceBuffer(PixelMap* pixelmap)
 {
     CHECK_ERROR_RETURN_RET_LOG(pixelmap == nullptr, nullptr, "pixelmap is nullptr");
@@ -1476,12 +1511,18 @@ sptr<SurfaceBuffer> ExtEncoder::ConvertToSurfaceBuffer(PixelMap* pixelmap)
     PixelFormat format = pixelmap->GetPixelFormat();
     IMAGE_LOGD("ExtEncoder::ConvertToSurfaceBuffer format is %{public}d", format);
     auto formatSearch = SURFACE_FORMAT_MAP.find(format);
-    cond = formatSearch == SURFACE_FORMAT_MAP.end();
-    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "format:[%{public}d] is not in SURFACE_FORMAT_MAP", format);
-    uint32_t graphicFormat = formatSearch->second;
-    sptr<SurfaceBuffer> surfaceBuffer = AllocSurfaceBuffer(width, height, graphicFormat);
-    cond = surfaceBuffer == nullptr || surfaceBuffer->GetStride() < 0;
-    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "ConvertToSurfaceBuffer surfaceBuffer is nullptr failed");
+    CHECK_ERROR_RETURN_RET_LOG(formatSearch == SURFACE_FORMAT_MAP.end(), nullptr,
+        "format:[%{public}d] is not in SURFACE_FORMAT_MAP", format);
+    sptr<SurfaceBuffer> surfaceBuffer = AllocSurfaceBuffer(width, height, formatSearch->second);
+    CHECK_ERROR_RETURN_RET_LOG(surfaceBuffer == nullptr, nullptr,
+        "ConvertToSurfaceBuffer surfaceBuffer is nullptr failed");
+    // AllocSurfaceBuffer already took one manual SurfaceBuffer_Reference: every failure exit below has to
+    // release it, the success path keeps it for the caller (collector or encode flow) to release later.
+    if (surfaceBuffer->GetStride() < 0) {
+        IMAGE_LOGE("ConvertToSurfaceBuffer surfaceBuffer stride is invalid");
+        ImageUtils::SurfaceBuffer_Unreference(surfaceBuffer.GetRefPtr());
+        return nullptr;
+    }
 
     if (format == PixelFormat::NV12 || format == PixelFormat::NV21) {
         if (!ImageUtils::CopyYuvPixelMapToSurfaceBuffer(pixelmap, surfaceBuffer)) {
@@ -1490,23 +1531,9 @@ sptr<SurfaceBuffer> ExtEncoder::ConvertToSurfaceBuffer(PixelMap* pixelmap)
             return nullptr;
         }
     } else if (format == PixelFormat::RGBA_8888) {
-        uint32_t dstStride = static_cast<uint32_t>(surfaceBuffer->GetStride());
-        uint8_t* src = const_cast<uint8_t*>(pixelmap->GetPixels());
-        uint8_t* dst = static_cast<uint8_t*>(surfaceBuffer->GetVirAddr());
-        uint32_t dstSize = surfaceBuffer->GetSize();
-        uint64_t srcStride = static_cast<uint64_t>(width) * NUM_4;
-        cond = static_cast<uint64_t>(dstSize) < static_cast<uint64_t>(dstStride) * height;
-        CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "SurfaceBuffer capacity insufficient.");
-
-        for (uint32_t i = 0; i < height; i++) {
-            if (memcpy_s(dst, dstSize, src, srcStride) != EOK) {
-                IMAGE_LOGE("ConvertToSurfaceBuffer memcpy failed");
-                ImageUtils::SurfaceBuffer_Unreference(surfaceBuffer.GetRefPtr());
-                return nullptr;
-            }
-            dst += dstStride;
-            dstSize -= dstStride;
-            src += srcStride;
+        if (!CopyRgbaPixelsToSurfaceBuffer(pixelmap, surfaceBuffer, width, height)) {
+            ImageUtils::SurfaceBuffer_Unreference(surfaceBuffer.GetRefPtr());
+            return nullptr;
         }
     }
 
@@ -1514,12 +1541,49 @@ sptr<SurfaceBuffer> ExtEncoder::ConvertToSurfaceBuffer(PixelMap* pixelmap)
     return surfaceBuffer;
 }
 
-sptr<SurfaceBuffer> ExtEncoder::ConvertPixelMapToDmaBuffer(std::shared_ptr<PixelMap> pixelmap)
+// Buffers created by AllocSurfaceBuffer own one manual SurfaceBuffer_Reference (see
+// ImageUtils::SurfaceBuffer_Reference) on top of the sptr reference. The owner flow has to release that
+// manual reference once the buffer is no longer consumed; this collector does it for every registered
+// buffer at scope exit, so early returns cannot leak it.
+class SurfaceBufferRefCollector {
+public:
+    SurfaceBufferRefCollector() = default;
+    ~SurfaceBufferRefCollector()
+    {
+        Release();
+    }
+    SurfaceBufferRefCollector(const SurfaceBufferRefCollector &) = delete;
+    SurfaceBufferRefCollector &operator=(const SurfaceBufferRefCollector &) = delete;
+
+    void Add(const sptr<SurfaceBuffer> &buffer)
+    {
+        if (buffer != nullptr) {
+            buffers_.push_back(buffer);
+        }
+    }
+
+    void Release()
+    {
+        for (auto &buffer : buffers_) {
+            ImageUtils::SurfaceBuffer_Unreference(buffer.GetRefPtr());
+        }
+        buffers_.clear();
+    }
+
+private:
+    std::vector<sptr<SurfaceBuffer>> buffers_;
+};
+
+sptr<SurfaceBuffer> ExtEncoder::ConvertPixelMapToDmaBuffer(std::shared_ptr<PixelMap> pixelmap, bool &ownedReference)
 {
     sptr<SurfaceBuffer> surfaceBuffer;
+    ownedReference = false;
     if (pixelmap->GetAllocatorType() != AllocatorType::DMA_ALLOC || pixelmap->GetNoPaddingUsage()) {
         surfaceBuffer = ConvertToSurfaceBuffer(pixelmap.get());
+        // ConvertToSurfaceBuffer releases the manual reference itself when it fails.
+        ownedReference = surfaceBuffer != nullptr;
     } else {
+        // Borrowed DMA buffer: only the sptr reference is taken, it must not be unreferenced here.
         surfaceBuffer = sptr<SurfaceBuffer>(reinterpret_cast<SurfaceBuffer*>(pixelmap->GetFd()));
         ImageUtils::FlushSurfaceBuffer(surfaceBuffer);
     }
@@ -1530,6 +1594,38 @@ static void FreeBaseAndGainMapSurfaceBuffer(sptr<SurfaceBuffer>& base, sptr<Surf
 {
     ImageUtils::SurfaceBuffer_Unreference(base.GetRefPtr());
     ImageUtils::SurfaceBuffer_Unreference(gainMap.GetRefPtr());
+}
+
+// HDRVividExtendMetadata embeds std::vector members, so the raw metadata bytes must never be copied over a
+// live object: the vector internals would be replaced by pointers taken from those bytes and released when
+// the vectors are reset or destroyed. Copy only the byte ranges that do not belong to the vectors.
+static bool CopyExtendMetadataScalars(const std::vector<uint8_t>& src, HDRVividExtendMetadata& dst)
+{
+    const HDRVividExtendMetadata layout = {};
+    const uint8_t* layoutBase = reinterpret_cast<const uint8_t*>(&layout);
+    uint8_t* dstBase = reinterpret_cast<uint8_t*>(&dst);
+    const size_t vectorSize = sizeof(std::vector<unsigned char>);
+    const size_t vectorOffsets[] = {
+        static_cast<size_t>(reinterpret_cast<const uint8_t*>(&layout.gainmapColorMeta.enhanceICC) - layoutBase),
+        static_cast<size_t>(reinterpret_cast<const uint8_t*>(&layout.gainmapColorMeta.combineMapping) - layoutBase),
+        static_cast<size_t>(reinterpret_cast<const uint8_t*>(&layout.baseColorMeta.baseICC) - layoutBase),
+        static_cast<size_t>(reinterpret_cast<const uint8_t*>(&layout.baseColorMeta.baseMapping) - layoutBase),
+    };
+    const size_t copySize = std::min(sizeof(HDRVividExtendMetadata), src.size());
+    size_t copied = 0;
+    for (size_t vectorOffset : vectorOffsets) {
+        const size_t end = std::min(vectorOffset, copySize);
+        if (copied < end && memcpy_s(dstBase + copied, sizeof(HDRVividExtendMetadata) - copied,
+            src.data() + copied, end - copied) != EOK) {
+            return false;
+        }
+        copied = std::min(vectorOffset + vectorSize, sizeof(HDRVividExtendMetadata));
+    }
+    if (copied < copySize && memcpy_s(dstBase + copied, sizeof(HDRVividExtendMetadata) - copied,
+        src.data() + copied, copySize - copied) != EOK) {
+        return false;
+    }
+    return true;
 }
 
 static HdrMetadata GetHdrMetadata(sptr<SurfaceBuffer>& hdr, sptr<SurfaceBuffer>& gainmap)
@@ -1548,12 +1644,10 @@ static HdrMetadata GetHdrMetadata(sptr<SurfaceBuffer>& hdr, sptr<SurfaceBuffer>&
         metadata.extendMetaFlag = false;
         return metadata;
     }
-    if (memcpy_s(&metadata.extendMeta, sizeof(HDRVividExtendMetadata),
-        extendMetadataVec.data(), extendMetadataVec.size()) != EOK) {
+    if (!CopyExtendMetadataScalars(extendMetadataVec, metadata.extendMeta)) {
         metadata.extendMetaFlag = false;
     } else {
         metadata.extendMetaFlag = true;
-        SafeResetExtendMetadataVectors(metadata.extendMeta);
     }
     return metadata;
 }
@@ -1935,7 +2029,8 @@ uint32_t ExtEncoder::AssembleSdrImageItem(
     return SUCCESS;
 }
 
-uint32_t ExtEncoder::AssembleHeifThumbnail(std::vector<ImageItem>& inputImgs)
+uint32_t ExtEncoder::AssembleHeifThumbnail(std::vector<ImageItem>& inputImgs,
+    SurfaceBufferRefCollector& refCollector)
 {
     bool cond = picture_ == nullptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s picture_ is nullptr", __func__);
@@ -1955,9 +2050,13 @@ uint32_t ExtEncoder::AssembleHeifThumbnail(std::vector<ImageItem>& inputImgs)
     cond = !AssembleICCImageProperty(iccProfile, item.sharedProperties);
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
         "%{public}s AssembleICCImageProperty failed", __func__);
-    sptr<SurfaceBuffer> thumbnailSptr = ConvertPixelMapToDmaBuffer(thumbnail->GetContentPixel());
+    bool ownedReference = false;
+    sptr<SurfaceBuffer> thumbnailSptr = ConvertPixelMapToDmaBuffer(thumbnail->GetContentPixel(), ownedReference);
     cond = thumbnailSptr == nullptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s thumbnailSptr is nullptr", __func__);
+    if (ownedReference) {
+        refCollector.Add(thumbnailSptr);
+    }
     // Thumbnail should always be SDR, clear any HDR metadata
     VpeUtils::SetSbColorSpaceType(thumbnailSptr, sdrIsSRGB ? CM_SRGB_FULL : CM_P3_FULL);
     VpeUtils::SetSbMetadataType(thumbnailSptr, CM_METADATA_NONE);
@@ -1979,7 +2078,7 @@ uint32_t ExtEncoder::AssembleHeifThumbnail(std::vector<ImageItem>& inputImgs)
 }
 
 uint32_t ExtEncoder::AssembleHeifAuxiliaryPicture(std::vector<ImageItem>& inputImgs, std::vector<ItemRef>& refs,
-    std::vector<MetaItem>& inputMetas)
+    std::vector<MetaItem>& inputMetas, SurfaceBufferRefCollector& refCollector)
 {
     ImageFuncTimer imageFuncTimer("%s enter", __func__);
     bool cond = !picture_;
@@ -1996,13 +2095,13 @@ uint32_t ExtEncoder::AssembleHeifAuxiliaryPicture(std::vector<ImageItem>& inputI
         if (!picture_->HasAuxiliaryPicture(type)) {
             continue;
         }
-        ProcessHeifAuxiliary(type, inputImgs, refs, inputMetas);
+        ProcessHeifAuxiliary(type, inputImgs, refs, inputMetas, refCollector);
     }
     return SUCCESS;
 }
 
 void ExtEncoder::ProcessHeifAuxiliary(AuxiliaryPictureType type, std::vector<ImageItem>& inputImgs,
-    std::vector<ItemRef>& refs, std::vector<MetaItem>& inputMetas)
+    std::vector<ItemRef>& refs, std::vector<MetaItem>& inputMetas, SurfaceBufferRefCollector& refCollector)
 {
     CHECK_ERROR_RETURN_LOG(picture_ == nullptr, "picture_ is nullptr");
     auto handleResult = [&](uint32_t result) {
@@ -2020,23 +2119,24 @@ void ExtEncoder::ProcessHeifAuxiliary(AuxiliaryPictureType type, std::vector<Ima
             break;
         case AuxiliaryPictureType::DEPTH_IMAGE:
         case AuxiliaryPictureType::LINEAR_IMAGE:
-            handleResult(AssembleHeifDepthOrLinearMap(inputImgs, type));
+            handleResult(AssembleHeifDepthOrLinearMap(inputImgs, type, refCollector));
             break;
         case AuxiliaryPictureType::UNREFOCUS_MAP:
-            handleResult(AssembleHeifUnrefocusMap(inputImgs));
+            handleResult(AssembleHeifUnrefocusMap(inputImgs, refCollector));
             break;
         case AuxiliaryPictureType::FRAGMENT_MAP:
-            handleResult(AssembleHeifFragmentMap(inputImgs));
+            handleResult(AssembleHeifFragmentMap(inputImgs, refCollector));
             break;
         case AuxiliaryPictureType::THUMBNAIL:
-            handleResult(opts_.needsPackProperties ? AssembleHeifThumbnail(inputImgs) : ERR_IMAGE_INVALID_PARAMETER);
+            handleResult(opts_.needsPackProperties ? AssembleHeifThumbnail(inputImgs, refCollector) :
+                ERR_IMAGE_INVALID_PARAMETER);
             break;
         case AuxiliaryPictureType::SNAP_MAP:
         case AuxiliaryPictureType::SNAP_GAINMAP:
         case AuxiliaryPictureType::PAN_MAP:
         case AuxiliaryPictureType::PAN_GAINMAP:
         case AuxiliaryPictureType::LHDR_GAINMAP:
-            if (AssembleHeifUltraPhotoMap(type, inputImgs) == SUCCESS) {
+            if (AssembleHeifUltraPhotoMap(type, inputImgs, refCollector) == SUCCESS) {
                 AssembleAuxiliaryRefItem(type, refs);
                 TryInjectAuxiliaryXmp(type, inputImgs, inputMetas, refs);
             } else {
@@ -2120,7 +2220,8 @@ uint32_t ExtEncoder::AssembleHeifAuxiliaryNoncodingMap(std::vector<ImageItem>& i
     return SUCCESS;
 }
 
-uint32_t ExtEncoder::AssembleHeifDepthOrLinearMap(std::vector<ImageItem>& inputImgs, AuxiliaryPictureType auxType)
+uint32_t ExtEncoder::AssembleHeifDepthOrLinearMap(std::vector<ImageItem>& inputImgs, AuxiliaryPictureType auxType,
+    SurfaceBufferRefCollector& refCollector)
 {
     auto auxMap = picture_->GetAuxiliaryPicture(auxType);
     bool cond = !auxMap || !auxMap->GetContentPixel();
@@ -2151,9 +2252,13 @@ uint32_t ExtEncoder::AssembleHeifDepthOrLinearMap(std::vector<ImageItem>& inputI
     cond = !AssembleICCImageProperty(iccProfile, item.sharedProperties);
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
         "%{public}s AssembleICCImageProperty failed", __func__);
-    sptr<SurfaceBuffer> auxMapSptr = ConvertPixelMapToDmaBuffer(contentPixel);
+    bool ownedReference = false;
+    sptr<SurfaceBuffer> auxMapSptr = ConvertPixelMapToDmaBuffer(contentPixel, ownedReference);
     cond = !auxMapSptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s auxMap DMA buffer failed", __func__);
+    if (ownedReference) {
+        refCollector.Add(auxMapSptr);
+    }
     item.pixelBuffer = sptr<NativeBuffer>::MakeSptr(auxMapSptr->GetBufferHandle());
     std::string auxTypeStr = itemInfo.itemType;
     uint32_t litePropertiesSize =
@@ -2170,7 +2275,8 @@ uint32_t ExtEncoder::AssembleHeifDepthOrLinearMap(std::vector<ImageItem>& inputI
     return SUCCESS;
 }
 
-uint32_t ExtEncoder::AssembleHeifUnrefocusMap(std::vector<ImageItem>& inputImgs)
+uint32_t ExtEncoder::AssembleHeifUnrefocusMap(std::vector<ImageItem>& inputImgs,
+    SurfaceBufferRefCollector& refCollector)
 {
     auto unrefocusMap = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::UNREFOCUS_MAP);
     bool cond = !unrefocusMap || !unrefocusMap->GetContentPixel();
@@ -2187,9 +2293,13 @@ uint32_t ExtEncoder::AssembleHeifUnrefocusMap(std::vector<ImageItem>& inputImgs)
     cond = !AssembleICCImageProperty(iccProfile, item.sharedProperties);
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
         "%{public}s AssembleICCImageProperty failed", __func__);
-    sptr<SurfaceBuffer> unrefocusMapSptr = ConvertPixelMapToDmaBuffer(unrefocusMap->GetContentPixel());
+    bool ownedReference = false;
+    sptr<SurfaceBuffer> unrefocusMapSptr = ConvertPixelMapToDmaBuffer(unrefocusMap->GetContentPixel(), ownedReference);
     cond = !unrefocusMapSptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s unrefocusMapSptr is nullptr", __func__);
+    if (ownedReference) {
+        refCollector.Add(unrefocusMapSptr);
+    }
     item.pixelBuffer = sptr<NativeBuffer>::MakeSptr(unrefocusMapSptr->GetBufferHandle());
     std::string auxTypeStr = itemInfo.itemType;
 
@@ -2207,7 +2317,8 @@ uint32_t ExtEncoder::AssembleHeifUnrefocusMap(std::vector<ImageItem>& inputImgs)
     return SUCCESS;
 }
 
-uint32_t ExtEncoder::AssembleHeifUltraPhotoMap(AuxiliaryPictureType auxType, std::vector<ImageItem>& inputImgs)
+uint32_t ExtEncoder::AssembleHeifUltraPhotoMap(AuxiliaryPictureType auxType, std::vector<ImageItem>& inputImgs,
+    SurfaceBufferRefCollector& refCollector)
 {
     auto preMainMap = picture_->GetAuxiliaryPicture(auxType);
     bool cond = !preMainMap || !preMainMap->GetContentPixel();
@@ -2226,9 +2337,13 @@ uint32_t ExtEncoder::AssembleHeifUltraPhotoMap(AuxiliaryPictureType auxType, std
     cond = !AssembleICCImageProperty(icc, item.sharedProperties);
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
         "%{public}s AssembleICCImageProperty failed", __func__);
-    sptr<SurfaceBuffer> preMainMapSptr = ConvertPixelMapToDmaBuffer(preMainMap->GetContentPixel());
+    bool ownedReference = false;
+    sptr<SurfaceBuffer> preMainMapSptr = ConvertPixelMapToDmaBuffer(preMainMap->GetContentPixel(), ownedReference);
     cond = !preMainMapSptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s preMainMap DMA buffer failed", __func__);
+    if (ownedReference) {
+        refCollector.Add(preMainMapSptr);
+    }
     item.pixelBuffer = sptr<NativeBuffer>::MakeSptr(preMainMapSptr->GetBufferHandle());
     std::string auxTypeStr = itemInfo.itemType;
     uint32_t litePropertiesSize =
@@ -2264,14 +2379,19 @@ RelativeLocation GetFragmentRelLocation(std::shared_ptr<AuxiliaryPicture> &fragm
     return loc;
 }
 
-uint32_t ExtEncoder::AssembleHeifFragmentMap(std::vector<ImageItem>& inputImgs)
+uint32_t ExtEncoder::AssembleHeifFragmentMap(std::vector<ImageItem>& inputImgs,
+    SurfaceBufferRefCollector& refCollector)
 {
     auto fragmentMap = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::FRAGMENT_MAP);
     bool cond = !fragmentMap || !fragmentMap->GetContentPixel();
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s The fragmentMap is nullptr", __func__);
-    sptr<SurfaceBuffer> fragmentMapSptr = ConvertPixelMapToDmaBuffer(fragmentMap->GetContentPixel());
+    bool ownedReference = false;
+    sptr<SurfaceBuffer> fragmentMapSptr = ConvertPixelMapToDmaBuffer(fragmentMap->GetContentPixel(), ownedReference);
     cond = !fragmentMapSptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s fragmentMapSptr is nullptr", __func__);
+    if (ownedReference) {
+        refCollector.Add(fragmentMapSptr);
+    }
     HeifEncodeItemInfo itemInfo = HEIF_AUX_PIC_INFO_MAPPING.at(AuxiliaryPictureType::FRAGMENT_MAP);
     auto item = InitAuxiliaryImageItem(itemInfo.itemId, itemInfo.itemName, AuxiliaryPictureType::FRAGMENT_MAP);
     bool sdrIsSRGB = fragmentMap->GetContentPixel()->GetToSdrColorSpaceIsSRGB();
@@ -2391,6 +2511,8 @@ uint32_t Truncate10bBitTo8bit(VpeSurfaceBuffers& buffers, Media::PixelMap* pixel
         return ERR_IMAGE_INVALID_PARAMETER;
     }
     sptr<SurfaceBuffer> hdrSurfaceBuffer(reinterpret_cast<SurfaceBuffer*> (pixelmap->GetFd()));
+    CHECK_ERROR_RETURN_RET_LOG(hdrSurfaceBuffer == nullptr, ERR_IMAGE_INVALID_PARAMETER,
+        "HDR-IMAGE Splice10bitTo8bit DMA pixelmap surface buffer is null");
     GraphicPixelFormat srcPixelFormat = static_cast<GraphicPixelFormat>(hdrSurfaceBuffer->GetFormat());
     GraphicPixelFormat dstPixelFormat;
     cond = !GetDstTruncatePixelFormat(srcPixelFormat, dstPixelFormat);
@@ -2934,6 +3056,9 @@ uint32_t ExtEncoder::EncodeHeifPicture(sptr<SurfaceBuffer>& mainSptr, SkImageInf
 #ifdef HEIF_HW_ENCODE_ENABLE
     IMAGE_LOGI("ExtEncoder::EncodeHeifPicture");
     uint32_t error = SUCCESS;
+    // Declared before the item vectors so the manual SurfaceBuffer references are released after the
+    // encoder items holding the buffers are destroyed.
+    SurfaceBufferRefCollector refCollector;
     std::vector<ImageItem> inputImgs;
     std::vector<MetaItem> inputMetas;
     std::vector<ItemRef> refs;
@@ -2954,15 +3079,12 @@ uint32_t ExtEncoder::EncodeHeifPicture(sptr<SurfaceBuffer>& mainSptr, SkImageInf
             error = AssembleSdrImageItem(mainSptr, mainInfo, inputImgs);
             break;
         case EncodeDynamicRange::HDR_VIVID_DUAL: {
-            if (picture_->HasAuxiliaryPicture(AuxiliaryPictureType::GAINMAP)) {
-                error = AssembleHeifHdrPicture(mainSptr, sdrIsSRGB, inputImgs);
-                AssembleDualHdrRefItem(refs);
-                auto gainmapAux = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::GAINMAP);
-                AssembleAuxiliaryXmpMetaItem(gainmapAux, GAINMAP_IMAGE_ITEM_ID, inputMetas, refs);
-            } else {
-                IMAGE_LOGE("Picture don't has GAINMAP pixels");
-                error = ERR_IMAGE_ENCODE_FAILED;
-            }
+            CHECK_ERROR_RETURN_RET_LOG(!picture_->HasAuxiliaryPicture(AuxiliaryPictureType::GAINMAP),
+                ERR_IMAGE_ENCODE_FAILED, "Picture don't has GAINMAP pixels");
+            error = AssembleHeifHdrPicture(mainSptr, sdrIsSRGB, inputImgs);
+            AssembleDualHdrRefItem(refs);
+            auto gainmapAux = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::GAINMAP);
+            AssembleAuxiliaryXmpMetaItem(gainmapAux, GAINMAP_IMAGE_ITEM_ID, inputMetas, refs);
             break;
         }
         case EncodeDynamicRange::HDR_VIVID_SINGLE:
@@ -2971,12 +3093,10 @@ uint32_t ExtEncoder::EncodeHeifPicture(sptr<SurfaceBuffer>& mainSptr, SkImageInf
         default:
             return ERR_IMAGE_INVALID_PARAMETER;
     }
-    bool cond = error != SUCCESS;
-    CHECK_ERROR_RETURN_RET(cond, error);
+    CHECK_ERROR_RETURN_RET(error != SUCCESS, error);
     EncodeHeifMetadata(refs, inputMetas);
-    error = AssembleHeifAuxiliaryPicture(inputImgs, refs, inputMetas);
-    cond = error != SUCCESS;
-    CHECK_ERROR_RETURN_RET(cond, error);
+    error = AssembleHeifAuxiliaryPicture(inputImgs, refs, inputMetas, refCollector);
+    CHECK_ERROR_RETURN_RET(error != SUCCESS, error);
     return DoHeifEncode(inputImgs, inputMetas, refs);
 #else
     return ERR_IMAGE_INVALID_PARAMETER;
@@ -3070,12 +3190,29 @@ sk_sp<SkData> ExtEncoder::SpliceXmpIfPresent(sk_sp<SkData>& jpegData, std::share
     return SpliceXmpByMetadata(jpegData, metadata, "AuxPicture");
 }
 
+sk_sp<SkData> ExtEncoder::EncodeJpegOptionalDepthMap()
+{
+    // Encode depth map as independent JPEG with URN APP2 marker (if present)
+    sk_sp<SkData> depthImageData;
+    if (picture_->GetAuxiliaryPicture(AuxiliaryPictureType::DEPTH_IMAGE) != nullptr) {
+        auto depthPixelmap = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::DEPTH_IMAGE);
+        uint32_t depthRet = EncodeJpegDepthMap(depthPixelmap, depthImageData, AuxiliaryPictureType::DEPTH_IMAGE);
+        if (depthRet != SUCCESS) {
+            IMAGE_LOGE("EncodeJpegDepthMap failed: %{public}u, drop depth map and continue HDR encoding", depthRet);
+            depthImageData = nullptr;
+        }
+    }
+    return depthImageData;
+}
+
 uint32_t ExtEncoder::EncodeJpegPictureDualVividInner(SkWStream& skStream, std::shared_ptr<PixelMap>& mainPixelmap,
     std::shared_ptr<PixelMap>& gainmapPixelmap)
 {
     bool mainIsSRGB = mainPixelmap->GetToSdrColorSpaceIsSRGB();
     SkImageInfo baseInfo = GetSkInfo(mainPixelmap.get(), false, mainIsSRGB);
     sptr<SurfaceBuffer> baseSptr(reinterpret_cast<SurfaceBuffer*>(mainPixelmap->GetFd()));
+    CHECK_ERROR_RETURN_RET_LOG(baseSptr == nullptr, ERR_IMAGE_INVALID_PARAMETER,
+        "%{public}s main pixelmap surface buffer is null", __func__);
     VpeUtils::SetSbMetadataType(baseSptr, CM_IMAGE_HDR_VIVID_DUAL);
     VpeUtils::SetSbColorSpaceType(baseSptr, mainIsSRGB ? CM_SRGB_FULL : CM_P3_FULL);
     pixelmap_ = mainPixelmap.get();
@@ -3093,6 +3230,8 @@ uint32_t ExtEncoder::EncodeJpegPictureDualVividInner(SkWStream& skStream, std::s
     gainmapPixelmap->GetImageInfo(tempInfo);
     gainmapInfo = gainmapInfo.makeWH(tempInfo.size.width, tempInfo.size.height);
     sptr<SurfaceBuffer> gainMapSptr(reinterpret_cast<SurfaceBuffer*>(gainmapPixelmap->GetFd()));
+    CHECK_ERROR_RETURN_RET_LOG(gainMapSptr == nullptr, ERR_IMAGE_INVALID_PARAMETER,
+        "%{public}s gainmap pixelmap surface buffer is null", __func__);
     VpeUtils::SetSbMetadataType(gainMapSptr, CM_METADATA_NONE);
     VpeUtils::SetSbColorSpaceType(gainMapSptr, gainmapIsSRGB ? CM_SRGB_FULL : CM_P3_FULL);
     pixelmap_ = gainmapPixelmap.get();
@@ -3108,16 +3247,7 @@ uint32_t ExtEncoder::EncodeJpegPictureDualVividInner(SkWStream& skStream, std::s
 
     HdrMetadata hdrMetadata = GetHdrMetadata(baseSptr, gainMapSptr);
 
-    // Encode depth map as independent JPEG with URN APP2 marker (if present)
-    sk_sp<SkData> depthImageData;
-    if (picture_->GetAuxiliaryPicture(AuxiliaryPictureType::DEPTH_IMAGE) != nullptr) {
-        auto depthPixelmap = picture_->GetAuxiliaryPicture(AuxiliaryPictureType::DEPTH_IMAGE);
-        uint32_t depthRet = EncodeJpegDepthMap(depthPixelmap, depthImageData, AuxiliaryPictureType::DEPTH_IMAGE);
-        if (depthRet != SUCCESS) {
-            IMAGE_LOGE("EncodeJpegDepthMap failed: %{public}u, drop depth map and continue HDR encoding", depthRet);
-            depthImageData = nullptr;
-        }
-    }
+    sk_sp<SkData> depthImageData = EncodeJpegOptionalDepthMap();
 
     SkDynamicMemoryWStream hdrStream;
     uint32_t error = HdrJpegPackerHelper::SpliceHdrStream(baseImageData, gainMapImageData,

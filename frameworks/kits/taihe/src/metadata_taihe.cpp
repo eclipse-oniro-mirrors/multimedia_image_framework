@@ -15,7 +15,9 @@
 
 #include "metadata_taihe.h"
 
+#include <mutex>
 #include <new>
+#include <unordered_set>
 #include "media_errors.h"
 #include "image_common.h"
 #include "image_log.h"
@@ -39,7 +41,45 @@ struct MetadataTaiheContext {
     std::vector<std::pair<std::string, std::string>> kVStrArray;
 };
 
-MetadataImpl::MetadataImpl() {}
+namespace {
+std::mutex &GetMetadataImplMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::unordered_set<const void *> &GetMetadataImplSet()
+{
+    static std::unordered_set<const void *> instances;
+    return instances;
+}
+
+void RegisterMetadataImpl(const void *impl)
+{
+    std::lock_guard<std::mutex> lock(GetMetadataImplMutex());
+    GetMetadataImplSet().insert(impl);
+}
+
+void UnregisterMetadataImpl(const void *impl)
+{
+    std::lock_guard<std::mutex> lock(GetMetadataImplMutex());
+    GetMetadataImplSet().erase(impl);
+}
+} // namespace
+
+bool IsRegisteredMetadataImpl(void *impl)
+{
+    if (impl == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(GetMetadataImplMutex());
+    return GetMetadataImplSet().count(impl) != 0;
+}
+
+MetadataImpl::MetadataImpl()
+{
+    RegisterMetadataImpl(this);
+}
 
 MetadataImpl::MetadataImpl(std::shared_ptr<OHOS::Media::ImageMetadata> imageMetadata)
 {
@@ -47,10 +87,14 @@ MetadataImpl::MetadataImpl(std::shared_ptr<OHOS::Media::ImageMetadata> imageMeta
     if (nativeMetadata_  == nullptr) {
         ImageTaiheUtils::ThrowExceptionError("Failed to set nativeMetadata_ with null. Maybe a reentrancy error");
     }
+    // Register at the end of the constructor: if the error above throws, the destructor is not run
+    // and the address would stay in the registry as a dangling entry.
+    RegisterMetadataImpl(this);
 }
 
 MetadataImpl::~MetadataImpl()
 {
+    UnregisterMetadataImpl(this);
     Release();
 }
 

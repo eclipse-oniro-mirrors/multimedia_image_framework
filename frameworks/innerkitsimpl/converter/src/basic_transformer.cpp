@@ -127,6 +127,14 @@ bool BasicTransformer::CheckAllocateBuffer(PixmapInfo &outPixmap, AllocateMem al
         outPixmap.data = static_cast<uint8_t *>(malloc(bufferSize));
     } else {
         outPixmap.data = allocate(dstSize, bufferSize, fd, outPixmap.uniqueId);
+        if (outPixmap.data == nullptr) {
+            // The allocate callback may have closed the fd already, do not export the context
+            // to avoid the caller closing the invalid fd again.
+            fd = -1;
+            outPixmap.context = nullptr;
+            IMAGE_LOGE("[BasicTransformer]apply shared memory failed");
+            return false;
+        }
         auto tmp = std::make_unique<int32_t>();
         *tmp = fd;
         outPixmap.context = tmp.release();

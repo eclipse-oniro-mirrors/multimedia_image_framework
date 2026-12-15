@@ -1214,7 +1214,7 @@ static void GetRationalValue(EntryBasicInfo info, MetadataValue &result)
 static void GetStringValueFromExifEntry(ExifEntry *entry, MetadataValue &result,
                                         unsigned int tagValueSize)
 {
-    std::vector<char> buffer(tagValueSize);
+    std::vector<char> buffer(tagValueSize, 0);
     exif_entry_get_value(entry, buffer.data(), buffer.size());
     result.stringValue = std::string(buffer.data());
 }
@@ -1516,9 +1516,15 @@ int ExifMetadata::HandleMakerNote(std::string &value) const
 int ExifMetadata::HandleHwMnote(const std::string &key, std::string &value) const
 {
     value = DEFAULT_EXIF_VALUE;
-    char tagValueChar[TAG_VALUE_SIZE];
+    char tagValueChar[TAG_VALUE_SIZE] = {0};
     if (key == HW_FOCUS_MODE_EXIF) {
         auto entry = exif_data_get_entry_ext(exifData_, EXIF_TAG_MAKER_NOTE);
+        if (entry == nullptr) {
+            // Keep the historical observable result: an empty value plus the unsupported error code.
+            value.clear();
+            IMAGE_LOGE("Exif entry is nullptr for key: %{public}s", key.c_str());
+            return ERR_IMAGE_DECODE_EXIF_UNSUPPORT;
+        }
         exif_entry_get_value(entry, tagValueChar, sizeof(tagValueChar));
         value = tagValueChar;
         bool cond = value.empty();
@@ -1540,7 +1546,11 @@ int ExifMetadata::HandleHwMnote(const std::string &key, std::string &value) cons
         if (entry == nullptr) {
             continue;
         }
-        if (key == mnote_huawei_tag_get_name(entry->tag)) {
+        const char *entryName = mnote_huawei_tag_get_name(entry->tag);
+        if (entryName == nullptr) {
+            continue;
+        }
+        if (key == entryName) {
             mnote_huawei_entry_get_value(entry, tagValueChar, sizeof(tagValueChar));
             value = tagValueChar;
             break;
@@ -1680,6 +1690,8 @@ bool ExifMetadata::SetThumbnail(uint8_t *data, const uint32_t &size)
     if (memcpy_s(exifData_->data, size, data, size) != EOK) {
         IMAGE_LOGE("%{public}s: memcpy_s failed", __func__);
         exif_mem_free(mem, exifData_->data);
+        exifData_->data = nullptr;
+        exifData_->size = 0;
         return false;
     }
     exifData_->size = size;
@@ -1701,6 +1713,30 @@ bool ExifMetadata::DropThumbnail()
     return true;
 }
 
+static ExifContent *GetIfdContent(ExifData *exifData, ExifIfd ifd)
+{
+    // exif_ifd_from_name returns EXIF_IFD_COUNT for an unknown name, which is one past the ifd array,
+    // so the index must be validated before it is used to address exifData->ifd.
+    const int ifdIndex = static_cast<int>(ifd);
+    if (exifData == nullptr || ifdIndex < 0 || ifdIndex >= static_cast<int>(EXIF_IFD_COUNT)) {
+        return nullptr;
+    }
+    return exifData->ifd[ifdIndex];
+}
+
+static bool IsEntryAddedToContent(const ExifContent *content, const ExifEntry *entry)
+{
+    if (content == nullptr || entry == nullptr || content->entries == nullptr) {
+        return false;
+    }
+    for (unsigned int i = 0; i < content->count; i++) {
+        if (content->entries[i] == entry) {
+            return true;
+        }
+    }
+    return false;
+}
+
 ExifEntry *ExifMetadata::CreateEntry(const std::string &key, const ExifTag &tag, const size_t valueLen)
 {
     ExifEntry *entry = exif_entry_new();
@@ -1709,11 +1745,27 @@ ExifEntry *ExifMetadata::CreateEntry(const std::string &key, const ExifTag &tag,
     CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Failed to create new ExifEntry.");
     entry->tag = tag; // tag must be set before calling exif_content_add_entry
     auto ifdindex = exif_ifd_from_name(key.c_str());
-    exif_content_add_entry(exifData_->ifd[ifdindex], entry);
+    ExifContent *content = GetIfdContent(exifData_, ifdindex);
+    if (content == nullptr) {
+        // Nothing took a reference on the entry, drop the creator reference to avoid a leak.
+        exif_entry_unref(entry);
+        IMAGE_LOGE("Failed to get the IFD content for key: %{public}s", key.c_str());
+        return nullptr;
+    }
+    exif_content_add_entry(content, entry);
+    if (!IsEntryAddedToContent(content, entry)) {
+        // The content did not take a reference, drop the creator reference and fail,
+        // otherwise the following access would be a use after free.
+        exif_entry_unref(entry);
+        IMAGE_LOGE("Failed to add ExifEntry to the IFD.");
+        return nullptr;
+    }
+    // The entry is now owned by the content, release the reference held by the creator.
+    exif_entry_unref(entry);
     exif_entry_initialize(entry, tag);
 
     if (entry->format == EXIF_FORMAT_UNDEFINED && entry->size != valueLen) {
-        exif_content_remove_entry(exifData_->ifd[ifdindex], entry);
+        exif_content_remove_entry(content, entry);
 
         // Create a memory allocator to manage this ExifEntry
         ExifMem *exifMem = exif_mem_new_default();
@@ -1745,10 +1797,18 @@ ExifEntry *ExifMetadata::CreateEntry(const std::string &key, const ExifTag &tag,
         entry->format = EXIF_FORMAT_UNDEFINED;
 
         // Attach the ExifEntry to an IFD
-        exif_content_add_entry(exifData_->ifd[ifdindex], entry);
+        exif_content_add_entry(content, entry);
 
-        // The ExifMem and ExifEntry are now owned elsewhere
+        // The ExifMem is owned by the ExifEntry now
         exif_mem_unref(exifMem);
+        if (!IsEntryAddedToContent(content, entry)) {
+            // The content did not take a reference, drop the creator reference and fail,
+            // otherwise the returned entry would be a dangling pointer.
+            exif_entry_unref(entry);
+            IMAGE_LOGE("Failed to add the recreated ExifEntry to the IFD.");
+            return nullptr;
+        }
+        // The ExifEntry is now owned by the content
         exif_entry_unref(entry);
     }
     return entry;
@@ -1793,10 +1853,15 @@ ExifEntry *ExifMetadata::GetEntry(const std::string &key, const size_t valueLen)
 {
     IMAGE_LOGD("GetEntry key is %{public}s.", key.c_str());
     ExifTag tag = exif_tag_from_name(key.c_str());
-    ExifEntry *entry;
+    ExifEntry *entry = nullptr;
     if (tag == 0x0001 || tag == 0x0002) {
         ExifIfd ifd = exif_ifd_from_name(key.c_str());
-        entry = exif_content_get_entry(exifData_->ifd[ifd], tag);
+        ExifContent *content = GetIfdContent(exifData_, ifd);
+        if (content != nullptr) {
+            entry = exif_content_get_entry(content, tag);
+        } else {
+            IMAGE_LOGE("Failed to get the IFD content for key: %{public}s", key.c_str());
+        }
     } else {
         entry = exif_data_get_entry(exifData_, tag);
     }
@@ -1823,7 +1888,12 @@ ExifEntry *ExifMetadata::GetEntry(const std::string &key) const
     ExifEntry *entry = nullptr;
     if (tag == 0x0001 || tag == 0x0002) {
         ExifIfd ifd = exif_ifd_from_name(key.c_str());
-        entry = exif_content_get_entry(exifData_->ifd[ifd], tag);
+        ExifContent *content = GetIfdContent(exifData_, ifd);
+        if (content != nullptr) {
+            entry = exif_content_get_entry(content, tag);
+        } else {
+            IMAGE_LOGE("Failed to get the IFD content for key: %{public}s", key.c_str());
+        }
     } else {
         entry = exif_data_get_entry(exifData_, tag);
     }
@@ -1957,7 +2027,11 @@ bool ExifMetadata::SetMem(ExifEntry *ptrEntry, const std::string &value, const s
     if (UndefinedByte.find(ptrEntry->tag) != UndefinedByte.end()) {
         return SetByte(ptrEntry, value);
     }
-    bool copyFailed = memcpy_s((ptrEntry)->data, valueLen, value.c_str(), valueLen) != 0;
+    bool invalidEntry = ptrEntry->data == nullptr || ptrEntry->size < valueLen;
+    CHECK_ERROR_RETURN_RET_LOG(invalidEntry, false,
+        "Failed to copy memory for ExifEntry. Entry data is nullptr or entry size is too small. "
+        "Requested size: %{public}zu, entry size: %{public}zu", valueLen, static_cast<size_t>(ptrEntry->size));
+    bool copyFailed = memcpy_s((ptrEntry)->data, ptrEntry->size, value.c_str(), valueLen) != 0;
     CHECK_ERROR_RETURN_RET_LOG(copyFailed, false,
         "Failed to copy memory for ExifEntry. Requested size: %{public}zu", valueLen);
     return true;
@@ -2423,6 +2497,8 @@ bool ExifMetadata::Marshalling(Parcel &parcel) const
     unsigned char *data = nullptr;
     unsigned int size = 0;
     exif_data_save_data(exifData_, &data, &size);
+    // The buffer is allocated by libexif, so it must be released with free instead of delete[].
+    std::unique_ptr<unsigned char, decltype(&free)> dataGuard(data, &free);
     bool cond = false;
 
     bool writeFailed = !parcel.WriteBool(data != nullptr && size != 0);
@@ -2432,9 +2508,8 @@ bool ExifMetadata::Marshalling(Parcel &parcel) const
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "The size of exif metadata exceeds the maximum limit.");
 
     if (data != nullptr && size != 0) {
-        std::unique_ptr<unsigned char[]> exifData(data);
         CHECK_ERROR_RETURN_RET(!parcel.WriteUint32(static_cast<uint32_t>(size)), false);
-        cond = !parcel.WriteUnpadBuffer(exifData.get(), size);
+        cond = !parcel.WriteUnpadBuffer(dataGuard.get(), size);
         CHECK_ERROR_RETURN_RET(cond, false);
         return true;
     }

@@ -17,6 +17,7 @@
 
 #include <libexif/exif-data.h>
 
+#include <limits>
 #include "file_metadata_stream.h"
 #include "image_log.h"
 #include "media_errors.h"
@@ -155,6 +156,12 @@ bool WebpExifMetadataAccessor::CheckChunkVp8x(Vp8xAndExifInfo &exifFlag) const
     const uint32_t size = GetULong(chunkSize, littleEndian);
     cond = size > WEBP_MAX_CHUNKDATA_SIZE;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "Image stream chunkdata size is too large.");
+    const ssize_t streamSize = imageStream_->GetSize();
+    const long tellPos = imageStream_->Tell();
+    cond = (streamSize < 0) || (tellPos < 0) ||
+        (static_cast<size_t>(tellPos) > static_cast<size_t>(streamSize)) ||
+        (static_cast<size_t>(size) > static_cast<size_t>(streamSize) - static_cast<size_t>(tellPos));
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "Read chunk length error.");
     DataBuf chunkData(size);
     CHECK_ERROR_RETURN_RET_LOG(size == 0 || chunkData.Empty() || chunkData.Data() == nullptr,
         false, "Image stream does not find vp8x data.");
@@ -289,16 +296,27 @@ bool WebpExifMetadataAccessor::UpdateExifMetadata(BufferMetadataStream &bufStrea
         std::string strChunkId(reinterpret_cast<const char *>(chunkHead.CData()), WEBP_CHUNK_ID_SIZE);
         if (strChunkId == WEBP_CHUNK_HEADER_EXIF) {
             UL2Data(chunkHead.Data(WEBP_FILE_SIZE_BUFF_SIZE), size, littleEndian);
-            bufStream.Write(chunkHead.Data(), chunkHead.Size());
-            bufStream.Write(dataBlob, size);
-            if (size % WEBP_BUF_SIZE) {
-                bufStream.Write(&WEBP_PAD_ODD, 1);
+            // A zero length payload has no buffer to write: BufferMetadataStream::Write(nullptr, 0) reports a
+            // failure, so an empty chunk must be skipped instead of aborting the whole modification.
+            if (bufStream.Write(chunkHead.Data(), chunkHead.Size()) != static_cast<ssize_t>(chunkHead.Size()) ||
+                (size > 0 && bufStream.Write(dataBlob, size) != static_cast<ssize_t>(size))) {
+                IMAGE_LOGE("Failed to write exif chunk to temporary stream.");
+                return false;
+            }
+            if (size % WEBP_BUF_SIZE && bufStream.Write(&WEBP_PAD_ODD, 1) != 1) {
+                IMAGE_LOGE("Failed to write exif chunk padding to temporary stream.");
+                return false;
             }
             break;
         }
 
-        bufStream.Write(chunkHead.Data(), chunkHead.Size());
-        bufStream.Write(chunkData.Data(), chunkData.Size());
+        // A zero length chunk is legal in RIFF and has no buffer to write, see the exif chunk above.
+        if (bufStream.Write(chunkHead.Data(), chunkHead.Size()) != static_cast<ssize_t>(chunkHead.Size()) ||
+            (chunkData.Size() > 0 &&
+             bufStream.Write(chunkData.Data(), chunkData.Size()) != static_cast<ssize_t>(chunkData.Size()))) {
+            IMAGE_LOGE("Failed to write image chunk to temporary stream.");
+            return false;
+        }
     }
 
     return CopyRestData(bufStream);
@@ -321,7 +339,10 @@ bool WebpExifMetadataAccessor::InsertExifMetadata(BufferMetadataStream &bufStrea
         return false;
     }
     if (size % WEBP_BUF_SIZE) {
-        bufStream.Write(&WEBP_PAD_ODD, 1);
+        if (bufStream.Write(&WEBP_PAD_ODD, 1) != 1) {
+            IMAGE_LOGE("Failed to write exif chunk padding to temporary stream.");
+            return false;
+        }
     }
     return true;
 }
@@ -429,30 +450,45 @@ bool WebpExifMetadataAccessor::WriteHeader(BufferMetadataStream &bufStream, uint
     cond = static_cast<size_t>(imageStream_->Read(headInfo.Data(), headInfo.Size())) != headInfo.Size() ||
            imageStream_->IsEof();
     CHECK_ERROR_RETURN_RET(cond, false);
-    uint32_t fileSize = GetULong(headInfo.Data(WEBP_RIFF_SIZE), littleEndian) + size;
+    // The final RIFF size is computed in a wide domain: the old EXIF payload and its padding are removed
+    // before the new ones are added, so an intermediate uint32 overflow must not reject a legal replacement.
+    uint64_t fileSize = GetULong(headInfo.Data(WEBP_RIFF_SIZE), littleEndian);
+    fileSize += static_cast<uint64_t>(size);
     if (size % WEBP_BUF_SIZE) {
-        ++fileSize;
+        fileSize += 1;
     }
 
     cond = !CheckChunkVp8x(exifFlag) && exifFlag == Vp8xAndExifInfo::UNKNOWN;
     CHECK_ERROR_RETURN_RET(cond, false);
 
     if (exifFlag == Vp8xAndExifInfo::VP8X_NOT_EXIST || exifFlag == Vp8xAndExifInfo::EXIF_NOT_EXIST) {
-        fileSize += exifFlag == Vp8xAndExifInfo::VP8X_NOT_EXIST ? WEBP_CHUNK_VP8X_SIZE : 0;
+        if (exifFlag == Vp8xAndExifInfo::VP8X_NOT_EXIST) {
+            fileSize += WEBP_CHUNK_VP8X_SIZE;
+        }
         fileSize += WEBP_CHUNK_ID_SIZE + WEBP_CHUNK_SIZE;
-        UL2Data(headInfo.Data(WEBP_FILE_SIZE_BUFF_SIZE), fileSize, littleEndian);
-        IMAGE_LOGD("Write webp file size: %{public}u, new exif size: %{public}u", fileSize, size);
-        return bufStream.Write(headInfo.Data(), headInfo.Size()) == (ssize_t)headInfo.Size();
+    } else {
+        DataBuf exifData;
+        cond = !ReadBlob(exifData);
+        CHECK_ERROR_RETURN_RET(cond, false);
+
+        uint64_t oldExifSize = exifData.Size();
+        if (exifData.Size() % WEBP_BUF_SIZE) {
+            oldExifSize += 1;
+        }
+        if (fileSize < oldExifSize) {
+            IMAGE_LOGE("Webp file size %{public}llu is less than old exif size %{public}llu",
+                static_cast<unsigned long long>(fileSize), static_cast<unsigned long long>(oldExifSize));
+            return false;
+        }
+        fileSize -= oldExifSize;
     }
-
-    DataBuf exifData;
-    cond = !ReadBlob(exifData);
-    CHECK_ERROR_RETURN_RET(cond, false);
-
-    fileSize -= (exifData.Size() % WEBP_BUF_SIZE) ? (exifData.Size() + 1) : exifData.Size();
-    UL2Data(headInfo.Data(WEBP_FILE_SIZE_BUFF_SIZE), fileSize, littleEndian);
-    IMAGE_LOGD("Write webp file size: %{public}u, old exif size: %{public}u, new exif size: %{public}lu",
-        fileSize, size, static_cast<unsigned long>(exifData.Size()));
+    if (fileSize > std::numeric_limits<uint32_t>::max()) {
+        IMAGE_LOGE("Webp file size overflow, new exif size: %{public}u", size);
+        return false;
+    }
+    UL2Data(headInfo.Data(WEBP_FILE_SIZE_BUFF_SIZE), static_cast<uint32_t>(fileSize), littleEndian);
+    IMAGE_LOGD("Write webp file size: %{public}u, new exif size: %{public}u",
+        static_cast<uint32_t>(fileSize), size);
     return bufStream.Write(headInfo.Data(), headInfo.Size()) == (ssize_t)headInfo.Size();
 }
 

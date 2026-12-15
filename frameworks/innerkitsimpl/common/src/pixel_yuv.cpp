@@ -57,6 +57,9 @@ static const int32_t DEGREES90 = 90;
 static const int32_t DEGREES180 = 180;
 static const int32_t DEGREES270 = 270;
 static const int32_t DEGREES360 = 360;
+// YuvRotateConvert and PixelYuvUtils::YuvRotate take int32_t: converting a float at or above 2^31 is
+// undefined, so such angles are folded by one period before the conversion instead of being rejected.
+static const float DEGREES_INT32_LIMIT = 2147483648.0f;
 constexpr uint8_t Y_SHIFT = 16;
 constexpr uint8_t U_SHIFT = 8;
 constexpr uint8_t V_SHIFT = 0;
@@ -326,6 +329,10 @@ uint32_t PixelYuv::Rotate(float degrees)
     if (degrees == 0) {
         return SUCCESS;
     }
+    if (!std::isfinite(degrees)) {
+        IMAGE_LOGE("Invalid rotate degrees: %{public}f", degrees);
+        return ERR_IMAGE_INVALID_PARAMETER;
+    }
     if (!IsYuvFormat()) {
         return ERR_IMAGE_DATA_UNSUPPORT;
     }
@@ -340,6 +347,10 @@ uint32_t PixelYuv::Rotate(float degrees)
         // for large negative values such as -1e20f.
         double reminder = std::fmod(static_cast<double>(-degrees), static_cast<double>(DEGREES360));
         degrees = (reminder == 0) ? 0.0f : static_cast<float>(DEGREES360 - reminder);
+    } else if (degrees >= DEGREES_INT32_LIMIT) {
+        // Positive angles below the limit keep their original truncated conversion result; only the
+        // out-of-int32 range is folded by period to avoid the undefined float to int32 conversion.
+        degrees = static_cast<float>(std::fmod(static_cast<double>(degrees), static_cast<double>(DEGREES360)));
     }
     OpenSourceLibyuv::RotationMode rotateNum = OpenSourceLibyuv::RotationMode::kRotate0;
 #if !defined(CROSS_PLATFORM)
@@ -893,6 +904,11 @@ uint32_t PixelYuv::Translate(float xAxis, float yAxis)
         IMAGE_LOGE("translate CreateMemory failed");
         return ERR_IMAGE_MALLOC_ABNORMAL;
     }
+#if !defined(CROSS_PLATFORM)
+    if (GetAllocatorType() == AllocatorType::DMA_ALLOC) {
+        ImageUtils::UpdateYUVDataInfo(*this);
+    }
+#endif
     YUVDataInfo yuvDataInfo;
     GetImageYUVInfo(yuvDataInfo);
     XYaxis xyAxis = {xAxis, yAxis};
@@ -958,6 +974,11 @@ uint32_t PixelYuv::WritePixel(const Position &pos, const uint32_t &color)
         IMAGE_LOGE("write pixel by pos but current pixelmap data is nullptr.");
         return ERR_IMAGE_WRITE_PIXELMAP_FAILED;
     }
+#if !defined(CROSS_PLATFORM)
+    if (GetAllocatorType() == AllocatorType::DMA_ALLOC) {
+        ImageUtils::UpdateYUVDataInfo(*this);
+    }
+#endif
     return PixelYuvUtils::YuvWritePixel(data_, yuvDataInfo_, imageInfo_.pixelFormat, pos, color);
 }
 
@@ -967,6 +988,11 @@ ColorYuv420 PixelYuv::GetYuv420Color(uint32_t x, uint32_t y)
     ImageInfo imageInfo;
     GetImageInfo(imageInfo);
     PixelFormat format = imageInfo.pixelFormat;
+#if !defined(CROSS_PLATFORM)
+    if (GetAllocatorType() == AllocatorType::DMA_ALLOC) {
+        ImageUtils::UpdateYUVDataInfo(*this);
+    }
+#endif
     YUVDataInfo yuvDataInfo;
     GetImageYUVInfo(yuvDataInfo);
     colorYuv.colorY = PixelYuvUtils::GetYuv420Y(x, y, yuvDataInfo, data_);

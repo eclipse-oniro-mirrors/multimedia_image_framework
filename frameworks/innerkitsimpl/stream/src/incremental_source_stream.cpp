@@ -142,11 +142,10 @@ uint32_t IncrementalSourceStream::UpdateData(const uint8_t *data, uint32_t size,
         bool cond = (dataSize_ > (UINT32_MAX - size));
         CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_TOO_LARGE,
             "[IncrementalSourceStream]total size would exceed limit");
-        vector<uint8_t> newData;
-        newData.resize(size);
-        copy(data, data + size, newData.begin());
+        // This module is built with -fno-exceptions, so an allocation failure cannot be caught here; grow the
+        // buffer in place and copy straight into it instead of going through a temporary vector.
         sourceData_.resize(dataSize_ + size);
-        sourceData_.insert(sourceData_.begin() + dataSize_, newData.begin(), newData.end());
+        copy(data, data + size, sourceData_.begin() + dataSize_);
         dataSize_ += size;
         isFinalize_ = isCompleted;
     } else {

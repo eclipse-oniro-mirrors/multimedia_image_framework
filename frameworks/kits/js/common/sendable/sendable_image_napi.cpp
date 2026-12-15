@@ -159,12 +159,17 @@ napi_value SendableImageNapi::Constructor(napi_env env, napi_callback_info info)
     napi->native_ = sNativeImageHolder_.get(id);
     napi->isTestImage_ = false;
     if (napi->native_ == nullptr) {
+#if defined(IMAGE_NAPI_TEST_MODE)
         if (MY_NAME.compare(id.c_str()) == 0) {
             napi->isTestImage_ = true;
         } else {
             IMAGE_ERR("Failed to get native image");
             return undefineVar;
         }
+#else
+        IMAGE_ERR("Failed to get native image");
+        return undefineVar;
+#endif
     }
     status = napi_wrap_sendable_s(env, thisVar, reinterpret_cast<void *>(napi.get()),
         SendableImageNapi::Destructor, nullptr, &SendableImageNapi::NAPI_TYPE_TAG);

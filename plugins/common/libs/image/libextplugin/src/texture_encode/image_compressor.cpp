@@ -747,6 +747,31 @@ static CL_ASTC_STATUS BuildProgramAndCreateKernel(cl_program program, ClAstcHand
     return CL_ASTC_ENC_SUCCESS;
 }
 
+static bool ReadClBinary(const std::string &clBinPath, std::string &binaryContent)
+{
+    std::ifstream contents{clBinPath, std::ios::binary};
+    if (!contents.is_open()) {
+        IMAGE_LOGE("astc AstcClBuildProgram open CLbin file failed!");
+        return false;
+    }
+    contents.seekg(0, std::ios::end);
+    const std::streamoff fileSize = contents.tellg();
+    contents.seekg(0, std::ios::beg);
+    bool invaildSize = (fileSize <= 0) || (static_cast<unsigned long long>(fileSize) > MAX_MALLOC_BYTES);
+    if (invaildSize) {
+        IMAGE_LOGE("astc AstcClBuildProgram read CLbin file lenth error %{public}lld!",
+            static_cast<long long>(fileSize));
+        return false;
+    }
+    binaryContent.assign(static_cast<size_t>(fileSize), '\0');
+    contents.read(&binaryContent[0], static_cast<std::streamsize>(fileSize));
+    if (static_cast<std::streamoff>(contents.gcount()) != fileSize) {
+        IMAGE_LOGE("astc AstcClBuildProgram read CLbin file failed!");
+        return false;
+    }
+    return true;
+}
+
 static CL_ASTC_STATUS BuildClProgramFromSource(ClAstcHandle *clAstcHandle, const std::string &clBinPath)
 {
     cl_int clRet = CL_SUCCESS;
@@ -786,14 +811,12 @@ static CL_ASTC_STATUS BuildClProgramFromBin(ClAstcHandle *clAstcHandle, const st
 {
     cl_int clRet = CL_SUCCESS;
     cl_program program = nullptr;
-    std::ifstream contents{clBinPath};
-    std::string binaryContent{std::istreambuf_iterator<char>{contents}, {}};
-    size_t binSize = binaryContent.length();
-    bool invaildSize = (binSize == 0) || (binSize > MAX_MALLOC_BYTES);
-    if (invaildSize) {
-        IMAGE_LOGE("astc AstcClBuildProgram read CLbin file lenth error %{public}zu!", binSize);
+    // The cached binary is untrusted input: check its size before allocating and verify the whole file was read.
+    std::string binaryContent;
+    if (!ReadClBinary(clBinPath, binaryContent)) {
         return CL_ASTC_ENC_FAILED;
     }
+    size_t binSize = binaryContent.length();
     const char *binary = static_cast<const char *>(binaryContent.c_str());
     program = clCreateProgramWithBinary(clAstcHandle->context, 1, &clAstcHandle->deviceID, &binSize,
         (const unsigned char **)&binary, nullptr, &clRet);

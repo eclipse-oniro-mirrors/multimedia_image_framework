@@ -213,6 +213,8 @@ int32_t NativeImage::CombineYUVComponents()
     YUVData data;
     data.ySize = y->raw.size();
     data.uvSize = u->raw.size();
+    CHECK_ERROR_RETURN_RET_LOG(data.uvSize > v->raw.size(), ERR_MEDIA_DATA_UNSUPPORT,
+        "uv component size mismatch, u:%{public}zu v:%{public}zu", u->raw.size(), v->raw.size());
     data.y = y->raw;
     data.u = u->raw;
     data.v = v->raw;
@@ -447,6 +449,8 @@ void NativeImage::release()
         return;
     }
     IMAGE_LOGD("NativeImage release");
+    // The cached buffer data refers to the buffer which is about to be released, reset it first.
+    bufferData_ = nullptr;
     if (components_.size() > 0) {
         components_.clear();
     }

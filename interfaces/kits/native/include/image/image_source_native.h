@@ -238,6 +238,8 @@ Image_ErrorCode OH_ImageSourceInfo_GetDynamicRange(OH_ImageSource_Info *info, bo
  *
  * @param info A OH_ImageSource_Info pointer.
  * @param mimeType Mime type of the Image Source.
+ * The memory pointed to by <b>mimeType->data</b> is owned by <b>info</b> and is released together with
+ * {@link OH_ImageSourceInfo_Release}. The caller must not free it.
  * @return Returns one of the following result codes:
  * {@link IMAGE_SUCCESS}: The execution is successful.
  * {@link IMAGE_SOURCE_INVALID_PARAMETER}: info or mimeType is a null pointer.
@@ -779,6 +781,7 @@ Image_ErrorCode OH_DecodingOptionsForPicture_Create(OH_DecodingOptionsForPicture
  *
  * @param options The OH_DecodingOptionsForPicture pointer will be operated.
  * @param desiredAuxiliaryPictures The desired auxiliary pictures in DecodingOptionsForPicture.
+ * The array is allocated by the framework, and the caller must release it with <b>delete[]</b> after use.
  * @param length The length of desired auxiliary pictures.
  * @return Image functions result code.
  *         {@link IMAGE_SUCCESS} if the execution is successful.

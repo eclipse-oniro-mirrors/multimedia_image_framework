@@ -27,6 +27,28 @@ namespace Media {
 
 const static uint64_t MAX_PICTURE_META_TYPE_COUNT = 64;
 const static uint64_t MAX_JPEG_TAG_NAME_LENGTH = 100;
+
+static bool IsValidAuxiliaryPictureTypeValue(int32_t value)
+{
+    return (value >= static_cast<int32_t>(AuxiliaryPictureType::NONE) &&
+        value <= static_cast<int32_t>(AuxiliaryPictureType::LINEAR_IMAGE)) ||
+        value == static_cast<int32_t>(AuxiliaryPictureType::THUMBNAIL);
+}
+
+static bool IsValidColorSpaceValue(int32_t value)
+{
+    return value >= static_cast<int32_t>(ColorSpace::UNKNOWN) &&
+        value <= static_cast<int32_t>(ColorSpace::SMPTE_C);
+}
+
+static bool IsValidPixelFormatValue(int32_t value)
+{
+    return (value >= static_cast<int32_t>(PixelFormat::UNKNOWN) &&
+        value <= static_cast<int32_t>(PixelFormat::Y1)) ||
+        (value >= static_cast<int32_t>(PixelFormat::CMYK) &&
+        value <= static_cast<int32_t>(PixelFormat::ASTC_8x8));
+}
+
 AuxiliaryPicture::~AuxiliaryPicture() {}
 
 std::unique_ptr<AuxiliaryPicture> AuxiliaryPicture::Create(std::shared_ptr<PixelMap> &content,
@@ -201,6 +223,43 @@ AuxiliaryPicture *AuxiliaryPicture::Unmarshalling(Parcel &data)
     return dstAuxiliaryPicture;
 }
 
+static bool ReadAuxiliaryPictureInfo(Parcel &parcel, AuxiliaryPictureInfo &auxiliaryPictureInfo)
+{
+    int32_t apiVersion = ImageUtils::GetAPIVersion();
+    int32_t auxTypeValue = 0;
+    bool cond = !parcel.ReadInt32(auxTypeValue);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "Failed to read auxiliaryPictureType from parcel.");
+    if (apiVersion > APIVERSION_13 && !IsValidAuxiliaryPictureTypeValue(auxTypeValue)) {
+        IMAGE_LOGE("Unsupported auxiliary picture type: %{public}d.", auxTypeValue);
+        return false;
+    }
+    auxiliaryPictureInfo.auxiliaryPictureType = static_cast<AuxiliaryPictureType>(auxTypeValue);
+    int32_t colorSpaceValue = 0;
+    cond = !parcel.ReadInt32(colorSpaceValue);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "Failed to read colorSpace from parcel.");
+    if (apiVersion > APIVERSION_13 && !IsValidColorSpaceValue(colorSpaceValue)) {
+        IMAGE_LOGE("Unsupported color space: %{public}d.", colorSpaceValue);
+        return false;
+    }
+    auxiliaryPictureInfo.colorSpace = static_cast<ColorSpace>(colorSpaceValue);
+    int32_t pixelFormatValue = 0;
+    cond = !parcel.ReadInt32(pixelFormatValue);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "Failed to read pixelFormat from parcel.");
+    if (apiVersion > APIVERSION_13 && !IsValidPixelFormatValue(pixelFormatValue)) {
+        IMAGE_LOGE("Unsupported pixel format: %{public}d.", pixelFormatValue);
+        return false;
+    }
+    auxiliaryPictureInfo.pixelFormat = static_cast<PixelFormat>(pixelFormatValue);
+    cond = !parcel.ReadUint32(auxiliaryPictureInfo.rowStride);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "Failed to read rowStride from parcel.");
+    cond = !parcel.ReadInt32(auxiliaryPictureInfo.size.height);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "Failed to read height from parcel.");
+    cond = !parcel.ReadInt32(auxiliaryPictureInfo.size.width);
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "Failed to read width from parcel.");
+    auxiliaryPictureInfo.jpegTagName = parcel.ReadString();
+    return true;
+}
+
 AuxiliaryPicture *AuxiliaryPicture::Unmarshalling(Parcel &parcel, PICTURE_ERR &error)
 {
     std::unique_ptr<AuxiliaryPicture> auxPtr = std::make_unique<AuxiliaryPicture>();
@@ -209,25 +268,8 @@ AuxiliaryPicture *AuxiliaryPicture::Unmarshalling(Parcel &parcel, PICTURE_ERR &e
     CHECK_ERROR_RETURN_RET(!contentPtr, nullptr);
     auxPtr->SetContentPixel(contentPtr);
     AuxiliaryPictureInfo auxiliaryPictureInfo;
-    int32_t auxTypeValue = 0;
-    bool cond = !parcel.ReadInt32(auxTypeValue);
-    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Failed to read auxiliaryPictureType from parcel.");
-    auxiliaryPictureInfo.auxiliaryPictureType = static_cast<AuxiliaryPictureType>(auxTypeValue);
-    int32_t colorSpaceValue = 0;
-    cond = !parcel.ReadInt32(colorSpaceValue);
-    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Failed to read colorSpace from parcel.");
-    auxiliaryPictureInfo.colorSpace = static_cast<ColorSpace>(colorSpaceValue);
-    int32_t pixelFormatValue = 0;
-    cond = !parcel.ReadInt32(pixelFormatValue);
-    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Failed to read pixelFormat from parcel.");
-    auxiliaryPictureInfo.pixelFormat = static_cast<PixelFormat>(pixelFormatValue);
-    cond = !parcel.ReadUint32(auxiliaryPictureInfo.rowStride);
-    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Failed to read rowStride from parcel.");
-    cond = !parcel.ReadInt32(auxiliaryPictureInfo.size.height);
-    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Failed to read height from parcel.");
-    cond = !parcel.ReadInt32(auxiliaryPictureInfo.size.width);
-    CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Failed to read width from parcel.");
-    auxiliaryPictureInfo.jpegTagName = parcel.ReadString();
+    CHECK_ERROR_RETURN_RET(!ReadAuxiliaryPictureInfo(parcel, auxiliaryPictureInfo), nullptr);
+    bool cond = false;
     cond = auxPtr->SetAuxiliaryPictureInfo(auxiliaryPictureInfo) != SUCCESS;
     CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Failed to set auxiliary picture info.");
 

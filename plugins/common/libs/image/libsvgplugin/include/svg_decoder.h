@@ -71,6 +71,9 @@ private:
     InputDataStream *inputStreamPtr_ {nullptr};
     SvgDecodingState state_ {SvgDecodingState::UNDECIDED};
 
+    // Must be declared before svgStream_ so that the stream, which only references the buffer,
+    // is destroyed before the buffer itself.
+    std::unique_ptr<uint8_t[]> streamData_;
     std::unique_ptr<SkMemoryStream> svgStream_;
     sk_sp<SkSVGDOM> svgDom_;
     SkSize svgSize_ {0, 0};

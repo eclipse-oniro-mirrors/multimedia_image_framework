@@ -291,6 +291,11 @@ struct Image ImageReceiverImpl::ReadLatestImageSync()
             return std::monostate{};
         }
         struct Image image = ImageImpl::Create(nativeImage);
+        if (::taihe::has_error()) {
+            IMAGE_LOGE("%{public}s ImageImpl::Create failed!", context->name.c_str());
+            context->status = OHOS::Media::ERR_IMAGE_INIT_ABNORMAL;
+            return std::monostate{};
+        }
         context->status = OHOS::Media::SUCCESS;
         return image;
     };

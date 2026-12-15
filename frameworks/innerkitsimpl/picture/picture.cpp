@@ -325,39 +325,50 @@ static int32_t GetHdrAllocFormat(PixelFormat pixelFormat)
 static void ConvertGainmapHdrMetadata(sptr<SurfaceBuffer> &gainmapSptr, bool convertToHDI)
 {
     std::vector<uint8_t> gainmapDynamicMetadata;
-    VpeUtils::GetSbDynamicMetadata(gainmapSptr, gainmapDynamicMetadata);
-    int32_t memCpyRes = 0;
-    HDRVividExtendMetadata extendMetadata = {};
-    uint16_t combineColorPrimary = 0;
+    if (!VpeUtils::GetSbDynamicMetadata(gainmapSptr, gainmapDynamicMetadata)) {
+        IMAGE_LOGE("%{public}s get gainmap dynamic metadata failed", __func__);
+        return;
+    }
+    CHECK_ERROR_RETURN_LOG(gainmapDynamicMetadata.size() != sizeof(HDRVividExtendMetadata),
+        "%{public}s invalid gainmap dynamic metadata size: %{public}zu", __func__, gainmapDynamicMetadata.size());
+
+    // HDRVividExtendMetadata embeds std::vector members, so the metadata bytes must never be copied into a
+    // live object: resetting those vectors afterwards would release pointers taken from the incoming bytes.
+    // Only the scalars that have to be fixed are located through a live object and written in the buffer.
+    const HDRVividExtendMetadata layout = {};
+    const uint8_t *layoutBase = reinterpret_cast<const uint8_t *>(&layout);
+    const size_t useBaseColorFlagOffset =
+        static_cast<size_t>(reinterpret_cast<const uint8_t *>(&layout.metaISO.useBaseColorFlag) - layoutBase);
+    const size_t combineColorPrimaryOffset =
+        static_cast<size_t>(reinterpret_cast<const uint8_t *>(&layout.gainmapColorMeta.combineColorPrimary) -
+        layoutBase);
+    const size_t alternateColorPrimaryOffset =
+        static_cast<size_t>(reinterpret_cast<const uint8_t *>(&layout.gainmapColorMeta.alternateColorPrimary) -
+        layoutBase);
+    const size_t baseColorPrimaryOffset =
+        static_cast<size_t>(reinterpret_cast<const uint8_t *>(&layout.baseColorMeta.baseColorPrimary) - layoutBase);
 
     IMAGE_LOGI("%{public}s need to fix gainmap dynamic metadata from camera", __func__);
-    memCpyRes = memcpy_s(&extendMetadata, sizeof(HDRVividExtendMetadata),
-        gainmapDynamicMetadata.data(), gainmapDynamicMetadata.size());
-    CHECK_ERROR_RETURN_LOG(memCpyRes != EOK,
-        "%{public}s memcpy_s ISOMetadata fail, error: %{public}d", __func__, memCpyRes);
-    SafeResetExtendMetadataVectors(extendMetadata);
+    const uint8_t useBaseColorFlag = gainmapDynamicMetadata[useBaseColorFlagOffset];
+    const uint16_t srcCombineColorPrimary = gainmapDynamicMetadata[combineColorPrimaryOffset];
+    uint16_t combineColorPrimary = 0;
     if (convertToHDI) {
-        combineColorPrimary = ColorUtils::ConvertCicpToCMColor(
-            extendMetadata.gainmapColorMeta.combineColorPrimary);
-    } else  {
-        combineColorPrimary = ColorUtils::ConvertCMColorToCicp(
-            extendMetadata.gainmapColorMeta.combineColorPrimary);
-    }
-
-    if (extendMetadata.metaISO.useBaseColorFlag != 0) {
-        extendMetadata.baseColorMeta.baseColorPrimary = combineColorPrimary;
-        extendMetadata.gainmapColorMeta.combineColorPrimary = combineColorPrimary;
+        combineColorPrimary = ColorUtils::ConvertCicpToCMColor(srcCombineColorPrimary);
     } else {
-        extendMetadata.gainmapColorMeta.combineColorPrimary = combineColorPrimary;
-        extendMetadata.gainmapColorMeta.alternateColorPrimary = combineColorPrimary;
+        combineColorPrimary = ColorUtils::ConvertCMColorToCicp(srcCombineColorPrimary);
     }
-
-    std::vector<uint8_t> extendMetadataVec(sizeof(HDRVividExtendMetadata));
-    memCpyRes = memcpy_s(extendMetadataVec.data(), extendMetadataVec.size(),
-        &extendMetadata, sizeof(HDRVividExtendMetadata));
-    CHECK_ERROR_RETURN_LOG(memCpyRes != EOK,
-        "%{public}s memcpy_s HDRVividExtendMetadata fail, error: %{public}d", __func__, memCpyRes);
-    VpeUtils::SetSbDynamicMetadata(gainmapSptr, extendMetadataVec);
+    // The fixed fields are unsigned char in the local layout, keep the same narrowing as before.
+    const uint8_t convertedColorPrimary = static_cast<uint8_t>(combineColorPrimary);
+    if (useBaseColorFlag != 0) {
+        gainmapDynamicMetadata[baseColorPrimaryOffset] = convertedColorPrimary;
+        gainmapDynamicMetadata[combineColorPrimaryOffset] = convertedColorPrimary;
+    } else {
+        gainmapDynamicMetadata[combineColorPrimaryOffset] = convertedColorPrimary;
+        gainmapDynamicMetadata[alternateColorPrimaryOffset] = convertedColorPrimary;
+    }
+    if (!VpeUtils::SetSbDynamicMetadata(gainmapSptr, gainmapDynamicMetadata)) {
+        IMAGE_LOGE("%{public}s set gainmap dynamic metadata failed", __func__);
+    }
 }
 
 static void TryFixGainmapHdrMetadata(sptr<SurfaceBuffer> &gainmapSptr)
@@ -1023,11 +1034,15 @@ uint32_t Picture::SetExifMetadata(sptr<SurfaceBuffer> &surfaceBuffer)
     bool cond = size <= 0;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "Invalid buffer size: %d.", size);
 
+    cond = static_cast<uint32_t>(size) > surfaceBuffer->GetSize();
+    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
+                               "The size of exif metadata exceeds the buffer size.");
+
     size_t tiffHeaderPos = TiffParser::FindTiffPos(reinterpret_cast<const byte *>(surfaceBuffer->GetVirAddr()), size);
     cond = tiffHeaderPos == std::numeric_limits<size_t>::max();
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_SOURCE_DATA, "Input image stream is not tiff type.");
 
-    cond = static_cast<uint32_t>(size) > surfaceBuffer->GetSize() || tiffHeaderPos > surfaceBuffer->GetSize();
+    cond = tiffHeaderPos > surfaceBuffer->GetSize();
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
                                "The size of exif metadata exceeds the buffer size.");
 
@@ -1424,6 +1439,11 @@ static std::shared_ptr<PixelMap> ConvertHdrPixelMapIfNeeded(
         return hdrPixelMap;
     }
 #if !defined(CROSS_PLATFORM)
+    if (hdrPixelMap->GetAllocatorType() != AllocatorType::DMA_ALLOC || hdrPixelMap->GetFd() == nullptr) {
+        IMAGE_LOGE("ConvertHdrPixelMapIfNeeded: hdrPixelMap is not DMA alloc");
+        errCode = ERR_MEDIA_UNSUPPORT_OPERATION;
+        return nullptr;
+    }
     sptr<SurfaceBuffer> sptrF16 = sptr<SurfaceBuffer>(reinterpret_cast<SurfaceBuffer*>(hdrPixelMap->GetFd()));
     ImageUtils::DumpHdrBufferEnabled(sptrF16, "DecomposeToPicture-RGBAF16-before-convert");
     std::unique_ptr<PixelMap> convertedPixelMap = std::make_unique<PixelMap>();

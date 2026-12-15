@@ -222,8 +222,10 @@ public:
             } else if (buf.dataHead[1] == MARK_SOS) {
                 meetSOS = true;
             } else {
-                uint16_t length = (static_cast<uint16_t>(buf.dataHead[2]) << 8 | buf.dataHead[3]) - NUM_2;
-                REQUIRE(jpgSource->Seek(jpgSource->Tell() + length));
+                uint32_t segLen = (static_cast<uint32_t>(buf.dataHead[2]) << NUM_8) | buf.dataHead[3];
+                // A length field of 2 is a legal empty payload (COM/APPn without data); only 0 and 1 are invalid.
+                REQUIRE_LOG(segLen >= NUM_2, "invalid segment length(%{public}u)", segLen);
+                REQUIRE(jpgSource->Seek(jpgSource->Tell() + segLen - NUM_2));
             }
         }
         return true;
@@ -250,6 +252,12 @@ private:
                 table.MINCODE[i] = static_cast<int32_t>(table.HUFFCODE[j]);
                 j += BITS[i - 1] - 1;
                 table.MAXCODE[i] = static_cast<int32_t>(table.HUFFCODE[j++]);
+            } else {
+                // A code length without any codeword must never match, otherwise a value left by a
+                // previous DHT segment would be used as an index into HUFFVAL.
+                table.VALPTR[i] = 0;
+                table.MINCODE[i] = 0;
+                table.MAXCODE[i] = -1;
             }
         }
     }
@@ -426,7 +434,7 @@ protected:
         shiftBytes = 4 - numHeldBytes;                                        \
         fifo = static_cast<uint64_t>(fifo) << (8 * shiftBytes);               \
         numHeldBits += 8 * shiftBytes;                                        \
-        REQUIRE_LOG(pos + shiftBytes <= jpgLen, "no more bits to read");      \
+        REQUIRE_LOG(pos + shiftBytes < jpgLen, "no more bits to read");       \
         for (int32_t i = static_cast<int32_t>(shiftBytes - 1); i >= 0; i--) { \
             readByte = jpg[pos++];                                            \
             if (UNLIKELY(readByte == 0xff && jpg[pos] == 0x00)) {             \
@@ -454,7 +462,8 @@ protected:
         CHECK_FIFO(MAX_HUFFCODE_LENGTH);                                                    \
         for (tmpReadSize = 9; tmpReadSize <= MAX_HUFFCODE_LENGTH; tmpReadSize++) {          \
             look = PEEK_N_BITS(tmpReadSize);                                                \
-            if (static_cast<int32_t>(look) <= (htbl)->MAXCODE[tmpReadSize]) {               \
+            if (static_cast<int32_t>(look) >= (htbl)->MINCODE[tmpReadSize] &&                \
+                static_cast<int32_t>(look) <= (htbl)->MAXCODE[tmpReadSize]) {               \
                 DROP_N_BITS(readSize = tmpReadSize);                                        \
                 code = look;                                                                \
                 value_ = (htbl)->HUFFVAL[(htbl)->VALPTR[tmpReadSize] + look -               \
@@ -531,6 +540,10 @@ public:
             // DC
             HUFF_DECODE(dcHtbl[du.comp], SSSSCode, SSSSValue);
             REQUIRE_LOG(tmpReadSize <= MAX_HUFFCODE_LENGTH, "DC Decoding error");
+            // SSSSValue comes from the raw HUFFVAL byte, an out of range category would make the
+            // following shift (1 << T) undefined behaviour.
+            REQUIRE_LOG(SSSSValue < static_cast<uint32_t>(MAX_DC_CATEGORY),
+                "DC category out of range, SSSSValue(%{public}u)", SSSSValue);
             CHECK_FIFO(SSSSValue);
             addlBits = READ_N_BITS(SSSSValue);
             du.pre_du_dc_value = preDUDC[du.comp];
@@ -634,9 +647,11 @@ private:
         jpg[pos++] = byte;              \
     } while (0)
 
+/* WRITE_BYTE writes one extra stuffing byte for every 0xFF byte, so the worst case is 2 bytes per held byte. */
 #define FLUSH_FIFO()                                                                                      \
     do {                                                                                                  \
-        REQUIRE_LOG((numHeldBits % 8) == 0 && (numHeldBits / 8) + pos < jpgLen, "no more bits to write"); \
+        REQUIRE_LOG((numHeldBits % 8) == 0 && 2 * (numHeldBits / 8) + pos <= jpgLen,                      \
+                    "no more bits to write");                                                             \
         for (uint32_t i = 0; i < numHeldBits; i += 8) {                                                   \
             WRITE_BYTE(static_cast<uint8_t>((fifo >> (24 - i)) & 0xff));                                  \
         }                                                                                                 \
@@ -839,8 +854,10 @@ bool RSTBasedDecoder::IsBaselineDCT()
             IMAGE_LOGD("do not yet support handling streams with marker with many 0xFF");
             return false;
         } else {}
-        uint16_t length = (static_cast<uint16_t>(buf.dataHead[2]) << NUM_8 | buf.dataHead[3]) - NUM_2;
-        REQUIRE_LOG(jSrc->Seek(jSrc->Tell() + length), "skip segment failed");
+        uint32_t segLen = (static_cast<uint32_t>(buf.dataHead[2]) << NUM_8) | buf.dataHead[3];
+        // A length field of 2 is a legal empty payload (COM/APPn without data); only 0 and 1 are invalid.
+        REQUIRE_LOG(segLen >= NUM_2, "invalid segment length(%{public}u)", segLen);
+        REQUIRE_LOG(jSrc->Seek(jSrc->Tell() + segLen - NUM_2), "skip segment failed");
     }
     jpg.ECSStartPos = jSrc->Tell();
     return isBaselineDCT;
@@ -1082,7 +1099,9 @@ bool JpegHwRegionDecoder::CombineIntoJpegNonAligned()
         REQUIRE_LOG(err == EOK, "memcpy_s tempJpgStreamSize failed");
         iecs = IECS(tempJpgStream.get(), tempJpgStreamSize, *jpg.tables);
     }
-    OECS oecs(jpg.streamData.get(), jpg.streamSize);
+    // The stream buffer is allocated with NUM_END_EXTRA_BYTES more than the JPEG stream, pass the real
+    // capacity, otherwise the stuffing aware bound in FLUSH_FIFO may reject a legal write near the end.
+    OECS oecs(jpg.streamData.get(), jpg.streamSize + NUM_END_EXTRA_BYTES);
     oecs.RePos(jpg.rstPositions[0]);
     uint32_t numMCUs = static_cast<uint32_t>(subJpg.origSize.width()) / MCU_WIDTH;
     auto mcus = std::make_unique<MCU[]>(subJpg.regionDecInfo.maxOffset + numMCUs);

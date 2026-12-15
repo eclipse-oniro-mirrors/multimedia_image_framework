@@ -27,6 +27,7 @@ class ImageImpl : public OHOS::FFI::FFIData {
     DECL_TYPE(ImageImpl, OHOS::FFI::FFIData)
 public:
     explicit ImageImpl(std::shared_ptr<NativeImage> nativeImage);
+    ~ImageImpl();
     std::shared_ptr<NativeImage> GetNativeImage();
     uint32_t GetClipRect(CRegion& ret);
     uint32_t GetSize(CSize& ret);
@@ -38,7 +39,10 @@ public:
 private:
     static int64_t Create(ImageImpl* image, std::shared_ptr<NativeImage> nativeImage);
     std::shared_ptr<NativeImage> native_;
+#if defined(IMAGE_NAPI_TEST_MODE)
     bool isTestImage_;
+#endif
+    std::string createId_;
     static ImageHolderManager<NativeImage> sNativeImageHolder_;
 };
 } // namespace Media

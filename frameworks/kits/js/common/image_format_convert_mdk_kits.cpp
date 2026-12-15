@@ -109,12 +109,14 @@ static int32_t ImageConvertCToJsPixelMap(ImageFormatConvertArgs *args)
     }
 
     napi_get_undefined(args->env, args->result);
-    *(args->result) = PixelMapNapi::CreatePixelMap(args->env, args->destPixelMap);
-    napi_valuetype valueType;
-    napi_typeof(args->env, *(args->result), &valueType);
-    if (valueType != napi_object) {
+    napi_value pixelMapValue = PixelMapNapi::CreatePixelMap(args->env, args->destPixelMap);
+    napi_valuetype valueType = napi_undefined;
+    if (pixelMapValue == nullptr || napi_typeof(args->env, pixelMapValue, &valueType) != napi_ok ||
+        valueType != napi_object) {
+        HiLog::Error(LABEL, "fail to create pixel map object");
         return IMAGE_RESULT_MEDIA_JNI_NEW_OBJ_FAILED;
     }
+    *(args->result) = pixelMapValue;
     return IMAGE_RESULT_SUCCESS;
 }
 
