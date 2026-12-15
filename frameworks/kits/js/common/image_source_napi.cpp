@@ -2163,7 +2163,7 @@ static std::unique_ptr<ImageSource> CreateNativeImageSource(napi_env env, napi_v
             return imageSource;
         }
         imageSource = ImageSource::CreateImageSource(context->rawFileInfo.fd,
-            offset, length, opts, errorCode);
+            offset, static_cast<int32_t>(fileSize), opts, errorCode);
     } else { // Input Buffer
         uint32_t refCount = NUM_1;
         napi_ref arrayRef = nullptr;

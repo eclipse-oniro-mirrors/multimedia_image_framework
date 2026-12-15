@@ -38,11 +38,6 @@ typedef struct {
     int32_t componentType;
     int32_t rowStride;
     int32_t pixelStride;
-    /**
-     * The component data buffer. It is allocated by the framework with malloc when
-     * {@link FfiOHOSGetComponent} succeeds, and the caller must release it by calling
-     * FfiOHOSFreeComponentBuffer. The caller must not free it directly.
-     */
     uint8_t* byteBuffer;
     int64_t bufSize;
 } CRetComponent;
