@@ -1409,9 +1409,14 @@ bool HeifDecoderImpl::SwApplyAlphaImage(std::shared_ptr<HeifImage> &masterImage,
     CHECK_ERROR_RETURN_RET_LOG(alphaMemoryOverflow, false,
         "Alpha image dimensions invalid: stride=%{public}u, height=%{public}u", alphaStride, alphaHeight);
     PixelFormat alphaDstFmt = PixelFormat::ALPHA_8;
-    // The dimensions come from the file, allocate without throwing and check the result.
-    std::unique_ptr<uint8_t[]> alphaMemory(new (std::nothrow) uint8_t[alphaMemorySize]);
-    CHECK_ERROR_RETURN_RET_LOG(!alphaMemory, false, "allocate alpha memory failed, size=%{public}u", alphaMemorySize);
+    // The dimensions come from the file, keep the allocation failure inside the decoder.
+    std::unique_ptr<uint8_t[]> alphaMemory;
+    try {
+        alphaMemory = std::make_unique<uint8_t[]>(alphaMemorySize);
+    } catch (const std::bad_alloc &) {
+        IMAGE_LOGE("allocate alpha memory failed, size=%{public}u", alphaMemorySize);
+        return false;
+    }
     HevcSoftDecodeParam param {
         alphaGridInfo, Media::PixelFormat::UNKNOWN, alphaDstFmt,
         alphaMemory.get(), alphaMemorySize, alphaStride, nullptr, false, nullptr, alphaStride
