@@ -15,6 +15,7 @@
 
 #include <ani.h>
 #include <array>
+#include <cstdint>
 #include <iostream>
 #include "image_source_ani.h"
 #include "pixel_map_ani.h"
@@ -40,8 +41,11 @@ static const string FILE_URL_PREFIX = "file://";
 
 std::string ANIUtils_ANIStringToStdString2(ani_env *env, ani_string ani_str)
 {
-    ani_size strSize;
-    env->String_GetUTF8Size(ani_str, &strSize);
+    ani_size strSize = 0;
+    if (ANI_OK != env->String_GetUTF8Size(ani_str, &strSize)) {
+        IMAGE_LOGE("ANIUtils_ANIStringToStdString String_GetUTF8Size fail");
+        return "";
+    }
 
     std::vector<char> buffer(strSize + 1); // +1 for null terminator
     char* utfBuffer = buffer.data();
@@ -66,19 +70,28 @@ static string FileUrlToRawPath(const string &path)
     return path;
 }
 
+static bool IsImageSourceInputType(ani_env *env, ani_object obj, const char *className)
+{
+    ani_class inputClass = nullptr;
+    ani_boolean isInstance = 0;
+    if (ANI_OK != env->FindClass(className, &inputClass) || inputClass == nullptr ||
+        ANI_OK != env->Object_InstanceOf(obj, inputClass, &isInstance)) {
+        IMAGE_LOGE("CreateImageSourceAni check input type %{public}s failed", className);
+        return false;
+    }
+    return isInstance;
+}
+
 ani_object ImageSourceAni::CreateImageSourceAni([[maybe_unused]] ani_env* env, ani_object obj)
 {
     std::unique_ptr<ImageSourceAni> pImageSourceAni = std::make_unique<ImageSourceAni>();
-    ani_class stringClass;
-    env->FindClass("std.core.String", &stringClass);
-    ani_boolean isString;
-    env->Object_InstanceOf(obj, stringClass, &isString);
+    bool isString = IsImageSourceInputType(env, obj, "std.core.String");
     if (isString) {
         string fileUrl = ANIUtils_ANIStringToStdString2(env, static_cast<ani_string>(obj));
         IMAGE_LOGI("Image source URI: %{public}s", fileUrl.c_str());
         pImageSourceAni->filePath_ = FileUrlToRawPath(fileUrl);
         SourceOptions opts;
-        uint32_t errorCode;
+        uint32_t errorCode = 0;
         pImageSourceAni->nativeImageSource_ =
             ImageSource::CreateImageSource(pImageSourceAni->filePath_, opts, errorCode);
         if (pImageSourceAni->nativeImageSource_ == nullptr) {
@@ -86,27 +99,28 @@ ani_object ImageSourceAni::CreateImageSourceAni([[maybe_unused]] ani_env* env, a
         }
     }
 
-    ani_class arrayBufferClass;
-    env->FindClass("std.core.ArrayBuffer", &arrayBufferClass);
-    ani_boolean isArrayBuffer;
-    env->Object_InstanceOf(obj, arrayBufferClass, &isArrayBuffer);
+    bool isArrayBuffer = IsImageSourceInputType(env, obj, "std.core.ArrayBuffer");
     if (isArrayBuffer) {
-        ani_int length;
-        env->Object_CallMethodByName_Int(obj, "getByteLength", nullptr, &length);
-        IMAGE_LOGI("Object is ArraryBuffer Length: %{public}d", length);
+        ani_int length = 0;
+        if (ANI_OK != env->Object_CallMethodByName_Int(obj, "getByteLength", nullptr, &length)) {
+            IMAGE_LOGE("CreateImageSourceAni get ArrayBuffer byte length failed");
+        } else {
+            IMAGE_LOGI("Object is ArraryBuffer Length: %{public}d", length);
+        }
     }
 
-    ani_class intClass;
-    env->FindClass("std.core.Int", &intClass);
-    ani_boolean isInt;
-    env->Object_InstanceOf(obj, intClass, &isInt);
+    bool isInt = IsImageSourceInputType(env, obj, "std.core.Int");
     if (isInt) {
-        ani_int fd;
-        env->Object_CallMethodByName_Int(obj, "toInt", ":i", &fd);
-        IMAGE_LOGI("Image source fd: %{public}d", fd);
-        SourceOptions opts;
-        uint32_t errorCode;
-        pImageSourceAni->nativeImageSource_ = ImageSource::CreateImageSource(fd, opts, errorCode);
+        ani_int fd = 0;
+        if (ANI_OK != env->Object_CallMethodByName_Int(obj, "toInt", ":i", &fd)) {
+            IMAGE_LOGE("CreateImageSourceAni get fd failed");
+        } else {
+            IMAGE_LOGI("Image source fd: %{public}d", fd);
+            SourceOptions opts;
+            uint32_t errorCode = 0;
+            pImageSourceAni->nativeImageSource_ = ImageSource::CreateImageSource(fd, opts, errorCode);
+            pImageSourceAni->fileDescriptor_ = fd;
+        }
     }
 
     if (pImageSourceAni->nativeImageSource_ == nullptr) {
@@ -203,92 +217,119 @@ static bool ParseRegion([[maybe_unused]] ani_env* env, ani_object region, Rect& 
 static bool ParseDecodingOptions2([[maybe_unused]] ani_env* env, ani_object &param, DecodeOptions &opts)
 {
     ani_status ret;
-    ani_ref size;
+    ani_ref size = nullptr;
     if (ANI_OK != env->Object_CallMethodByName_Ref(param, Builder::BuildGetterName("desiredSize").c_str(),
         ":C{@ohos.multimedia.image.image.Size}", &size)) {
         IMAGE_LOGE("Object_CallMethodByName_Ref size Faild");
+        return false;
     }
     if (ANI_OK != env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(size),
         Builder::BuildGetterName("width").c_str(), ":i", &opts.desiredSize.width)) {
         IMAGE_LOGE("Object_CallMethodByName_Int width Faild");
+        return false;
     }
     if ((ret = env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(size),
         Builder::BuildGetterName("height").c_str(), ":i", &opts.desiredSize.height)) != ANI_OK) {
         IMAGE_LOGE("Object_CallMethodByName_Int height Faild :%{public}d", ret);
+        return false;
     }
 
-    ani_ref regionRef;
+    ani_ref regionRef = nullptr;
     if (ANI_OK != env->Object_CallMethodByName_Ref(param, Builder::BuildGetterName("desiredRegion").c_str(),
         ":C{@ohos.multimedia.image.image.Region}", &regionRef)) {
         IMAGE_LOGE("Object_CallMethodByName_Ref desiredRegion Faild");
+        return false;
     }
     if (!ParseRegion(env, static_cast<ani_object>(regionRef), opts.desiredRegion)) {
         IMAGE_LOGE("Parse desiredRegion Faild");
+        return false;
     }
     opts.desiredPixelFormat = PixelFormat(parseEnumFromStruct(env, param,
         Builder::BuildGetterName("desiredPixelFormat").c_str(), ":C{@ohos.multimedia.image.image.PixelMapFormat}"));
-    ani_ref fitDensityRef;
+    ani_ref fitDensityRef = nullptr;
     if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(param, Builder::BuildGetterName("fitDensity").c_str(),
         ":C{std.core.Int}", &fitDensityRef))) {
         IMAGE_LOGE("Object_CallMethodByName_Ref Faild fitDensityRef:%{public}d", ret);
+        return false;
     }
-    ani_int fitDensity;
+    ani_int fitDensity = 0;
     if ((ret = env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(fitDensityRef),
         "toInt", ":i", &fitDensity)) != ANI_OK) {
         IMAGE_LOGE("Object_CallMethodByName_Int Faild fitDensity:%{public}d", ret);
+        return false;
     }
+    return true;
+}
+
+static bool ParseOptionalDecodeIndex(ani_env *env, ani_object para)
+{
+    ani_boolean isUndefined = 0;
+    ani_status ret;
+    ani_ref indexRef = nullptr;
+    if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("index").c_str(),
+        ":C{std.core.Int}", &indexRef))) {
+        IMAGE_LOGE("Object_CallMethodByName_Ref Faild indexRef:%{public}d", ret);
+        return false;
+    }
+    if (ANI_OK != env->Reference_IsUndefined(indexRef, &isUndefined)) {
+        IMAGE_LOGE("Reference_IsUndefined Faild indexRef");
+        return false;
+    }
+    if (!isUndefined) {
+        ani_int index = 0;
+        if (env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(indexRef),
+            "toInt", ":i", &index) != ANI_OK) {
+            IMAGE_LOGE("Object_CallMethodByName_Int Faild");
+            return false;
+        }
+    }
+
     return true;
 }
 
 static bool ParseDecodingOptions([[maybe_unused]] ani_env* env, ani_object para, DecodeOptions &opts)
 {
-    ani_boolean isUndefined;
+    if (!ParseOptionalDecodeIndex(env, para)) {
+        return false;
+    }
     ani_status ret;
-    ani_ref indexRef;
-    if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("index").c_str(),
-        ":C{std.core.Int}", &indexRef))) {
-        IMAGE_LOGE("Object_CallMethodByName_Ref Faild indexRef:%{public}d", ret);
-    }
-    env->Reference_IsUndefined(indexRef, &isUndefined);
-    if (!isUndefined) {
-        ani_int index;
-        if (env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(indexRef),
-            "toInt", ":i", &index) != ANI_OK) {
-            IMAGE_LOGE("Object_CallMethodByName_Int Faild");
-        }
-    }
-
-    ani_ref sampleRef;
+    ani_ref sampleRef = nullptr;
     if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("sampleSize").c_str(),
         ":C{std.core.Int}", &sampleRef))) {
         IMAGE_LOGE("Object_CallMethodByName_Ref Faild sampleRef:%{public}d", ret);
+        return false;
     }
-    ani_int sample;
+    ani_int sample = 0;
     if ((ret = env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(sampleRef),
         "toInt", ":i", &sample)) != ANI_OK) {
         IMAGE_LOGE("Object_CallMethodByName_Int Faild sample:%{public}d", ret);
+        return false;
     }
 
-    ani_ref rotateRef;
+    ani_ref rotateRef = nullptr;
     if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("rotate").c_str(),
         ":C{std.core.Int}", &rotateRef))) {
         IMAGE_LOGE("Object_CallMethodByName_Ref Faild rotateRef:%{public}d", ret);
+        return false;
     }
-    ani_int rotate;
+    ani_int rotate = 0;
     if ((ret = env->Object_CallMethodByName_Int(reinterpret_cast<ani_object>(rotateRef),
         "toInt", ":i", &rotate)) != ANI_OK) {
         IMAGE_LOGE("Object_CallMethodByName_Int Faild rotate:%{public}d", ret);
+        return false;
     }
 
-    ani_ref editableRef;
+    ani_ref editableRef = nullptr;
     if (ANI_OK != (ret = env->Object_CallMethodByName_Ref(para, Builder::BuildGetterName("editable").c_str(),
         ":C{std.core.Boolean}", &editableRef))) {
         IMAGE_LOGE("Object_CallMethodByName_Ref Faild editableRef:%{public}d", ret);
+        return false;
     }
-    ani_boolean editable;
+    ani_boolean editable = 0;
     if ((ret = env->Object_CallMethodByName_Boolean(reinterpret_cast<ani_object>(editableRef),
         "toBoolean", ":z", &editable)) != ANI_OK) {
         IMAGE_LOGE("Object_CallMethodByName_Int Faild editable:%{public}d", ret);
+        return false;
     }
     opts.editable = static_cast<bool>(editable);
 
@@ -478,6 +519,16 @@ private:
     bool inited = false;
 };
 
+// Confirm the reference state and the runtime type before any ani_string cast or string API call.
+static bool IsAniStringRef(ani_env* env, ani_ref ref, ANIIntanceHelper &ih)
+{
+    ani_boolean isUndefined = 0;
+    if (ref == nullptr || ANI_OK != env->Reference_IsUndefined(ref, &isUndefined) || isUndefined) {
+        return false;
+    }
+    return ih.isString(static_cast<ani_object>(ref));
+}
+
 bool ProcMapEntry(ani_env* env, ani_ref key, ani_ref value, ImageSourceAni* imageSourceAni, ANIIntanceHelper &ih)
 {
     auto imageSource = imageSourceAni->nativeImageSource_;
@@ -485,20 +536,29 @@ bool ProcMapEntry(ani_env* env, ani_ref key, ani_ref value, ImageSourceAni* imag
         IMAGE_LOGE("[ProcMapEntry] imageSource nullptr");
         return false;
     }
-    if (!ih.isString(static_cast<ani_object>(key))) {
+    if (!IsAniStringRef(env, key, ih)) {
         IMAGE_LOGE("[ProcMapEntry] key is not string");
         return false;
     }
+    if (!IsAniStringRef(env, value, ih)) {
+        IMAGE_LOGE("[ProcMapEntry] value is not string");
+        return false;
+    }
     auto keyStr = ANIUtils_ANIStringToStdString2(env, static_cast<ani_string>(key));
-    auto valueStr = ANIUtils_ANIStringToStdString2(env, static_cast<ani_string>(value));
+    std::string valueStr = ANIUtils_ANIStringToStdString2(env, static_cast<ani_string>(value));
     IMAGE_LOGI("[ProcMapEntry] ProcMapEntry key:%{public}s value:%{public}s", keyStr.c_str(), valueStr.c_str());
 
+    uint32_t modifyRet = ERR_IMAGE_SOURCE_DATA;
     if (!IsSameTextStr(imageSourceAni->filePath_, "")) {
-        imageSource->ModifyImageProperty(0, keyStr, valueStr, imageSourceAni->filePath_);
+        modifyRet = imageSource->ModifyImageProperty(0, keyStr, valueStr, imageSourceAni->filePath_);
     } else if (imageSourceAni->fileDescriptor_ != -1) {
-        imageSource->ModifyImageProperty(0, keyStr, valueStr, imageSourceAni->fileDescriptor_);
+        modifyRet = imageSource->ModifyImageProperty(0, keyStr, valueStr, imageSourceAni->fileDescriptor_);
     } else {
         IMAGE_LOGE("There is no image source!");
+        return false;
+    }
+    if (modifyRet != SUCCESS) {
+        IMAGE_LOGE("[ProcMapEntry] ModifyImageProperty failed, ret:%{public}u", modifyRet);
         return false;
     }
     return true;
@@ -524,21 +584,56 @@ static void ModifyImageProperties([[maybe_unused]] ani_env* env, [[maybe_unused]
         });
 }
 
-bool ParseArrayString([[maybe_unused]] ani_env* env, ani_object arrayObj, std::vector<std::string> &strings)
+bool ParseArrayString([[maybe_unused]] ani_env* env, ani_object arrayObj, std::vector<std::string> &strings,
+    ANIIntanceHelper &ih)
 {
-    ani_double length;
+    ani_double length = 0;
     if (ANI_OK != env->Object_GetPropertyByName_Double(arrayObj, "length", &length)) {
         IMAGE_LOGE("Object_GetPropecortyByName_Double length Failed");
         return false;
     }
+    if (!(length >= 0) || length > static_cast<ani_double>(INT32_MAX)) {
+        IMAGE_LOGE("Invalid array length");
+        return false;
+    }
     for (int i = 0; i < int(length); i++) {
-        ani_ref stringEntryRef;
+        ani_ref stringEntryRef = nullptr;
         if (ANI_OK != env->Object_CallMethodByName_Ref(arrayObj, "$_get",
             "i:Y", &stringEntryRef, (ani_int)i)) {
             IMAGE_LOGE("Object_GetPropertyByName_Double length Failed");
             return false;
         }
+        if (!IsAniStringRef(env, stringEntryRef, ih)) {
+            IMAGE_LOGE("Array element is not a string");
+            return false;
+        }
         strings.emplace_back(ANIUtils_ANIStringToStdString2(env, static_cast<ani_string>(stringEntryRef)));
+    }
+    return true;
+}
+
+static bool SetImagePropertyRecord(ani_env *env, ani_object argumentObj, ani_method recordSetMethod,
+    const pair<string, string> &entry)
+{
+    ani_status status;
+    string key = entry.first;
+    string value = entry.second;
+    ani_string ani_key;
+    ani_string ani_value;
+    status = env->String_NewUTF8(key.c_str(), key.length(), &ani_key);
+    if (status != ANI_OK) {
+        IMAGE_LOGE("String_NewUTF8 key failed status :%{public}u", status);
+        return false;
+    }
+    status = env->String_NewUTF8(value.c_str(), value.length(), &ani_value);
+    if (status != ANI_OK) {
+        IMAGE_LOGE("String_NewUTF8 value failed status : %{public}u", status);
+        return false;
+    }
+    status = env->Object_CallMethod_Void(argumentObj, recordSetMethod, ani_key, ani_value);
+    if (status != ANI_OK) {
+        IMAGE_LOGE("Object_CallMethod_Void value failed status : %{public}u", status);
+        return false;
     }
     return true;
 }
@@ -553,7 +648,15 @@ static ani_object GetImageProperties([[maybe_unused]] ani_env* env, [[maybe_unus
     }
 
     vector<string> keyStrArray;
-    ParseArrayString(env, arrayObj, keyStrArray);
+    ANIIntanceHelper ih(env);
+    if (!ih.Init()) {
+        IMAGE_LOGE("[GetImageProperties] ih init fail");
+        return nullptr;
+    }
+    if (!ParseArrayString(env, arrayObj, keyStrArray, ih)) {
+        IMAGE_LOGE("[GetImageProperties] parse key array failed");
+        return nullptr;
+    }
 
     vector<pair<string, string>> kVStrArray;
     uint32_t errCode = SUCCESS;
@@ -572,27 +675,11 @@ static ani_object GetImageProperties([[maybe_unused]] ani_env* env, [[maybe_unus
     ani_method recordSetMethod = ImageAniUtils::GetRecordSetMethod(env, argumentObj);
     if (recordSetMethod == nullptr) {
         IMAGE_LOGE("[GetImageProperties] recordSetMethod nullptr");
+        return nullptr;
     }
 
-    ani_status status;
     for (auto iter = kVStrArray.begin(); iter != kVStrArray.end(); ++iter) {
-        string key = iter->first;
-        string value = iter->second;
-        ani_string ani_key;
-        ani_string ani_value;
-        status = env->String_NewUTF8(key.c_str(), key.length(), &ani_key);
-        if (status != ANI_OK) {
-            IMAGE_LOGE("String_NewUTF8 key failed status :%{public}u", status);
-            return nullptr;
-        }
-        status = env->String_NewUTF8(value.c_str(), value.length(), &ani_value);
-        if (status != ANI_OK) {
-            IMAGE_LOGE("String_NewUTF8 value failed status : %{public}u", status);
-            return nullptr;
-        }
-        status = env->Object_CallMethod_Void(argumentObj, recordSetMethod, ani_key, ani_value);
-        if (status != ANI_OK) {
-            IMAGE_LOGE("Object_CallMethod_Void value failed status : %{public}u", status);
+        if (!SetImagePropertyRecord(env, argumentObj, recordSetMethod, *iter)) {
             return nullptr;
         }
     }

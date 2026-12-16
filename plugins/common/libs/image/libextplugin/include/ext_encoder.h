@@ -56,6 +56,10 @@ namespace OHOS::Media {
 
 namespace OHOS {
 namespace ImagePlugin {
+// Defined in ext_encoder.cpp: collects the buffers that own one manual SurfaceBuffer_Reference so the
+// encode flow can release them once the encode is done, including on early returns.
+class SurfaceBufferRefCollector;
+
 class ExtEncoder : public AbsImageEncoder, public OHOS::MultimediaPlugin::PluginClassBase {
 public:
     ExtEncoder();
@@ -86,7 +90,7 @@ private:
     uint32_t DoHdrEncode(ExtWStream& wStream);
 #if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
     sptr<SurfaceBuffer> ConvertToSurfaceBuffer(Media::PixelMap* pixelmap);
-    sptr<SurfaceBuffer> ConvertPixelMapToDmaBuffer(std::shared_ptr<PixelMap> pixelmap);
+    sptr<SurfaceBuffer> ConvertPixelMapToDmaBuffer(std::shared_ptr<PixelMap> pixelmap, bool &ownedReference);
     uint32_t EncodeSdrImage(ExtWStream& outputStream);
     uint32_t EncodeDualVivid(ExtWStream& outputStream);
 
@@ -98,6 +102,7 @@ private:
     uint32_t EncodeEditScenePicture();
     void CheckJpegAuxiliaryTagName();
     uint32_t EncodeJpegPicture(SkWStream& skStream);
+    sk_sp<SkData> EncodeJpegOptionalDepthMap();
     uint32_t EncodeJpegPictureDualVividInner(SkWStream& skStream, std::shared_ptr<PixelMap>& mainPixelmap,
         std::shared_ptr<PixelMap>& gainmapPixelmap);
     uint32_t EncodeJpegPictureDualVivid(SkWStream& skStream);
@@ -148,23 +153,26 @@ private:
     GSError HwSetColorSpaceData(Media::PixelMap* pixelmap, sptr<SurfaceBuffer>& buffer);
     uint32_t AssembleSdrImageItem(sptr<SurfaceBuffer>& surfaceBuffer, SkImageInfo sdrInfo,
         std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
-    uint32_t AssembleHeifThumbnail(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
+    uint32_t AssembleHeifThumbnail(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
+        SurfaceBufferRefCollector& refCollector);
     uint32_t AssembleHeifHdrPicture(
         sptr<SurfaceBuffer>& mainSptr, bool sdrIsSRGB, std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
     uint32_t AssembleHeifAuxiliaryNoncodingMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
         AuxiliaryPictureType auxType);
     uint32_t AssembleHeifDepthOrLinearMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
-        AuxiliaryPictureType auxType);
-    uint32_t AssembleHeifUnrefocusMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
+        AuxiliaryPictureType auxType, SurfaceBufferRefCollector& refCollector);
+    uint32_t AssembleHeifUnrefocusMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
+        SurfaceBufferRefCollector& refCollector);
     uint32_t AssembleHeifUltraPhotoMap(AuxiliaryPictureType auxType,
-        std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
-    uint32_t AssembleHeifFragmentMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs);
+        std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs, SurfaceBufferRefCollector& refCollector);
+    uint32_t AssembleHeifFragmentMap(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
+        SurfaceBufferRefCollector& refCollector);
     uint32_t AssembleHeifAuxiliaryPicture(std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
         std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs,
-        std::vector<HDI::Codec::Image::V2_1::MetaItem>& inputMetas);
+        std::vector<HDI::Codec::Image::V2_1::MetaItem>& inputMetas, SurfaceBufferRefCollector& refCollector);
     void ProcessHeifAuxiliary(AuxiliaryPictureType type, std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
         std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs,
-        std::vector<HDI::Codec::Image::V2_1::MetaItem>& inputMetas);
+        std::vector<HDI::Codec::Image::V2_1::MetaItem>& inputMetas, SurfaceBufferRefCollector& refCollector);
     void TryInjectAuxiliaryXmp(AuxiliaryPictureType type, std::vector<HDI::Codec::Image::V2_1::ImageItem>& inputImgs,
         std::vector<HDI::Codec::Image::V2_1::MetaItem>& inputMetas,
         std::vector<HDI::Codec::Image::V2_1::ItemRef>& refs);

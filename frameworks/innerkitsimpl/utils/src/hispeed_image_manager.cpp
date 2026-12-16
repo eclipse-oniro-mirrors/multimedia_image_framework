@@ -27,6 +27,7 @@
 #include <string>
 #include "image_log.h"
 #include "image_func_timer.h"
+#include "image_utils.h"
 #include "pixel_map.h"
 #include "image/abs_image_encoder.h"
 #include "media_errors.h"
@@ -236,21 +237,22 @@ uint32_t HispeedImageManager::DoEncodeJpeg(
     void *skStream, OHOS::Media::PixelMap* pixelMap, uint8_t quality, SkImageInfo info)
 {
 #if !defined(CROSS_PLATFORM)
-    bool cond = pixelMap == nullptr;
-    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_ENCODE_FAILED, "pixelMap is nullptr");
-    cond = skStream == nullptr;
-    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_ENCODE_FAILED, "HispeedImageManager::DoEncodeJpeg: skStream is null");
+    CHECK_ERROR_RETURN_RET_LOG(pixelMap == nullptr, ERR_IMAGE_ENCODE_FAILED, "pixelMap is nullptr");
+    CHECK_ERROR_RETURN_RET_LOG(skStream == nullptr, ERR_IMAGE_ENCODE_FAILED,
+        "HispeedImageManager::DoEncodeJpeg: skStream is null");
 
     ImageFuncTimer imageFuncTimer("HispeedImageManager::%s:(%d, %d)", __func__,
         pixelMap->GetWidth(), pixelMap->GetHeight());
 
     uint8_t* srcData = static_cast<uint8_t*>(pixelMap->GetWritablePixels());
-    cond = srcData == nullptr;
-    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_ENCODE_FAILED, "cannot get writable pixels from pixelMap");
+    CHECK_ERROR_RETURN_RET_LOG(srcData == nullptr, ERR_IMAGE_ENCODE_FAILED, "cannot get writable pixels from pixelMap");
 
     ImageInfo imageInfo;
     YUVDataInfo yDataInfo;
     pixelMap->GetImageInfo(imageInfo);
+    if (pixelMap->GetAllocatorType() == AllocatorType::DMA_ALLOC) {
+        ImageUtils::UpdateYUVDataInfo(*pixelMap);
+    }
     pixelMap->GetImageYUVInfo(yDataInfo);
     if (imageInfo.pixelFormat != PixelFormat::NV12 && imageInfo.pixelFormat != PixelFormat::NV21) {
         IMAGE_LOGE("unsupported pixel format: %{public}d", imageInfo.pixelFormat);
@@ -258,8 +260,7 @@ uint32_t HispeedImageManager::DoEncodeJpeg(
     }
 
     YuvJpegEncoder encoder = InitJpegEncoder(quality);
-    cond = encoder == nullptr;
-    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_ENCODE_FAILED, "hispeed init jpeg encoder failed");
+    CHECK_ERROR_RETURN_RET_LOG(encoder == nullptr, ERR_IMAGE_ENCODE_FAILED, "hispeed init jpeg encoder failed");
     JpegEncoderAppendICC(encoder, info);
 
     auto writeDef = [](void *opaque, const void* buffer, size_t size) -> bool {
@@ -298,7 +299,7 @@ void HispeedImageManager::DestroyJpegEncoder(YuvJpegEncoder encoder)
 #endif
 }
 
-void HispeedImageManager::YuvConvertPara(
+bool HispeedImageManager::YuvConvertPara(
     const YUVDataInfo& yDInfo, SrcConvertParam& srcParam, DestConvertParam& destParam, DestConvertInfo& destInfo)
 {
 #if !defined(CROSS_PLATFORM)
@@ -311,11 +312,19 @@ void HispeedImageManager::YuvConvertPara(
         dstStride = static_cast<int>(destInfo.yStride);
         destParam.slice[0] = destInfo.buffer + destInfo.yOffset;
     } else {
-        dstStride = static_cast<int>(destParam.width * BYTES_PER_PIXEL_RGBA);
+        int64_t stride64 = static_cast<int64_t>(destParam.width) * static_cast<int64_t>(BYTES_PER_PIXEL_RGBA);
+        if (stride64 <= 0 || stride64 > static_cast<int64_t>(INT32_MAX)) {
+            IMAGE_LOGE("invalid dst stride, width:%{public}u", destParam.width);
+            return false;
+        }
+        dstStride = static_cast<int>(stride64);
         destParam.slice[0] = destInfo.buffer;
     }
     destParam.stride[0] = dstStride;
     destParam.yuvConvertCSDetails = destInfo.yuvConvertCSDetails;
+    return true;
+#else
+    return false;
 #endif
 }
 const int* HispeedImageManager::GetYuvCoeffFromDest(const DestConvertParam &destParam)
@@ -365,7 +374,10 @@ bool HispeedImageManager::P010ToARGB(const uint8_t* srcBuffer, const YUVDataInfo
     SrcConvertParam srcParam = {yDInfo.yWidth, yDInfo.yHeight};
     srcParam.buffer = srcBuffer;
     DestConvertParam destParam = {yDInfo.yWidth, yDInfo.yHeight};
-    YuvConvertPara(yDInfo, srcParam, destParam, destInfo);
+    if (!YuvConvertPara(yDInfo, srcParam, destParam, destInfo)) {
+        IMAGE_LOGE("hispeed image so yuv convert para failed");
+        return false;
+    }
     int ret = yuv10ToRgb8888Func_(reinterpret_cast<const uint16_t*>(srcParam.slice[0]),
         srcParam.stride[0],
         reinterpret_cast<const uint16_t*>(srcParam.slice[1]),
@@ -391,7 +403,10 @@ bool HispeedImageManager::P010ToAR30(const uint8_t* srcBuffer, const YUVDataInfo
     SrcConvertParam srcParam = {yDInfo.yWidth, yDInfo.yHeight};
     srcParam.buffer = srcBuffer;
     DestConvertParam destParam = {yDInfo.yWidth, yDInfo.yHeight};
-    YuvConvertPara(yDInfo, srcParam, destParam, destInfo);
+    if (!YuvConvertPara(yDInfo, srcParam, destParam, destInfo)) {
+        IMAGE_LOGE("hispeed image so yuv convert para failed");
+        return false;
+    }
     const int* yuvConstantGet = GetYuvCoeffFromDest(destParam);
     int ret = yuv10ToRgb10Func_(reinterpret_cast<const uint16_t*>(srcParam.slice[0]),
         srcParam.stride[0],

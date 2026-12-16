@@ -51,6 +51,9 @@ static const uint8_t NUM_2 = 2;
 static const uint8_t NUM_4 = 4;
 static const uint8_t RGBA_BIT_DEPTH = 4;
 static const int32_t DEGREES360 = 360;
+// YuvRotateConvert takes int32_t: converting a float at or above 2^31 is undefined, so such angles are
+// folded by one period before the conversion instead of being rejected.
+static const float DEGREES_INT32_LIMIT = 2147483648.0f;
 
 static SkImageInfo ToSkImageInfo(ImageInfo &info, sk_sp<SkColorSpace> colorSpace)
 {
@@ -86,13 +89,21 @@ static bool isSameColorSpace(const OHOS::ColorManager::ColorSpace &src,
 
 bool PixelYuvExt::resize(float xAxis, float yAxis)
 {
-    scale(xAxis, yAxis);
+    if (!IsYuvFormat()) {
+        return true;
+    }
+    uint32_t errCode = Scale(xAxis, yAxis, AntiAliasingOption::NONE);
+    CHECK_ERROR_RETURN_RET_LOG(errCode != SUCCESS, false, "%{public}s scale failed ret:%{public}u", __func__, errCode);
     return true;
 }
 
 bool PixelYuvExt::resize(int32_t dstW, int32_t dstH)
 {
-    scale(dstW, dstH);
+    if (!IsYuvFormat()) {
+        return true;
+    }
+    uint32_t errCode = Scale(dstW, dstH, AntiAliasingOption::NONE);
+    CHECK_ERROR_RETURN_RET_LOG(errCode != SUCCESS, false, "%{public}s scale failed ret:%{public}u", __func__, errCode);
     return true;
 }
 
@@ -108,7 +119,8 @@ bool PixelYuvExt::resizeForPicture(int32_t dstW, int32_t dstH)
     uint32_t pictureSize = static_cast<uint32_t>(rowSize * dstH);
     CHECK_ERROR_RETURN_RET_LOG(SkImageInfo::ByteSizeOverflowed(pictureSize), false,
         "%{public}s too large byteCount: %{public}llu", __func__, static_cast<unsigned long long>(pictureSize));
-    scale(dstW, dstH, AntiAliasingOption::NONE);
+    uint32_t errCode = Scale(dstW, dstH, AntiAliasingOption::NONE);
+    CHECK_ERROR_RETURN_RET_LOG(errCode != SUCCESS, false, "%{public}s scale failed ret:%{public}u", __func__, errCode);
     return true;
 }
 
@@ -290,6 +302,10 @@ uint32_t PixelYuvExt::Rotate(float degrees)
     if (degrees == 0) {
         return SUCCESS;
     }
+    if (!std::isfinite(degrees)) {
+        IMAGE_LOGE("Invalid rotate degrees: %{public}f", degrees);
+        return ERR_IMAGE_INVALID_PARAMETER;
+    }
     CHECK_ERROR_RETURN_RET(!IsYuvFormat(), ERR_IMAGE_DATA_UNSUPPORT);
 #if !defined(CROSS_PLATFORM)
     ImageUtils::UpdateYUVDataInfo(*this);
@@ -303,6 +319,10 @@ uint32_t PixelYuvExt::Rotate(float degrees)
         // for large negative values such as -1e20f.
         double reminder = std::fmod(static_cast<double>(-degrees), static_cast<double>(DEGREES360));
         degrees = (reminder == 0) ? 0.0f : static_cast<float>(DEGREES360 - reminder);
+    } else if (degrees >= DEGREES_INT32_LIMIT) {
+        // Positive angles below the limit keep their original truncated conversion result; only the
+        // out-of-int32 range is folded by period to avoid the undefined float to int32 conversion.
+        degrees = static_cast<float>(std::fmod(static_cast<double>(degrees), static_cast<double>(DEGREES360)));
     }
     OpenSourceLibyuv::RotationMode rotateNum = OpenSourceLibyuv::RotationMode::kRotate0;
     int32_t dstWidth = imageInfo_.size.width;

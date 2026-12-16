@@ -289,8 +289,9 @@ void PictureImpl::SetMetadataSync(MetadataType metadataType, weak::Metadata meta
     }
 
     MetadataImpl* metadataImpl = reinterpret_cast<MetadataImpl*>(metadata->GetImplPtr());
-    if (metadataImpl == nullptr) {
-        ImageTaiheUtils::ThrowExceptionError("Fail to unwrap MetadataImpl.");
+    if (metadataImpl == nullptr || !IsRegisteredMetadataImpl(metadataImpl)) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Failed to unwrap MetadataImpl");
+        IMAGE_LOGE("Failed to unwrap MetadataImpl");
         return;
     }
     std::shared_ptr<OHOS::Media::ImageMetadata> imageMetadata = metadataImpl->GetNativeMetadata();

@@ -27,14 +27,14 @@ extern "C" {
 #endif
 
 struct ImagePackerArgs {
-    napi_env inEnv;
-    ImagePackerNapi* inNapi;
+    napi_env inEnv = nullptr;
+    ImagePackerNapi* inNapi = nullptr;
     int32_t inNum0 = -1;
-    napi_value inVal;
-    ImagePacker_Opts* inOpts;
-    uint8_t* outData;
-    size_t* dataSize;
-    napi_value* outVal;
+    napi_value inVal = nullptr;
+    ImagePacker_Opts* inOpts = nullptr;
+    uint8_t* outData = nullptr;
+    size_t* dataSize = nullptr;
+    napi_value* outVal = nullptr;
 };
 
 enum {

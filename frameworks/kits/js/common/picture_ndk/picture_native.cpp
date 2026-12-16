@@ -497,6 +497,12 @@ Image_ErrorCode OH_AuxiliaryPictureNative_Create(uint8_t *data, size_t dataLengt
     if (data == nullptr || dataLength <= 0 || auxiliaryPicture == nullptr || size == nullptr) {
         return IMAGE_BAD_PARAMETER;
     }
+    // PixelMap::CreateForApi takes the buffer length as uint32_t: reject the values that would be truncated
+    // instead of silently creating a picture from a part of the buffer.
+    if (dataLength > static_cast<size_t>(UINT32_MAX)) {
+        IMAGE_LOGE("dataLength exceeds UINT32_MAX");
+        return IMAGE_BAD_PARAMETER;
+    }
 
     auto auxPicTypeInner = AuxTypeNativeToInner(type);
     if (!OHOS::Media::ImageUtils::IsAuxiliaryPictureTypeSupportedForPicture(auxPicTypeInner)) {
@@ -511,7 +517,9 @@ Image_ErrorCode OH_AuxiliaryPictureNative_Create(uint8_t *data, size_t dataLengt
     auto dataTmp = reinterpret_cast<uint32_t*>(data);
     auto dataLengthTmp = static_cast<uint32_t>(dataLength);
 
-    auto pixelMap = OHOS::Media::PixelMap::Create(dataTmp, dataLengthTmp, initializationOptions);
+    // Match the JS entry and OH_AuxiliaryPictureNative_CreateUsingAllocator: an undersized pixel buffer is
+    // expanded (zero padded) instead of rejected.
+    auto pixelMap = OHOS::Media::PixelMap::CreateForApi(dataTmp, dataLengthTmp, initializationOptions);
     std::shared_ptr<OHOS::Media::PixelMap> pixelMapPtr = std::move(pixelMap);
     if (!pixelMapPtr) {
         return IMAGE_BAD_PARAMETER;
@@ -539,6 +547,15 @@ void InitOptionsForAuxiliaryPicture(OHOS::Media::AuxiliaryPictureInfo info,
     initializationOptions.srcRowStride = info.rowStride;
 }
 
+static std::unique_ptr<OHOS::Media::PixelMap> CreateAuxiliaryPixelMapFromPixels(
+    uint8_t *data, uint32_t dataLength, const OHOS::Media::InitializationOptions &opt)
+{
+    auto dataTmp = reinterpret_cast<uint32_t*>(data);
+    auto dataLengthTmp = static_cast<uint32_t>(dataLength);
+    // Match the JS entry: an undersized pixel buffer is expanded (zero padded) instead of rejected.
+    return OHOS::Media::PixelMap::CreateForApi(dataTmp, dataLengthTmp, opt);
+}
+
 MIDK_EXPORT
 Image_ErrorCode OH_AuxiliaryPictureNative_CreateUsingAllocator(uint8_t *data, uint32_t dataLength,
     OH_AuxiliaryPictureInfo *info, IMAGE_ALLOCATOR_MODE allocator, OH_AuxiliaryPictureNative **auxiliaryPicture)
@@ -563,9 +580,11 @@ Image_ErrorCode OH_AuxiliaryPictureNative_CreateUsingAllocator(uint8_t *data, ui
         return IMAGE_SOURCE_UNSUPPORTED_ALLOCATOR_TYPE;
     }
 
+    // An undersized pixel buffer is expanded by PixelMap::CreateForApi, the same way the JS entry does, so
+    // only the overflow of the destination size is rejected here.
     uint64_t dstLength = static_cast<uint64_t>(tempInfo.size.height) * static_cast<uint64_t>(tempInfo.size.width) *
         static_cast<uint64_t>(OHOS::Media::ImageUtils::GetPixelBytes(tempInfo.pixelFormat));
-    if (dstLength > UINT32_MAX || dstLength > static_cast<uint64_t>(dataLength)) {
+    if (dstLength > UINT32_MAX) {
         return IMAGE_INVALID_PARAMETER;
     }
     
@@ -577,9 +596,7 @@ Image_ErrorCode OH_AuxiliaryPictureNative_CreateUsingAllocator(uint8_t *data, ui
         pixelMap = OHOS::Media::PixelMap::Create(opt);
     } else {
         IMAGE_LOGD("Create auxiliary picture using allocator");
-        auto dataTmp = reinterpret_cast<uint32_t*>(data);
-        auto dataLengthTmp = static_cast<uint32_t>(dataLength);
-        pixelMap = OHOS::Media::PixelMap::Create(dataTmp, dataLengthTmp, opt);
+        pixelMap = CreateAuxiliaryPixelMapFromPixels(data, dataLength, opt);
     }
 
     std::shared_ptr<OHOS::Media::PixelMap> pixelMapPtr = std::move(pixelMap);
@@ -1072,7 +1089,8 @@ Image_ErrorCode OH_PictureNative_ConvertPictureNativeFromNapi(napi_env env, napi
         return IMAGE_INVALID_PARAMETER;
     }
     OHOS::Media::PictureNapi *pictureNapiObj = nullptr;
-    napi_status status = napi_unwrap(env, pictureNapi, reinterpret_cast<void**>(&pictureNapiObj));
+    napi_status status = napi_unwrap_s(env, pictureNapi, &OHOS::Media::PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&pictureNapiObj));
     if (status != napi_ok || pictureNapiObj == nullptr) {
         return IMAGE_UNKNOWN_ERROR;
     }

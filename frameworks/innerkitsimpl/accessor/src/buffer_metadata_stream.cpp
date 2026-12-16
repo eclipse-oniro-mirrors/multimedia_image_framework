@@ -261,8 +261,11 @@ bool BufferMetadataStream::CopyFrom(MetadataStream &src)
         ssize_t estimatedSize = ((src.GetSize() + METADATA_STREAM_PAGE_SIZE - 1) / METADATA_STREAM_PAGE_SIZE) *
             METADATA_STREAM_PAGE_SIZE; // Ensure it is a multiple of 32k
         buffer_ = new (std::nothrow) byte[estimatedSize];
-        CHECK_ERROR_RETURN_RET_LOG(buffer_ == nullptr,
-            false, "BufferMetadataStream::CopyFrom failed, insufficient memory for buffer allocation");
+        if (buffer_ == nullptr) {
+            IMAGE_LOGE("BufferMetadataStream::CopyFrom failed, insufficient memory for buffer allocation");
+            HandleWriteFailure();
+            return false;
+        }
         capacity_ = estimatedSize;
     }
 
@@ -305,6 +308,11 @@ void BufferMetadataStream::HandleWriteFailure()
     if (memoryMode_ == Dynamic && buffer_ != originData_) {
         delete[] buffer_;
         buffer_ = nullptr;
+        capacity_ = 0;
+    }
+    if (buffer_ == nullptr) {
+        // Keep capacity_ consistent with the buffer, otherwise a later Write may pass the
+        // capacity check while the buffer is nullptr.
         capacity_ = 0;
     }
     bufferSize_ = 0;

@@ -224,7 +224,8 @@ static bool prepareNapiEnv(napi_env env, napi_callback_info info, struct NapiVal
         return false;
     }
     nVal->context = std::make_unique<PictureAsyncContext>();
-    nVal->status = napi_unwrap(env, nVal->thisVar, reinterpret_cast<void**>(&(nVal->context->nConstructor)));
+    nVal->status = napi_unwrap_s(env, nVal->thisVar, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&(nVal->context->nConstructor)));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(nVal->status, nVal->context->nConstructor), false,
         IMAGE_LOGE("Fail to unwrap context"));
     nVal->context->status = SUCCESS;
@@ -334,8 +335,8 @@ napi_value PictureNapi::Constructor(napi_env env, napi_callback_info info)
         if (pPictureNapi->nativePicture_ == nullptr) {
             IMAGE_LOGE("Failed to set nativePicture_ with null. Maybe a reentrancy error");
         }
-        status = napi_wrap(env, thisVar, reinterpret_cast<void *>(pPictureNapi.get()),
-                           PictureNapi::Destructor, nullptr, nullptr);
+        status = napi_wrap_s(env, thisVar, reinterpret_cast<void *>(pPictureNapi.get()),
+            PictureNapi::Destructor, nullptr, &PictureNapi::NAPI_TYPE_TAG, nullptr);
         if (status == napi_ok) {
             pPictureNapi.release();
             return thisVar;
@@ -467,7 +468,7 @@ napi_value PictureNapi::GetAuxiliaryPicture(napi_env env, napi_callback_info inf
     IMG_JS_ARGS(env, info, status, argCount, argValue, thisVar);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("fail to arg info"));
     PictureNapi* pictureNapi = nullptr;
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&pictureNapi));
+    status = napi_unwrap_s(env, thisVar, &PictureNapi::NAPI_TYPE_TAG, reinterpret_cast<void**>(&pictureNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, pictureNapi), result, IMAGE_LOGE("fail to unwrap PictureNapi"));
     status = napi_get_value_uint32(env, argValue[NUM_0], &auxiType);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("fail to get auxiliary picture Type"));
@@ -490,7 +491,8 @@ napi_value PictureNapi::GetAuxiliaryPicture(napi_env env, napi_callback_info inf
 std::shared_ptr<Picture> PictureNapi::GetPicture(napi_env env, napi_value picture)
 {
     PictureNapi *pictureNapi = nullptr;
-    napi_status status = napi_unwrap(env, picture, reinterpret_cast<void**>(&pictureNapi));
+    napi_status status = napi_unwrap_s(env, picture, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&pictureNapi));
     if (!IMG_IS_OK(status)) {
         IMAGE_LOGE("GetPicture napi unwrap failed");
         return nullptr;
@@ -515,7 +517,7 @@ napi_value PictureNapi::SetAuxiliaryPicture(napi_env env, napi_callback_info inf
     IMAGE_LOGD("SetAuxiliaryPictureSync IN");
     IMG_JS_ARGS(env, info, status, argCount, argValue, thisVar);
     PictureNapi* pictureNapi = nullptr;
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&pictureNapi));
+    status = napi_unwrap_s(env, thisVar, &PictureNapi::NAPI_TYPE_TAG, reinterpret_cast<void**>(&pictureNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, pictureNapi), result, IMAGE_LOGE("fail to unwrap PictureNapi"));
 
     status = napi_get_value_uint32(env, argValue[NUM_0], &auxiType);
@@ -946,7 +948,8 @@ napi_value PictureNapi::GetMainPixelmap(napi_env env, napi_callback_info info)
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(nVal.status), nVal.result, IMAGE_LOGE("Fail to arg info"));
 
     PictureNapi* pictureNapi = nullptr;
-    nVal.status = napi_unwrap(env, nVal.thisVar, reinterpret_cast<void**>(&pictureNapi));
+    nVal.status = napi_unwrap_s(env, nVal.thisVar, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&pictureNapi));
 
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(nVal.status, pictureNapi), nVal.result, IMAGE_LOGE("Fail to unwrap context"));
     
@@ -975,7 +978,7 @@ napi_value PictureNapi::SetMainPixelmap(napi_env env, napi_callback_info info)
         "Invalid args count", true), IMAGE_LOGE("Invalid args count %{public}zu", argCount));
 
     PictureNapi* pictureNapi = nullptr;
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&pictureNapi));
+    status = napi_unwrap_s(env, thisVar, &PictureNapi::NAPI_TYPE_TAG, reinterpret_cast<void**>(&pictureNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, pictureNapi), result, IMAGE_LOGE("Fail to unwrap context"));
 
     if (ParserImageType(env, argValue[NUM_0]) == ImageType::TYPE_PIXEL_MAP) {
@@ -1112,7 +1115,8 @@ napi_value PictureNapi::GetHdrComposedPixelMapNapi(napi_env env, napi_callback_i
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to napi_get_cb_info"));
 
     std::unique_ptr<PictureAsyncContext> asyncContext = std::make_unique<PictureAsyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->nConstructor));
+    status = napi_unwrap_s(env, thisVar, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->nConstructor));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->nConstructor), result,
                          IMAGE_LOGE("Fail to napi_unwrap context"));
     asyncContext->withOptions = withOptions;
@@ -1124,19 +1128,17 @@ napi_value PictureNapi::GetHdrComposedPixelMapNapi(napi_env env, napi_callback_i
     if (asyncContext->rPicture->GetMainPixel()->GetAllocatorType() != AllocatorType::DMA_ALLOC) {
         return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_OPERATION, "Unsupported operations");
     }
-    if (argCount == NUM_1) {
-        if (asyncContext->withOptions) {
-            if (ImageNapiUtils::getType(env, argValue[NUM_0]) == napi_object &&
-                !ParseHdrComposeOptions(env, argValue[NUM_0], asyncContext)) {
-                return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_OPERATION,
-                    "HdrComposeOptions mismatch");
-            }
-        } else {
-            status = napi_get_value_int32(env, argValue[NUM_0], &format);
-            IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
-                "Fail to get format"), IMAGE_LOGE("Fail to get format"));
-            asyncContext->hdrFormat = static_cast<PixelFormat>(format);
+    if (argCount == NUM_1 && asyncContext->withOptions) {
+        if (ImageNapiUtils::getType(env, argValue[NUM_0]) == napi_object &&
+            !ParseHdrComposeOptions(env, argValue[NUM_0], asyncContext)) {
+            return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_OPERATION,
+                "HdrComposeOptions mismatch");
         }
+    } else if (argCount == NUM_1) {
+        status = napi_get_value_int32(env, argValue[NUM_0], &format);
+        IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
+            "Fail to get format"), IMAGE_LOGE("Fail to get format"));
+        asyncContext->hdrFormat = static_cast<PixelFormat>(format);
     }
 
     napi_create_promise(env, &(asyncContext->deferred), &result);
@@ -1174,7 +1176,8 @@ napi_value PictureNapi::GetGainmapPixelmap(napi_env env, napi_callback_info info
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(nVal.status), nVal.result, IMAGE_LOGE("Parameter acquisition failed"));
 
     PictureNapi* pictureNapi = nullptr;
-    nVal.status = napi_unwrap(env, nVal.thisVar, reinterpret_cast<void**>(&pictureNapi));
+    nVal.status = napi_unwrap_s(env, nVal.thisVar, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&pictureNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(nVal.status, pictureNapi),
         nVal.result, IMAGE_LOGE("Failed to retrieve native pointer"));
 
@@ -1237,7 +1240,8 @@ napi_value PictureNapi::GetMetadata(napi_env env, napi_callback_info info)
     IMG_JS_ARGS(env, info, status, argCount, argValue, thisVar);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to get argment from info"));
     std::unique_ptr<PictureAsyncContext> asyncContext = std::make_unique<PictureAsyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->nConstructor));
+    status = napi_unwrap_s(env, thisVar, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->nConstructor));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->nConstructor),
         nullptr, IMAGE_LOGE("Fail to unwrap context"));
     asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
@@ -1298,7 +1302,8 @@ napi_value PictureNapi::SetMetadata(napi_env env, napi_callback_info info)
     IMG_JS_ARGS(env, info, status, argCount, argValue, thisVar);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to get argments from info"));
     std::unique_ptr<PictureAsyncContext> asyncContext = std::make_unique<PictureAsyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->nConstructor));
+    status = napi_unwrap_s(env, thisVar, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->nConstructor));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->nConstructor),
         nullptr, IMAGE_LOGE("Fail to unwrap context"));
     asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
@@ -1364,7 +1369,8 @@ napi_value PictureNapi::GetXMPMetadata(napi_env env, napi_callback_info info)
     IMG_JS_ARGS(env, info, status, argCount, nullptr, thisVar);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to get argments from info"));
     std::unique_ptr<PictureAsyncContext> asyncContext = std::make_unique<PictureAsyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->nConstructor));
+    status = napi_unwrap_s(env, thisVar, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->nConstructor));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->nConstructor),
         nullptr, IMAGE_LOGE("Fail to unwrap context"));
     asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
@@ -1410,7 +1416,8 @@ napi_value PictureNapi::SetXMPMetadata(napi_env env, napi_callback_info info)
     IMG_JS_ARGS(env, info, status, argCount, argValue, thisVar);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to get argments from info"));
     std::unique_ptr<PictureAsyncContext> asyncContext = std::make_unique<PictureAsyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->nConstructor));
+    status = napi_unwrap_s(env, thisVar, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->nConstructor));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->nConstructor),
         nullptr, IMAGE_LOGE("Fail to unwrap context"));
     asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
@@ -1463,7 +1470,8 @@ napi_value PictureNapi::HdrComposeToMainPixelmap(napi_env env, napi_callback_inf
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to get arguments from info"));
 
     std::unique_ptr<PictureAsyncContext> asyncContext = std::make_unique<PictureAsyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->nConstructor));
+    status = napi_unwrap_s(env, thisVar, &PictureNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->nConstructor));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->nConstructor),
         result, IMAGE_LOGE("Fail to unwrap context"));
     asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;

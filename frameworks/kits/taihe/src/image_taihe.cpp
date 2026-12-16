@@ -35,7 +35,9 @@ using namespace OHOS;
 
 namespace {
     constexpr int NUM0 = 0;
+#if defined(IMAGE_NAPI_TEST_MODE)
     const std::string MY_NAME = "ImageTaihe";
+#endif
     constexpr int32_t TEST_WIDTH = 8192;
     constexpr int32_t TEST_HEIGHT = 8;
     constexpr int32_t TEST_FORMAT = 12;
@@ -61,6 +63,7 @@ ImageImpl::ImageImpl(std::shared_ptr<OHOS::Media::NativeImage> nativeImage)
     nativeImage->SetId(id);
     nativeImage_ = sNativeImageHolder_.get(id);
     if (nativeImage_ == nullptr) {
+#if defined(IMAGE_NAPI_TEST_MODE)
         if (MY_NAME.compare(id.c_str()) == 0) {
             isTestImage_ = true;
         } else {
@@ -68,6 +71,11 @@ ImageImpl::ImageImpl(std::shared_ptr<OHOS::Media::NativeImage> nativeImage)
             ImageTaiheUtils::ThrowExceptionError("Failed to get native image");
             return;
         }
+#else
+        IMAGE_LOGE("Failed to get native image");
+        ImageTaiheUtils::ThrowExceptionError("Failed to get native image");
+        return;
+#endif
     }
 }
 
@@ -476,6 +484,10 @@ NullableHdrMetadataValue ImageImpl::GetMetadata(HdrMetadataKey key)
     bool success = false;
     HdrMetadataValue metadataValue = HdrMetadataValue::make_hdrMetadataType(HdrMetadataType::key_t::NONE);
     sptr<SurfaceBuffer> surfaceBuffer = nativeImage_->GetBuffer();
+    if (surfaceBuffer == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_INVALID_PARAMETER, "Native image buffer is nullptr");
+        return NullableHdrMetadataValue::make_type_null();
+    }
     switch (key.get_key()) {
         case HdrMetadataKey::key_t::HDR_METADATA_TYPE:
             success = GetMetadataType(surfaceBuffer, metadataValue);

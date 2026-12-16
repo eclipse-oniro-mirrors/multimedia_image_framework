@@ -1673,6 +1673,9 @@ std::string ImageUtils::GetPixelMapName(PixelMap* pixelMap)
 #else
     std::string yuvInfoStr = "";
     if (pixelMap->GetPixelFormat() == PixelFormat::NV12 || pixelMap->GetPixelFormat() == PixelFormat::NV21) {
+        if (pixelMap->GetAllocatorType() == AllocatorType::DMA_ALLOC) {
+            UpdateYUVDataInfo(*pixelMap);
+        }
         YUVDataInfo yuvInfo;
         pixelMap->GetImageYUVInfo(yuvInfo);
         yuvInfoStr += "_yWidth" + std::to_string(yuvInfo.yWidth) +

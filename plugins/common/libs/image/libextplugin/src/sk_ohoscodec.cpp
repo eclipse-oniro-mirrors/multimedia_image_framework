@@ -337,6 +337,7 @@ SkCodec::Result SkOHOSCodec::getOHOSPixels(const SkImageInfo& requestInfo,
     if (!requestPixels) {
         return SkCodec::kInvalidParameters;
     }
+    CHECK_ERROR_RETURN_RET(requestInfo.width() < 1 || requestInfo.height() < 1, SkCodec::kInvalidParameters);
     CHECK_ERROR_RETURN_RET(requestRowBytes < requestInfo.minRowBytes(), SkCodec::kInvalidParameters);
 
     OHOSOptions defaultOptions;
@@ -548,6 +549,8 @@ SkCodec::Result SkOHOSSampledCodec::sampledDecode(const SkImageInfo& info, void*
 {
     SkASSERT(options.fSampleSize > 1);
 
+    CHECK_ERROR_RETURN_RET(info.width() < 1 || info.height() < 1, SkCodec::kInvalidParameters);
+
     int sampleSize = options.fSampleSize;
     int nativeSampleSize;
     SkISize ohosNativeSize = this->accountForNativeScaling(&sampleSize, &nativeSampleSize);
@@ -573,6 +576,8 @@ SkCodec::Result SkOHOSSampledCodec::sampledDecode(const SkImageInfo& info, void*
         subset.setXYWH(subsetX, 0, ohosSubsetWidth, ohosNativeSize.height());
     }
 
+    CHECK_ERROR_RETURN_RET(ohosSubsetWidth < info.width() || ohosSubsetHeight < info.height(),
+        SkCodec::kInvalidScale);
     const int ohosSampleX = ohosSubsetWidth / info.width();
     const int ohosSampleY = ohosSubsetHeight / info.height();
 

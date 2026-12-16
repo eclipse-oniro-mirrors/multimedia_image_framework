@@ -67,6 +67,7 @@ ImageReceiverNapi::ImageReceiverNapi():env_(nullptr)
 
 ImageReceiverNapi::~ImageReceiverNapi()
 {
+    magic_ = 0;
     release();
 }
 
@@ -324,7 +325,12 @@ bool GetNativeImageReceiver(void *imageReceiverNapi, std::shared_ptr<ImageReceiv
         IMAGE_LOGE("%{public}s imageReceiverNapi is nullptr", __func__);
         return false;
     }
-    imageReceiver = reinterpret_cast<ImageReceiverNapi*>(imageReceiverNapi)->GetNativeImageReceiver();
+    auto *receiverNapi = reinterpret_cast<ImageReceiverNapi*>(imageReceiverNapi);
+    if (!receiverNapi->IsValidInstance()) {
+        IMAGE_LOGE("%{public}s imageReceiverNapi is not a valid ImageReceiverNapi instance", __func__);
+        return false;
+    }
+    imageReceiver = receiverNapi->GetNativeImageReceiver();
     return true;
 }
 }
@@ -451,7 +457,9 @@ static bool PrepareNoArg(ImageReceiverCommonArgs &args, struct ImageReceiverInne
     return true;
 }
 
-static void JSCommonProcessSendEvent(ImageReceiverCommonArgs &args, napi_status status,
+static void FailedCallbackRoutine(napi_env env, Context &context, uint32_t errCode);
+
+static bool JSCommonProcessSendEvent(ImageReceiverCommonArgs &args, napi_status status,
                                      ImageReceiverAsyncContext* context, napi_event_priority prio)
 {
     auto task = [args, status, context]() {
@@ -459,7 +467,9 @@ static void JSCommonProcessSendEvent(ImageReceiverCommonArgs &args, napi_status 
     };
     if (napi_status::napi_ok != napi_send_event(args.env, task, prio, args.taskName)) {
         IMAGE_LOGE("JSCommonProcessSendEvent: failed to SendEvent!");
+        return false;
     }
+    return true;
 }
 
 napi_value ImageReceiverNapi::JSCommonProcess(ImageReceiverCommonArgs &args)
@@ -504,8 +514,14 @@ napi_value ImageReceiverNapi::JSCommonProcess(ImageReceiverCommonArgs &args)
         if (args.asyncLater) {
             args.nonAsyncBack(args, ic);
         } else {
-            JSCommonProcessSendEvent(args, ic.status, ic.context.get(), napi_eprio_high);
-            ic.context.release();
+            if (JSCommonProcessSendEvent(args, ic.status, ic.context.get(), napi_eprio_high)) {
+                ic.context.release();
+            } else {
+                // SendEvent failed, the callback will never run: settle the promise/callback here and
+                // free the context, otherwise callbackRef/deferred leak and the promise never settles.
+                auto *context = ic.context.release();
+                FailedCallbackRoutine(args.env, context, ERR_IMAGE_INIT_ABNORMAL);
+            }
         }
     } else {
         args.nonAsyncBack(args, ic);

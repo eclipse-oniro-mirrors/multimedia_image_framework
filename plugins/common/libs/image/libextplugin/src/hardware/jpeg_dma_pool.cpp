@@ -86,6 +86,8 @@ bool DmaPool::Init(sptr<ICodecImage> hwDecoder)
                                   MAP_SHARED, bufferHandle_->fd, 0);
     if (bufferHandle_->virAddr == MAP_FAILED) {
         JPEG_HW_LOGE("failed to map dma pool");
+        // tempPool owns the handle and is destroyed on return, do not leave a dangling member behind.
+        bufferHandle_ = nullptr;
         return false;
     }
     if (lifeManageThread_.joinable()) {
@@ -127,7 +129,9 @@ bool DmaPool::CopySrcToDmaPool(ImagePlugin::InputDataStream* srcStream, PureStre
 
 bool DmaPool::PackingBufferHandle(DmaBufferInfo bufferInfo, CodecImageBuffer& inBuffer)
 {
-    BufferHandle* curHandle = new (std::nothrow) BufferHandle;
+    // Zero initialize the handle: the POD fields that are not set below (format, usage, virAddr, key,
+    // phyAddr ...) would otherwise keep random heap values and be handed over to the HDI.
+    BufferHandle* curHandle = new (std::nothrow) BufferHandle{};
     if (curHandle == nullptr) {
         JPEG_HW_LOGE("failed to new bufferHandle!");
         return false;

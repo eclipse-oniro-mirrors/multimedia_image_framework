@@ -2410,7 +2410,7 @@ napi_value ImageSourceNapi::GetImageInfoSync(napi_env env, napi_callback_info in
     IMAGE_LOGD("GetImageInfoSync argCount is [%{public}zu]", argCount);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), nullptr, IMAGE_LOGE("fail to napi_get_cb_info"));
 
-    std::unique_ptr<ImageSourceNapi> imageSourceNapi = nullptr;
+    ImageSourceNapi *imageSourceNapi = nullptr;
     status = napi_unwrap_s(env, thisVar, &ImageSourceNapi::NAPI_TYPE_TAG, reinterpret_cast<void**>(&imageSourceNapi));
 
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, imageSourceNapi),
@@ -2431,7 +2431,6 @@ napi_value ImageSourceNapi::GetImageInfoSync(napi_env env, napi_callback_info in
     } else {
         IMAGE_LOGE("native imageSourceNapi is nullptr!");
     }
-    imageSourceNapi.release();
     IMAGE_LOGD("[ImageSourceNapi]GetImageInfoSync OUT");
     return result;
 }
@@ -4237,7 +4236,8 @@ static std::unique_ptr<ImageSourceAsyncContext> UnwrapContextForReadImageMetadat
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), nullptr, IMAGE_LOGE("fail to napi_get_cb_info"));
 
     std::unique_ptr<ImageSourceAsyncContext> context = std::make_unique<ImageSourceAsyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&context->constructor_));
+    status = napi_unwrap_s(env, thisVar, &ImageSourceNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&context->constructor_));
 
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, context->constructor_),
         nullptr, IMAGE_LOGE("fail to unwrap context"));
@@ -4532,7 +4532,7 @@ napi_value ImageSourceNapi::GetImagePropertySync(napi_env env, napi_callback_inf
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), nullptr, IMAGE_LOGE("fail to napi_get_sync_info"));
 
     // get imageSourceNapi and check nativeImgSrc
-    std::unique_ptr<ImageSourceNapi> imageSourceNapi = nullptr;
+    ImageSourceNapi *imageSourceNapi = nullptr;
     status = napi_unwrap_s(env, thisVar, &ImageSourceNapi::NAPI_TYPE_TAG, reinterpret_cast<void**>(&imageSourceNapi));
 
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, imageSourceNapi),
@@ -4548,7 +4548,6 @@ napi_value ImageSourceNapi::GetImagePropertySync(napi_env env, napi_callback_inf
         napi_get_undefined(env, &result);
 
         uint32_t ret = imageSourceNapi->nativeImgSrc->GetImagePropertyStringBySync(NUM_0, key, value);
-        imageSourceNapi.release();
         if (ret == SUCCESS) {
             napi_create_string_utf8(env, value.c_str(), value.length(), &result);
             return result;
@@ -4756,6 +4755,13 @@ napi_value ImageSourceNapi::Release(napi_env env, napi_callback_info info)
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("fail to napi_get_cb_info"));
 
     std::unique_ptr<ImageSourceAsyncContext> asyncContext = std::make_unique<ImageSourceAsyncContext>();
+    ImageSourceNapi *typeCheckedObj = nullptr;
+    status = napi_unwrap_s(env, thisVar, &ImageSourceNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&typeCheckedObj));
+
+    IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, typeCheckedObj), result,
+        IMAGE_LOGE("fail to unwrap context"));
+
     status = napi_remove_wrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->constructor_));
 
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->constructor_), result,
@@ -4772,6 +4778,10 @@ napi_value ImageSourceNapi::Release(napi_env env, napi_callback_info info)
 
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "Release", ReleaseExec, ReleaseComplete, asyncContext,
         asyncContext->work);
+    if (!IMG_IS_OK(status)) {
+        IMAGE_LOGE("fail to create async work");
+        NAPI_CHECK_AND_DELETE_REF(env, asyncContext->callbackRef);
+    }
     IMAGE_LOGD("Release exit");
     return result;
 }
@@ -5675,7 +5685,8 @@ napi_value ImageSourceNapi::CreateThumbnail(napi_env env, napi_callback_info inf
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), nullptr, IMAGE_LOGE("fail to napi_get_cb_info"));
 
     std::unique_ptr<ImageSourceAsyncContext> asyncContext = std::make_unique<ImageSourceAsyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->constructor_));
+    status = napi_unwrap_s(env, thisVar, &ImageSourceNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->constructor_));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->constructor_),
         nullptr, IMAGE_LOGE("fail to unwrap context"));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->constructor_->nativeImgSrc),
@@ -5718,7 +5729,8 @@ napi_value ImageSourceNapi::CreateThumbnailSync(napi_env env, napi_callback_info
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, thisVar), nullptr, IMAGE_LOGE("fail to get thisVar"));
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), nullptr, IMAGE_LOGE("fail to napi_get_cb_info"));
     std::unique_ptr<ImageSourceSyncContext> syncContext = std::make_unique<ImageSourceSyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&syncContext->constructor_));
+    status = napi_unwrap_s(env, thisVar, &ImageSourceNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&syncContext->constructor_));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, syncContext->constructor_),
         nullptr, IMAGE_LOGE("fail to unwrap context"));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, syncContext->constructor_->nativeImgSrc),
@@ -5829,7 +5841,8 @@ napi_value ImageSourceNapi::CreateImageRawData(napi_env env, napi_callback_info 
     IMG_JS_NO_ARGS(env, info, status, thisVar);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), nullptr, IMAGE_LOGE("fail to napi_get_cb_info"));
     std::unique_ptr<ImageSourceAsyncContext> asyncContext = std::make_unique<ImageSourceAsyncContext>();
-    status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->constructor_));
+    status = napi_unwrap_s(env, thisVar, &ImageSourceNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->constructor_));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->constructor_),
         nullptr, IMAGE_LOGE("fail to unwrap asyncContext"));
 

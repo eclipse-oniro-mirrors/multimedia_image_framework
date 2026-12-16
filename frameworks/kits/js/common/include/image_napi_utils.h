@@ -82,6 +82,9 @@ do \
         (status) = napi_queue_async_work((env), (work)); \
         if ((status) == napi_ok) { \
             (aContext).release(); \
+        } else if ((work) != nullptr) { \
+            napi_delete_async_work((env), (work)); \
+            (work) = nullptr; \
         } \
     } \
 } while (0)
@@ -97,6 +100,9 @@ do \
         (status) = napi_queue_async_work_with_qos((env), (work), (qos)); \
         if ((status) == napi_ok) { \
             (aContext).release(); \
+        } else if ((work) != nullptr) { \
+            napi_delete_async_work((env), (work)); \
+            (work) = nullptr; \
         } \
     } \
 } while (0)

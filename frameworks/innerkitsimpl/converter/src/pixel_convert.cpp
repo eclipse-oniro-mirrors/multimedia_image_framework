@@ -1505,6 +1505,7 @@ static int32_t ConvertFromP010(const void *srcPixels, const int32_t srcLength, c
     CHECK_ERROR_RETURN_RET(!cond, CONVERT_ERROR);
 
     int32_t srcP010Length = PixelMap::GetAllocatedByteCount(copySrcInfo);
+    CHECK_ERROR_RETURN_RET_LOG(srcP010Length <= 0, CONVERT_ERROR, "[PixelMap]Convert: Get srcP010Length failed!");
     std::unique_ptr<uint8_t[]> srcP010Buffer = std::make_unique<uint8_t[]>(srcP010Length);
     CHECK_ERROR_RETURN_RET_LOG(srcP010Buffer == nullptr, CONVERT_ERROR, "[PixelMap]Convert: alloc memory failed!");
 
@@ -1643,6 +1644,7 @@ static int32_t ConvertToP010(const BufferInfo &src, BufferInfo &dst)
             ImageUtils::GetAlignedNumber(copySrcInfo.size.height, EVEN_ALIGNMENT);
         CHECK_ERROR_RETURN_RET(!cond, CONVERT_ERROR);
         int32_t copySrcLength = PixelMap::GetAllocatedByteCount(copySrcInfo);
+        CHECK_ERROR_RETURN_RET_LOG(copySrcLength <= 0, CONVERT_ERROR, "[PixelMap]Convert: Get copySrcLength failed!");
         std::unique_ptr<uint8_t[]> copySrcBuffer = std::make_unique<uint8_t[]>(copySrcLength);
         cond = copySrcBuffer == nullptr || EOK != memcpy_s(copySrcBuffer.get(), copySrcLength, srcPixels, srcLength);
         CHECK_ERROR_RETURN_RET_LOG(cond, CONVERT_ERROR, "alloc memory or memcpy_s failed!");

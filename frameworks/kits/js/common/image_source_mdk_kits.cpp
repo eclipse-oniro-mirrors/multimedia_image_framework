@@ -164,6 +164,10 @@ static int32_t ImageSourceCreateNapi(napi_env env, napi_value* res,
     std::shared_ptr<ImageSource> imageSource,
     std::shared_ptr<IncrementalPixelMap> incrementalPixelMap, ImageResource* resource)
 {
+    if (res == nullptr) {
+        IMAGE_LOGE("ImageSourceCreateNapi res is nullptr");
+        return IMAGE_RESULT_BAD_PARAMETER;
+    }
     if (ImageSourceNapi::CreateImageSourceNapi(env, res) != SUCCESS) {
         IMAGE_LOGE("ImageSourceCreateNapi napi create failed");
         return IMAGE_RESULT_BAD_PARAMETER;
@@ -466,7 +470,7 @@ static int32_t ImageSourceNapiUnwrap(struct ImageSourceArgs* args)
 static int32_t ImageSourceNapiCreatePixelmap(struct ImageSourceArgs* args)
 {
     auto native = GetNativeImageSource(args);
-    if (native == nullptr || args->inEnv == nullptr) {
+    if (native == nullptr || args->inEnv == nullptr || args->outVal == nullptr) {
         IMAGE_LOGE("ImageSourceNapiCreatePixelmap args or napi is nullptr");
         return IMAGE_RESULT_BAD_PARAMETER;
     }
@@ -506,7 +510,7 @@ static int32_t ImageSourceNapiCreatePixelmap(struct ImageSourceArgs* args)
 static int32_t ImageSourceNapiCreatePixelmapList(struct ImageSourceArgs* args)
 {
     auto native = GetNativeImageSource(args);
-    if (native == nullptr || args->inEnv == nullptr) {
+    if (native == nullptr || args->inEnv == nullptr || args->outVal == nullptr) {
         IMAGE_LOGE("ImageSourceNapiCreatePixelmapList args or napi is nullptr");
         return IMAGE_RESULT_BAD_PARAMETER;
     }
@@ -522,11 +526,23 @@ static int32_t ImageSourceNapiCreatePixelmapList(struct ImageSourceArgs* args)
         IMAGE_LOGE("ImageSourceNapiCreatePixelmapList CreatePixelMapList failed");
         return IMAGE_RESULT_BAD_PARAMETER;
     }
-    napi_create_array(args->inEnv, args->outVal);
+    napi_status status = napi_create_array(args->inEnv, args->outVal);
+    if (status != napi_ok || *(args->outVal) == nullptr) {
+        IMAGE_LOGE("ImageSourceNapiCreatePixelmapList create array failed");
+        return IMAGE_RESULT_BAD_PARAMETER;
+    }
     size_t i = DEFAULT_INDEX;
     for (auto &item : *pixelMapList) {
         auto napiPixelMap = PixelMapNapi::CreatePixelMap(args->inEnv, std::move(item));
-        napi_set_element(args->inEnv, *(args->outVal), i, napiPixelMap);
+        napi_valuetype pixelMapType = napi_undefined;
+        if (napiPixelMap == nullptr ||
+            napi_typeof(args->inEnv, napiPixelMap, &pixelMapType) != napi_ok ||
+            pixelMapType == napi_undefined ||
+            napi_set_element(args->inEnv, *(args->outVal), i, napiPixelMap) != napi_ok) {
+            IMAGE_LOGE("ImageSourceNapiCreatePixelmapList set element %{public}zu failed", i);
+            *(args->outVal) = nullptr;
+            return IMAGE_RESULT_BAD_PARAMETER;
+        }
         i++;
     }
     IMAGE_LOGD("ImageSourceNapiCreatePixelmapList Success");

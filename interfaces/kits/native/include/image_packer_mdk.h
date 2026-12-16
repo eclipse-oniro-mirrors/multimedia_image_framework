@@ -162,6 +162,8 @@ int32_t OH_ImagePacker_PackToFile(ImagePacker_Native* native, napi_value source,
  * Note: This API is not used to release a JavaScript native API <b>ImagePacker</b> object.
  * It is used to release the object {@link ImagePacker_Native} at the native layer
  * parsed by calling {@link OH_ImagePacker_InitNative}.
+ * Note: This API must be called exactly once for each handle returned by {@link OH_ImagePacker_InitNative}.
+ * The pointer must not be used after it is released.
  *
  * @param native Indicates the pointer to an {@link ImagePacker_Native} object at the native layer.
  * @return Returns {@link IRNdkErrCode} IMAGE_RESULT_SUCCESS - if the operation is successful.

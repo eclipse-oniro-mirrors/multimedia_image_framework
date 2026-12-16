@@ -61,8 +61,11 @@ struct RawFileDescriptorInfo {
 
 struct ImageSourceAsyncContext {
     napi_env env;
-    napi_async_work work;
-    napi_deferred deferred;
+    // Both handles are filled in later (async work by the macro, deferred by napi_create_promise), so they
+    // must start as nullptr: the failure path below checks them before releasing, and an uninitialised
+    // handle would be passed to napi_delete_async_work / napi_reject_deferred.
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
     napi_ref callbackRef = nullptr;
     SendableImageSourceNapi *constructor_;
     uint32_t status;
@@ -634,7 +637,7 @@ static std::unique_ptr<ImageSource> CreateNativeImageSource(napi_env env, napi_v
         imageSource = ImageSource::CreateImageSource(context->fdIndex, opts, errorCode);
     } else if (isRawFileDescriptor(env, argValue, context)) {
         IMAGE_LOGE(
-            "CreateImageSource RawFileDescriptor fd: %{public}d, offset: %{public}d, length: %{public}d",
+            "CreateImageSource RawFileDescriptor fd: %{private}d, offset: %{public}d, length: %{public}d",
             context->rawFileInfo.fd, context->rawFileInfo.offset, context->rawFileInfo.length);
         int32_t offset = context->rawFileInfo.offset;
         int32_t length = context->rawFileInfo.length;
@@ -666,6 +669,50 @@ static std::unique_ptr<ImageSource> CreateNativeImageSource(napi_env env, napi_v
     return imageSource;
 }
 
+static bool ParseCreatePixelMapArgs(napi_env env, napi_value *argValue, const size_t argCount,
+    const int32_t refCount, ImageSourceAsyncContext *asyncContext)
+{
+    if (argCount == NUM_0) {
+        IMAGE_LOGD("CreatePixelMap with no arg");
+        return true;
+    }
+    if (argCount != NUM_1 && argCount != NUM_2) {
+        IMAGE_LOGE("argCount mismatch");
+        return false;
+    }
+    if (ImageNapiUtils::getType(env, argValue[NUM_0]) == napi_object) {
+        if (!ParseDecodeOptions(env, argValue[NUM_0], &(asyncContext->decodeOpts),
+                                &(asyncContext->index), asyncContext->errMsg)) {
+            IMAGE_LOGE("DecodeOptions mismatch");
+        }
+    }
+    if (ImageNapiUtils::getType(env, argValue[argCount - 1]) == napi_function) {
+        napi_create_reference(env, argValue[argCount - 1], refCount, &asyncContext->callbackRef);
+    }
+    return true;
+}
+
+static void ReleaseAsyncContextOnFailure(napi_env env, ImageSourceAsyncContext *asyncContext)
+{
+    // The async work was never queued, so the complete callback will not run: release the created
+    // work handle, settle the promise and drop the callback reference here, otherwise the work
+    // handle leaks and the promise never settles.
+    if (asyncContext->work != nullptr) {
+        napi_delete_async_work(env, asyncContext->work);
+        asyncContext->work = nullptr;
+    }
+    if (asyncContext->deferred != nullptr) {
+        napi_value errorValue = nullptr;
+        if (napi_get_undefined(env, &errorValue) != napi_ok || errorValue == nullptr) {
+            IMAGE_LOGE("fail to create undefined value, deferred will not be settled");
+        } else if (napi_reject_deferred(env, asyncContext->deferred, errorValue) != napi_ok) {
+            IMAGE_LOGE("fail to reject deferred");
+        }
+        asyncContext->deferred = nullptr;
+    }
+    NAPI_CHECK_AND_DELETE_REF(env, asyncContext->callbackRef);
+}
+
 napi_value SendableImageSourceNapi::CreatePixelMap(napi_env env, napi_callback_info info)
 {
     napi_value result = nullptr;
@@ -692,20 +739,7 @@ napi_value SendableImageSourceNapi::CreatePixelMap(napi_env env, napi_callback_i
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rImageSource),
         nullptr, IMAGE_LOGE("empty native rImageSource"));
 
-    if (argCount == NUM_0) {
-        IMAGE_LOGD("CreatePixelMap with no arg");
-    } else if (argCount == NUM_1 || argCount == NUM_2) {
-        if (ImageNapiUtils::getType(env, argValue[NUM_0]) == napi_object) {
-            if (!ParseDecodeOptions(env, argValue[NUM_0], &(asyncContext->decodeOpts),
-                                    &(asyncContext->index), asyncContext->errMsg)) {
-                IMAGE_LOGE("DecodeOptions mismatch");
-            }
-        }
-        if (ImageNapiUtils::getType(env, argValue[argCount - 1]) == napi_function) {
-            napi_create_reference(env, argValue[argCount - 1], refCount, &asyncContext->callbackRef);
-        }
-    } else {
-        IMAGE_LOGE("argCount mismatch");
+    if (!ParseCreatePixelMapArgs(env, argValue, argCount, refCount, asyncContext.get())) {
         return result;
     }
     if (asyncContext->callbackRef == nullptr) {
@@ -718,8 +752,11 @@ napi_value SendableImageSourceNapi::CreatePixelMap(napi_env env, napi_callback_i
     IMG_CREATE_CREATE_ASYNC_WORK_WITH_QOS(env, status, "CreatePixelMap", CreatePixelMapExecute,
         CreatePixelMapComplete, asyncContext, asyncContext->work, napi_qos_user_initiated);
 
-    IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
-        nullptr, IMAGE_LOGE("fail to create async work"));
+    if (!IMG_IS_OK(status)) {
+        IMAGE_LOGE("fail to create async work");
+        ReleaseAsyncContextOnFailure(env, asyncContext.get());
+        return nullptr;
+    }
     return result;
 }
 
@@ -892,6 +929,11 @@ napi_value SendableImageSourceNapi::Constructor(napi_env env, napi_callback_info
 
 void SendableImageSourceNapi::Destructor(napi_env env, void *nativeObject, void *finalize)
 {
+    // RISK (not fixed in this change): this finalize callback only clears nativeImgSrc and does not delete
+    // the wrapped SendableImageSourceNapi object. napi_remove_wrap synchronously triggers finalize, so the
+    // GC path leaks the native object, while ReleaseSendEvent below deletes the same object manually.
+    // The two paths must be changed together; the exact finalize semantics depend on arkui_napi
+    // (not available in this workspace, not verified locally), so only the risk is recorded here.
     reinterpret_cast<SendableImageSourceNapi *>(nativeObject)->nativeImgSrc = nullptr;
     IMAGE_LOGD("ImageSourceNapi::Destructor");
 }
@@ -899,6 +941,10 @@ void SendableImageSourceNapi::Destructor(napi_env env, void *nativeObject, void 
 static bool ReleaseSendEvent(napi_env env, ImageSourceAsyncContext* context,
                              napi_event_priority prio, const char* taskName)
 {
+    // RISK (not fixed in this change): this manually deletes context->constructor_, while
+    // SendableImageSourceNapi::Destructor above does not delete the object when finalize is triggered by
+    // napi_remove_wrap. Both sites must be modified as a pair, and the behavior depends on arkui_napi
+    // engine semantics (not available in this workspace, not verified locally).
     auto task = [env, context]() {
         napi_value result = nullptr;
         napi_get_undefined(env, &result);

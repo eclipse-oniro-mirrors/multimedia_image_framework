@@ -207,12 +207,17 @@ napi_value ImageNapi::Constructor(napi_env env, napi_callback_info info)
     napi->native_ = sNativeImageHolder_.get(id);
     napi->isTestImage_ = false;
     if (napi->native_ == nullptr) {
+#if defined(IMAGE_NAPI_TEST_MODE)
         if (MY_NAME.compare(id.c_str()) == 0) {
             napi->isTestImage_ = true;
         } else {
             IMAGE_ERR("Failed to get native image");
             return undefineVar;
         }
+#else
+        IMAGE_ERR("Failed to get native image");
+        return undefineVar;
+#endif
     }
     status = napi_wrap_s(env, thisVar,
         reinterpret_cast<void *>(napi.get()), ImageNapi::Destructor, nullptr, &ImageNapi::NAPI_TYPE_TAG, nullptr);
@@ -237,7 +242,7 @@ napi_value ImageNapi::Create(napi_env env)
 {
     napi_value constructor = nullptr;
     napi_value result = nullptr;
-    napi_value argv[NUM1];
+    napi_value argv[NUM1] = {nullptr};
 
     IMAGE_FUNCTION_IN();
     if (env == nullptr) {
@@ -247,6 +252,7 @@ napi_value ImageNapi::Create(napi_env env)
     if (napi_get_reference_value(env, sConstructor_, &constructor) == napi_ok && constructor != nullptr) {
         if (napi_create_string_utf8(env, MY_NAME.c_str(), NAPI_AUTO_LENGTH, &(argv[NUM0])) != napi_ok) {
             IMAGE_ERR("Create native image id Failed");
+            return nullptr;
         }
         if (napi_new_instance(env, constructor, NUM1, argv, &result) != napi_ok) {
             IMAGE_ERR("New instance could not be obtained");
@@ -259,7 +265,7 @@ napi_value ImageNapi::Create(napi_env env, std::shared_ptr<NativeImage> nativeIm
 {
     napi_value constructor = nullptr;
     napi_value result = nullptr;
-    napi_value argv[NUM1];
+    napi_value argv[NUM1] = {nullptr};
 
     IMAGE_FUNCTION_IN();
     if (env == nullptr || nativeImage == nullptr) {
@@ -271,6 +277,8 @@ napi_value ImageNapi::Create(napi_env env, std::shared_ptr<NativeImage> nativeIm
         nativeImage->SetId(id);
         if (napi_create_string_utf8(env, id.c_str(), NAPI_AUTO_LENGTH, &(argv[NUM0])) != napi_ok) {
             IMAGE_ERR("Create native image id Failed");
+            sNativeImageHolder_.release(id);
+            return nullptr;
         }
         if (napi_new_instance(env, constructor, NUM1, argv, &result) != napi_ok) {
             IMAGE_ERR("New instance could not be obtained");
@@ -456,11 +464,13 @@ napi_value ImageNapi::JSGetClipRect(napi_env env, napi_callback_info info)
     IMAGE_FUNCTION_IN();
     napi_get_undefined(env, &result);
     std::unique_ptr<ImageAsyncContext> context = UnwrapContext(env, info);
+#if defined(IMAGE_NAPI_TEST_MODE)
     if (context != nullptr && context->napi != nullptr && context->napi->isTestImage_) {
         const int32_t WIDTH = 8192;
         const int32_t HEIGHT = 8;
         return BuildJsRegion(env, WIDTH, HEIGHT, NUM0, NUM0);
     }
+#endif
     if (context == nullptr || context->image == nullptr) {
         IMAGE_ERR("Image surface buffer is nullptr");
         return result;
@@ -482,11 +492,13 @@ napi_value ImageNapi::JsGetSize(napi_env env, napi_callback_info info)
     IMAGE_FUNCTION_IN();
     napi_get_undefined(env, &result);
     std::unique_ptr<ImageAsyncContext> context = UnwrapContext(env, info);
+#if defined(IMAGE_NAPI_TEST_MODE)
     if (context != nullptr && context->napi != nullptr && context->napi->isTestImage_) {
         const int32_t WIDTH = 8192;
         const int32_t HEIGHT = 8;
         return BuildJsSize(env, WIDTH, HEIGHT);
     }
+#endif
     if (context == nullptr || context->image == nullptr) {
         IMAGE_ERR("Image surface buffer is nullptr");
         return result;
@@ -508,11 +520,13 @@ napi_value ImageNapi::JsGetFormat(napi_env env, napi_callback_info info)
     IMAGE_FUNCTION_IN();
     napi_get_undefined(env, &result);
     std::unique_ptr<ImageAsyncContext> context = UnwrapContext(env, info);
+#if defined(IMAGE_NAPI_TEST_MODE)
     if (context != nullptr && context->napi != nullptr && context->napi->isTestImage_) {
         const int32_t FORMAT = 12;
         napi_create_int32(env, FORMAT, &result);
         return result;
     }
+#endif
     if (context == nullptr || context->image == nullptr) {
         IMAGE_ERR("Image surface buffer is nullptr");
         return result;
@@ -866,7 +880,12 @@ static napi_status BuildHdrMetadataValue(napi_env env, napi_value argv[],
     std::shared_ptr<NativeImage> nativeImage, napi_value &metadataValue)
 {
     uint32_t metadataKey = 0;
-    napi_get_value_uint32(env, argv[NUM0], &metadataKey);
+    if (argv == nullptr || argv[NUM0] == nullptr ||
+        ImageNapiUtils::getType(env, argv[NUM0]) != napi_number ||
+        napi_get_value_uint32(env, argv[NUM0], &metadataKey) != napi_ok) {
+        IMAGE_LOGE("BuildHdrMetadataValue invalid metadata key argument");
+        return napi_invalid_arg;
+    }
     OHOS::sptr<OHOS::SurfaceBuffer> surfaceBuffer = nativeImage->GetBuffer();
     switch (HdrMetadataKey(metadataKey)) {
         case HDR_METADATA_TYPE:
@@ -928,7 +947,7 @@ static bool prepareNapiEnv(napi_env env, napi_callback_info info, struct NapiVal
 napi_value ImageNapi::JsGetHdrMetadata(napi_env env, napi_callback_info info)
 {
     NapiValues nVal;
-    napi_value argValue[NUM1];
+    napi_value argValue[NUM1] = {nullptr};
     nVal.argc = NUM1;
     nVal.argv = argValue;
     nVal.status = napi_invalid_arg;
@@ -1046,6 +1065,7 @@ static bool BuildJsComponentObject(napi_env env, int32_t type, uint8_t* buffer,
     BuildIntProperty(env, "pixelStride", component->pixelStride, *result);
     return true;
 }
+#if defined(IMAGE_NAPI_TEST_MODE)
 static void TestGetComponentCallBack(napi_env env, napi_status status, ImageAsyncContext* context)
 {
     if (context == nullptr) {
@@ -1069,6 +1089,7 @@ static void TestGetComponentCallBack(napi_env env, napi_status status, ImageAsyn
     context->status = SUCCESS;
     CommonCallbackRoutine(env, context, result);
 }
+#endif
 
 static void JsGetComponentCallBack(napi_env env, napi_status status, ImageAsyncContext* context)
 {
@@ -1102,10 +1123,12 @@ static void JsGetComponentCallBack(napi_env env, napi_status status, ImageAsyncC
         CommonCallbackRoutine(env, context, result);
         return;
     }
+#if defined(IMAGE_NAPI_TEST_MODE)
     if (context->napi != nullptr && context->isTestContext) {
         TestGetComponentCallBack(env, status, context);
         return;
     }
+#endif
     NativeComponent* component = context->component;
     if (component == nullptr) {
         IMAGE_ERR("Invalid component");
@@ -1169,12 +1192,16 @@ static bool JsGetComponentArgs(napi_env env, size_t argc, napi_value* argv, Imag
     }
 
     int32_t format = NUM0;
+#if defined(IMAGE_NAPI_TEST_MODE)
     if (context->isTestContext) {
         const int32_t TEST_FORMAT = 12;
         format = TEST_FORMAT;
     } else {
         native->GetFormat(format);
     }
+#else
+    native->GetFormat(format);
+#endif
 
     if (!CheckComponentType(context->componentType, format)) {
         IMAGE_ERR("Unsupport component type 0 value: %{public}d", context->componentType);
@@ -1201,7 +1228,9 @@ napi_value ImageNapi::JsGetComponent(napi_env env, napi_callback_info info)
         return ImageNapiUtils::ThrowExceptionError(env, static_cast<int32_t>(napi_invalid_arg),
             "fail to unwrap constructor_ ");
     }
+#if defined(IMAGE_NAPI_TEST_MODE)
     context->isTestContext = context->napi->isTestImage_;
+#endif
     if (!JsGetComponentArgs(env, argc, argv, context.get())) {
         return ImageNapiUtils::ThrowExceptionError(env, static_cast<int32_t>(napi_invalid_arg),
             "Unsupport arg type!");

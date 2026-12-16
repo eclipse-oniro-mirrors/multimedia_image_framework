@@ -35,6 +35,11 @@ public:
 
     static napi_value CreateXMPNamespace(napi_env env, const std::string &uri, const std::string &prefix);
     static napi_value CreateXMPMetadataInstance(napi_env env, napi_callback_info info);
+
+    static constexpr napi_type_tag NAPI_TYPE_TAG = {
+        .lower = 0x3b7d51c8a2e94f60,
+        .upper = 0xc51a8f3d7e2b4906
+    };
 private:
     static napi_value Constructor(napi_env env, napi_callback_info info);
     static void Destructor(napi_env env, void *nativeObject, void *finalize);

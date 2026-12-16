@@ -58,6 +58,9 @@ public:
 
     static ImageInfo ToTaiheImageInfo(const OHOS::Media::ImageInfo &src, bool isHdr);
     static array<string> ToTaiheArrayString(const std::vector<std::string> &src);
+    // move = true builds the array with taihe::move_data, which does NOT take ownership of src: the
+    // caller must keep src alive until the returned array is no longer used. Use the default (false,
+    // taihe::copy_data) unless the ownership semantics have been confirmed with the taihe runtime.
     static array<uint8_t> CreateTaiheArrayBuffer(uint8_t* src, size_t srcLen, bool move = false);
 
     // Parse parameters helpers

@@ -90,11 +90,11 @@ void HandleFileError(const std::string &operation, const std::string &filePath, 
     strerror_r(errno, &buf[0], buf.size());
 
     if (fileDescriptor != -1) { // If the operation is through a file descriptor
-        IMAGE_LOGE("%{public}s file failed: %{public}d, reason: "
+        IMAGE_LOGE("%{public}s file failed: %{private}d, reason: "
             "%{public}s. result is %{public}zd, expected size is %{public}zd",
             operation.c_str(), fileDescriptor, buf.c_str(), result, expectedSize);
     } else { // If the operation is through a file path
-        IMAGE_LOGE("%{public}s file failed: %{public}s, reason: "
+        IMAGE_LOGE("%{public}s file failed: %{private}s, reason: "
             "%{public}s. result is %{public}zd, expected size is %{public}zd",
             operation.c_str(), filePath.c_str(), buf.c_str(), result, expectedSize);
     }
@@ -186,14 +186,14 @@ long FileMetadataStream::Tell()
 {
     if (fp_ == nullptr) {
         if (initPath_ == INIT_FROM_FD) {
-            IMAGE_LOGE("Tell file failed: %{public}d, reason: %{public}s", dupFD_, "fp is nullptr");
+            IMAGE_LOGE("Tell file failed: %{private}d, reason: %{public}s", dupFD_, "fp is nullptr");
         } else if (initPath_ == INIT_FROM_PATH) {
-            IMAGE_LOGE("Tell file failed: %{public}s, reason: %{public}s", filePath_.c_str(), "fp is nullptr");
+            IMAGE_LOGE("Tell file failed: %{private}s, reason: %{public}s", filePath_.c_str(), "fp is nullptr");
         } else if (initPath_ == INIT_FROM_UNKNOWN) {
             IMAGE_LOGE("Tell file failed: %{public}s, reason: %{public}s", "initPath is INIT_FROM_UNKNOWN",
                 "fp is nullptr");
         }
-        IMAGE_LOGE("Tell file failed: %{public}s, reason: %{public}s", filePath_.c_str(), "fp is nullptr");
+        IMAGE_LOGE("Tell file failed: %{private}s, reason: %{public}s", filePath_.c_str(), "fp is nullptr");
         return -1;
     }
 
@@ -237,21 +237,24 @@ void FileMetadataStream::Close()
 {
     ReleaseAddr();
 
-    // If the file is not open, return directly
+    // Close the file
+    int tmpFD = dupFD_;
     if (fp_ != nullptr) {
         fclose(fp_);
         fp_ = nullptr;
+    } else if (dupFD_ >= 0) {
+        // The file was never opened from the duplicated fd, close it directly to avoid leaking the fd.
+        if (close(dupFD_) != 0) {
+            IMAGE_LOGE("close fd failed, errno:%{public}d", errno);
+        }
     }
-
-    // Close the file
-    int tmpFD = dupFD_;
     dupFD_ = -1;
 
     // Reset all member variables
     if (initPath_ == INIT_FROM_FD) {
-        IMAGE_LOGD("File closed: %{public}d", tmpFD);
+        IMAGE_LOGD("File closed: %{private}d", tmpFD);
     } else if (initPath_ == INIT_FROM_PATH) {
-        IMAGE_LOGD("File closed: %{public}s", filePath_.c_str());
+        IMAGE_LOGD("File closed: %{private}s", filePath_.c_str());
     }
     initPath_ = INIT_FROM_UNKNOWN;
 }
@@ -267,23 +270,30 @@ bool FileMetadataStream::OpenFromFD(const char *modeStr)
     fp_ = fdopen(dupFD_, modeStr);
     if (fp_ == NULL || ferror(fp_) != 0) {
         HandleFileError("Open file", filePath_, dupFD_, -1, -1);
+        if (fp_ == NULL) {
+            // fdopen failed, the duplicated fd is not owned by any stream, close it to avoid leaking the fd.
+            if (close(dupFD_) != 0) {
+                IMAGE_LOGE("close fd failed, errno:%{public}d", errno);
+            }
+            dupFD_ = -1;
+        }
         return false;
     }
-    IMAGE_LOGD("File opened: %{public}d", dupFD_);
+    IMAGE_LOGD("File opened: %{private}d", dupFD_);
 
     return true;
 }
 
 bool FileMetadataStream::OpenFromPath(const char *modeStr)
 {
-    IMAGE_LOGD("Open file: %{public}s, modeStr: %{public}s", filePath_.c_str(), modeStr);
+    IMAGE_LOGD("Open file: %{private}s, modeStr: %{public}s", filePath_.c_str(), modeStr);
     fp_ = fopen(filePath_.c_str(), modeStr);
     if (fp_ == nullptr) {
         HandleFileError("Open file", filePath_, -1, -1, -1);
         IMAGE_LOGE("fopen file failed, error:%{public}d", errno);
         return false;
     }
-    IMAGE_LOGD("File opened: %{public}s", filePath_.c_str());
+    IMAGE_LOGD("File opened: %{private}s", filePath_.c_str());
     return true;
 }
 
@@ -353,7 +363,7 @@ byte *FileMetadataStream::GetAddr(bool isWriteable)
             mappedMemory_ = nullptr;
         }
     }
-    IMAGE_LOGD("mmap: Memory mapping created: %{public}s, size: %{public}zu", filePath_.c_str(), fileSize_);
+    IMAGE_LOGD("mmap: Memory mapping created: %{private}s, size: %{public}zu", filePath_.c_str(), fileSize_);
     return (byte *)mappedMemory_;
 }
 
@@ -373,7 +383,7 @@ bool FileMetadataStream::ReleaseAddr()
         HandleFileError("Remove memory mapping", filePath_, -1, -1, -1);
         return false;
     }
-    IMAGE_LOGD("munmap: Memory mapping removed: %{public}s, size: %{public}zu", filePath_.c_str(), fileSize_);
+    IMAGE_LOGD("munmap: Memory mapping removed: %{private}s, size: %{public}zu", filePath_.c_str(), fileSize_);
 
     mappedMemory_ = nullptr;
     return true;
@@ -457,7 +467,7 @@ bool FileMetadataStream::CopyFrom(MetadataStream &src)
     }
 
     if (!IsOpen()) {
-        IMAGE_LOGE("transfer: File is not open: %{public}s", filePath_.c_str());
+        IMAGE_LOGE("transfer: File is not open: %{private}s", filePath_.c_str());
         return false;
     }
 
@@ -468,7 +478,7 @@ bool FileMetadataStream::CopyFrom(MetadataStream &src)
         return false;
     }
 
-    IMAGE_LOGD("transfer: Write file done: %{public}s, size: %{public}zu", filePath_.c_str(), totalBytesWritten);
+    IMAGE_LOGD("transfer: Write file done: %{private}s, size: %{public}zu", filePath_.c_str(), totalBytesWritten);
 
     // Flush the file
     if (!Flush()) {

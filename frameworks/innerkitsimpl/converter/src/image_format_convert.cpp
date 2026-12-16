@@ -524,7 +524,7 @@ bool ImageFormatConvert::IsSupport(PixelFormat format)
 std::unique_ptr<AbsMemory> ImageFormatConvert::CreateMemory(PixelFormat pixelFormat, AllocatorType allocatorType,
     Size size, YUVStrideInfo &strides, uint64_t usage)
 {
-    if (size.width == 0 || size.height == 0 || pixelFormat == PixelFormat::UNKNOWN) {
+    if (size.width <= 0 || size.height <= 0 || pixelFormat == PixelFormat::UNKNOWN) {
         IMAGE_LOGE("CreateMemory err ERR_IMAGE_INVALID_PARAMETER!");
         return nullptr;
     }

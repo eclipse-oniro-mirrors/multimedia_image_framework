@@ -96,7 +96,7 @@ static int32_t ImagePackerNapiCreate(struct ImagePackerArgs* args)
 static std::shared_ptr<ImageSource> GetNativeImageSouce(napi_env env, napi_value source)
 {
     ImageSourceNapi* napi = nullptr;
-    napi_status status = napi_unwrap(env, source, reinterpret_cast<void**>(&napi));
+    napi_status status = napi_unwrap_s(env, source, &ImageSourceNapi::NAPI_TYPE_TAG, reinterpret_cast<void**>(&napi));
     if ((status == napi_ok) && napi != nullptr) {
         return napi->nativeImgSrc;
     }
@@ -202,6 +202,8 @@ static int32_t ImagePackerNapiPackToFile(struct ImagePackerArgs* args)
         IMAGE_LOGE("ImagePackerNapiPackToFile bad parameter");
         return IMAGE_RESULT_BAD_PARAMETER;
     }
+    args->outData = nullptr;
+    args->dataSize = nullptr;
     return DoNativePacking(args);
 }
 

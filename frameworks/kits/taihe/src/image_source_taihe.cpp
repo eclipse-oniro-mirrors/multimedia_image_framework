@@ -1777,7 +1777,7 @@ ImageRawData ImageSourceImpl::CreateImageRawData()
         return ImageRawData{};
     }
     ImageRawData res = {
-        .buffer = ImageTaiheUtils::CreateTaiheArrayBuffer(data.data(), data.size(), true),
+        .buffer = ImageTaiheUtils::CreateTaiheArrayBuffer(data.data(), data.size()),
         .bitsPerPixel = static_cast<int32_t>(bitsPerSample),
     };
     return res;

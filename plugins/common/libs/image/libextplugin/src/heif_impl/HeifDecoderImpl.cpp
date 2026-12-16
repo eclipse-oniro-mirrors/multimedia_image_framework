@@ -1525,12 +1525,17 @@ void HeifDecoderImpl::SetSampleFormat(uint32_t sampleSize, ColorManager::ColorSp
 
 void HeifDecoderImpl::setDstBuffer(uint8_t *dstBuffer, size_t rowStride, void *context)
 {
-    // A previous gainmap decode may have released its full-size buffer. Drop the stale
+    // A previous gainmap or auxiliary decode may have released its full-size buffer. Drop the stale
     // observation pointers/flag before the next primary decode can select them.
     gainmapDstMemory_ = nullptr;
     gainmapDstRowStride_ = 0;
     gainMapDstHwbuffer_ = nullptr;
     isGainmapDecode_ = false;
+    auxiliaryDstMemory_ = nullptr;
+    auxiliaryDstMemorySize_ = 0;
+    auxiliaryDstRowStride_ = 0;
+    auxiliaryDstHwbuffer_ = nullptr;
+    isAuxiliaryDecode_ = false;
     dstMemory_ = dstBuffer;
     if (primaryImage_ == nullptr || parser_ == nullptr) {
         dstRowStride_ = rowStride;
@@ -1896,10 +1901,12 @@ bool HeifDecoderImpl::AllocateBufferSize(HevcSoftDecodeParam &param, bool isStat
         formatSearch->second : GRAPHIC_PIXEL_FMT_RGBA_8888;
     sptr<SurfaceBuffer> sb = SurfaceBuffer::Create();
     CHECK_ERROR_RETURN_RET(sb->Alloc(requestConfig) != GSERROR_OK, false);
+    void* virAddr = sb->GetVirAddr();
+    CHECK_ERROR_RETURN_RET_LOG(virAddr == nullptr, false, "%{public}s get vir addr failed", __func__);
     void* nativeBuffer = sb.GetRefPtr();
     CHECK_ERROR_RETURN_RET(ImageUtils::SurfaceBuffer_Reference(nativeBuffer) != GSERROR_OK, false);
     param.isSharedMemory = false;
-    param.dstBuffer = static_cast<uint8_t*>(sb->GetVirAddr());
+    param.dstBuffer = static_cast<uint8_t*>(virAddr);
     param.bufferSize = sb->GetSize();
     param.hwBuffer = nativeBuffer;
     param.dstStride = static_cast<uint64_t>(sb->GetStride());

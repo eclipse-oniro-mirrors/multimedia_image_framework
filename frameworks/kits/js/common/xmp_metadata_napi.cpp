@@ -202,9 +202,11 @@ napi_value XMPMetadataNapi::CreateXMPMetadata(napi_env env, std::shared_ptr<XMPM
 
 std::shared_ptr<XMPMetadata> XMPMetadataNapi::GetXMPMetadata(napi_env env, napi_value xmpMetadata)
 {
-    std::unique_ptr<XMPMetadataNapi> xmpMetadataNapi = nullptr;
+    // The wrapped object is owned by the napi wrapper, only borrow it here.
+    XMPMetadataNapi *xmpMetadataNapi = nullptr;
 
-    napi_status status = napi_unwrap(env, xmpMetadata, reinterpret_cast<void**>(&xmpMetadataNapi));
+    napi_status status = napi_unwrap_s(env, xmpMetadata, &XMPMetadataNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&xmpMetadataNapi));
     if (!IMG_IS_OK(status)) {
         IMAGE_LOGE("GetXMPMetadata napi unwrap failed, status is %{public}d", status);
         return nullptr;
@@ -215,12 +217,7 @@ std::shared_ptr<XMPMetadata> XMPMetadataNapi::GetXMPMetadata(napi_env env, napi_
         return nullptr;
     }
 
-    auto xmpMetadataNapiPtr = xmpMetadataNapi.release();
-    if (xmpMetadataNapiPtr == nullptr) {
-        IMAGE_LOGE("GetXMPMetadata xmpMetadataNapi is nullptr");
-        return nullptr;
-    }
-    return xmpMetadataNapiPtr->nativeXMPMetadata_;
+    return xmpMetadataNapi->nativeXMPMetadata_;
 }
 
 std::shared_ptr<XMPMetadata> XMPMetadataNapi::GetNativeXMPMetadata()
@@ -261,8 +258,8 @@ napi_value XMPMetadataNapi::Constructor(napi_env env, napi_callback_info info)
         // Clear the thread-local storage after use
         sXMPMetadata_ = nullptr;
 
-        status = napi_wrap(env, thisVar, reinterpret_cast<void *>(pXMPMetadataNapi.get()),
-                           XMPMetadataNapi::Destructor, nullptr, nullptr);
+        status = napi_wrap_s(env, thisVar, reinterpret_cast<void *>(pXMPMetadataNapi.get()),
+            XMPMetadataNapi::Destructor, nullptr, &XMPMetadataNapi::NAPI_TYPE_TAG, nullptr);
         if (status == napi_ok) {
             pXMPMetadataNapi.release();
             return thisVar;
@@ -337,7 +334,8 @@ static std::unique_ptr<XMPMetadataAsyncContext> UnwrapXMPMetadataIntoContext(nap
     std::unique_ptr<XMPMetadataAsyncContext> asyncContext = std::make_unique<XMPMetadataAsyncContext>();
     CHECK_ERROR_RETURN_RET_LOG(asyncContext == nullptr, nullptr, "Failed to create async context");
 
-    napi_status status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&asyncContext->xmpMetadataNapi));
+    napi_status status = napi_unwrap_s(env, thisVar, &XMPMetadataNapi::NAPI_TYPE_TAG,
+        reinterpret_cast<void**>(&asyncContext->xmpMetadataNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->xmpMetadataNapi), nullptr,
         IMAGE_LOGE("Fail to unwrap context"));
     asyncContext->rXMPMetadata = asyncContext->xmpMetadataNapi->GetNativeXMPMetadata();
@@ -440,8 +438,12 @@ napi_value XMPMetadataNapi::SetValue(napi_env env, napi_callback_info info)
 
     // Parse arguments
     asyncContext->path = ImageNapiUtils::GetStringArgument(env, argValue[NUM_0]);
-    int32_t typeValue;
-    napi_get_value_int32(env, argValue[NUM_1], &typeValue);
+    int32_t typeValue = 0;
+    if (ImageNapiUtils::getType(env, argValue[NUM_1]) != napi_number ||
+        napi_get_value_int32(env, argValue[NUM_1], &typeValue) != napi_ok) {
+        IMAGE_LOGE("Invalid tag type argument");
+        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_INVALID_PARAMETER, "Invalid tag type", true);
+    }
     if (!XMPMetadata::IsValidTagType(static_cast<XMPTagType>(typeValue))) {
         IMAGE_LOGE("Invalid tag type: %{public}d", typeValue);
         return ImageNapiUtils::ThrowExceptionError(env, IMAGE_INVALID_PARAMETER, "Invalid tag type", true);
@@ -909,7 +911,11 @@ napi_value XMPMetadataNapi::SetBlob(napi_env env, napi_callback_info info)
     if (status != napi_ok || asyncContext->arrayBuffer == nullptr || asyncContext->arrayBufferSize == NUM_0) {
         return ImageNapiUtils::ThrowExceptionError(env, IMAGE_INVALID_PARAMETER, "Invalid blob data", true);
     }
-    napi_create_reference(env, argValue[NUM_0], NUM_1, &(asyncContext->arrayBufferRef));
+    status = napi_create_reference(env, argValue[NUM_0], NUM_1, &(asyncContext->arrayBufferRef));
+    if (status != napi_ok || asyncContext->arrayBufferRef == nullptr) {
+        IMAGE_LOGE("Failed to create arraybuffer reference");
+        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_INVALID_PARAMETER, "Invalid blob data", true);
+    }
 
     napi_create_promise(env, &(asyncContext->deferred), &result);
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "SetBlob",

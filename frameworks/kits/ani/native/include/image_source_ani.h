@@ -28,7 +28,7 @@ public:
     static ani_status Init(ani_env* env);
     std::shared_ptr<ImageSource> nativeImageSource_;
     std::string filePath_;
-    int fileDescriptor_;
+    int fileDescriptor_ = -1;
 };
 
 } // namespace Media
