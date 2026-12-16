@@ -249,12 +249,14 @@ void AuxiliaryPictureImpl::SetXMPMetadataSync(weak::XMPMetadata xmpMetadata)
 
     XMPMetadataImpl* xmpImpl = reinterpret_cast<XMPMetadataImpl*>(xmpMetadata->GetImplPtr());
     if (xmpImpl == nullptr) {
-        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Fail to unwrap XMPMetadataImpl.");
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER,
+            "Parameter error. Possible causes: The xmpMetadata parameter is not an XMPMetadata instance.");
         return;
     }
     std::shared_ptr<OHOS::Media::XMPMetadata> nativeXmp = xmpImpl->GetNativeXMPMetadata();
     if (nativeXmp == nullptr) {
-        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Invalid args XMPMetadata");
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER,
+            "Parameter error. Possible causes: The native XMPMetadata of xmpMetadata is invalid.");
         return;
     }
 

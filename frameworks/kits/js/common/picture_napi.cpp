@@ -1421,11 +1421,15 @@ napi_value PictureNapi::SetXMPMetadata(napi_env env, napi_callback_info info)
     status = napi_unwrap(env, argValue[NUM_0], reinterpret_cast<void**>(&xmpNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status) && xmpNapi != nullptr,
         ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
-        "Fail to unwrap XMPMetadata"), IMAGE_LOGE("Fail to unwrap XMPMetadata"));
+        "Parameter error. Possible causes: The xmpMetadata parameter is not an XMPMetadata instance."),
+        IMAGE_LOGE("SetXMPMetadata: the xmpMetadata parameter is not an XMPMetadata instance, "
+            "throw error code: %{public}d.", IMAGE_BAD_PARAMETER));
     asyncContext->imageMetadata = xmpNapi->GetNativeXMPMetadata();
     IMG_NAPI_CHECK_RET_D(asyncContext->imageMetadata != nullptr,
         ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
-        "Invalid args XMPMetadata"), IMAGE_LOGE("Invalid args XMPMetadata"));
+        "Parameter error. Possible causes: The native XMPMetadata of xmpMetadata is invalid."),
+        IMAGE_LOGE("SetXMPMetadata: the native XMPMetadata of xmpMetadata is invalid, "
+            "throw error code: %{public}d.", IMAGE_BAD_PARAMETER));
 
     napi_create_promise(env, &(asyncContext->deferred), &result);
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "SetXMPMetadata",
