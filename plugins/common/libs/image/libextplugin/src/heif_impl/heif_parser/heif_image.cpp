@@ -166,6 +166,10 @@ void HeifImage::SetThumbnailImage(heif_item_id id)
 
 void HeifImage::AddThumbnailImage(const std::shared_ptr<HeifImage> &img)
 {
+    // Self reference would keep this image alive forever, reject it here as well as in the parser.
+    if (img == nullptr || img.get() == this) {
+        return;
+    }
     m_thumbnails.push_back(img);
 }
 
@@ -212,6 +216,9 @@ void HeifImage::SetAuxImage(heif_item_id id, const std::string &aux_type)
 
 void HeifImage::AddAuxImage(std::shared_ptr<HeifImage> img)
 {
+    if (img == nullptr || img.get() == this) {
+        return;
+    }
     auxImages_.push_back(std::move(img));
 }
 
@@ -255,6 +262,9 @@ void HeifImage::SetGainmapMasterImage(heif_item_id id)
 
 void HeifImage::AddGainmapImage(std::shared_ptr<HeifImage>& img)
 {
+    if (img == nullptr || img.get() == this) {
+        return;
+    }
     gainmapImage_ = img;
 }
 

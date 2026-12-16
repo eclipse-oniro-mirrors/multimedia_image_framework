@@ -105,7 +105,13 @@ heif_error Cr3Box::ReadData(const std::shared_ptr<HeifInputStream> &stream,
     if (__builtin_add_overflow(start, length, &tmpValue)) {
         return heif_error_eof;
     }
-    if (start > GetBoxSize() || length > GetBoxSize() || tmpValue > GetBoxSize()) {
+    // startPos_ is the position right after the box header, so start/length are relative to the box
+    // content. The upper bound must therefore be the content size, not the size including the header.
+    if (GetBoxSize() < GetHeaderSize()) {
+        return heif_error_eof;
+    }
+    const uint64_t contentSize = GetBoxSize() - GetHeaderSize();
+    if (start > contentSize || length > contentSize || tmpValue > contentSize) {
         return heif_error_eof;
     }
 

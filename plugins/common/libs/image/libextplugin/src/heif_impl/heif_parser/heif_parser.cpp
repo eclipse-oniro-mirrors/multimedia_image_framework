@@ -41,6 +41,12 @@ const static uint32_t MS_PER_SECOND = 1000;
 const static uint32_t MAX_TOP_LEVEL_BOXES = 1000;
 // Keep primary size traversal within the decoder's identity-image recursion limit.
 const static uint32_t MAX_PRIMARY_IDEN_DEPTH = 300;
+// Metadata stays alive for the whole decoder lifetime, and several items may point at the same file
+// region, so both a single item and the accumulated size must be bounded.
+const static size_t MAX_METADATA_ITEM_SIZE = 16 * 1024 * 1024;
+const static size_t MAX_TOTAL_METADATA_SIZE = 64 * 1024 * 1024;
+// Upper bound of the image reference graph walked by the cycle check.
+const static size_t MAX_IMAGE_GRAPH_NODES = 4096;
 
 static bool HasOverflowed(uint32_t num1, uint32_t num2)
 {
@@ -50,6 +56,47 @@ static bool HasOverflowed(uint32_t num1, uint32_t num2)
 static bool HasOverflowedSizeT(size_t num1, size_t num2)
 {
     return num1 > std::numeric_limits<size_t>::max() - num2;
+}
+
+// Thumbnails, auxiliary images and the gainmap are all strong references held by HeifImage. Adding
+// one more edge is only safe when the target cannot already reach the source, otherwise the images
+// in the cycle keep each other alive and are never released.
+static bool IsImageReachable(const std::shared_ptr<HeifImage> &from, const std::shared_ptr<HeifImage> &target)
+{
+    if (from == nullptr || target == nullptr) {
+        return false;
+    }
+    if (from == target) {
+        return true;
+    }
+    std::vector<std::shared_ptr<HeifImage>> pending{from};
+    std::set<const HeifImage *> visited;
+    visited.insert(from.get());
+    while (!pending.empty()) {
+        if (visited.size() > MAX_IMAGE_GRAPH_NODES) {
+            // The graph is unexpectedly large, refuse to extend it rather than risk a cycle.
+            return true;
+        }
+        auto current = pending.back();
+        pending.pop_back();
+        std::vector<std::shared_ptr<HeifImage>> next = current->GetThumbnailImages();
+        for (const auto &aux : current->GetAuxImages()) {
+            next.push_back(aux);
+        }
+        next.push_back(current->GetGainmapImage());
+        for (const auto &node : next) {
+            if (node == nullptr) {
+                continue;
+            }
+            if (node == target) {
+                return true;
+            }
+            if (visited.insert(node.get()).second) {
+                pending.push_back(node);
+            }
+        }
+    }
+    return false;
 }
 
 static bool CalcSpsImageSize(const HvccSpsConfig &spsConfig, uint32_t &width, uint32_t &height)
@@ -718,6 +765,10 @@ void HeifParser::ExtractThumbnailImage(std::shared_ptr<HeifImage> &thumbnailImag
             return;
         }
     }
+    if (IsImageReachable(thumbnailImage, masterImage)) {
+        IMAGE_LOGE("cyclic thumbnail reference, master:%{public}u", masterItemId);
+        return;
+    }
 
     thumbnailImage->SetThumbnailImage(masterItemId);
     masterImage->AddThumbnailImage(thumbnailImage);
@@ -745,6 +796,10 @@ void HeifParser::ExtractAuxImage(std::shared_ptr<HeifImage> &auxImage, const Hei
 
     if (auxc->GetAuxType() == HEIF_AUXTTYPE_ID_FRAGMENT_MAP) {
         ExtractFragmentMetadata(auxItemId);
+    }
+    if (IsImageReachable(auxImage, masterImage)) {
+        IMAGE_LOGE("cyclic aux image reference, master:%{public}u", masterItemId);
+        return;
     }
     auxImage->SetAuxImage(masterItemId, auxc->GetAuxType());
     masterImage->AddAuxImage(auxImage);
@@ -782,6 +837,10 @@ void HeifParser::ExtractGainmapImage(const heif_item_id& tmapId)
         heif_item_id gainmapId = toItemIds[gainmapIndex];
         auto gainmapImage = GetImage(gainmapId);
         CHECK_ERROR_RETURN(!gainmapImage);
+        if (IsImageReachable(gainmapImage, primaryImage_)) {
+            IMAGE_LOGE("cyclic gainmap reference, gainmap:%{public}u", gainmapId);
+            return;
+        }
         gainmapImage->SetGainmapMasterImage(baseId);
         gainmapImage->SetTmapBoxId(tmapId);
         if (primaryImage_ != nullptr) {
@@ -813,6 +872,7 @@ void HeifParser::ExtractMetadata(const std::vector<heif_item_id> &allItemIds)
 {
     CHECK_ERROR_RETURN(!irefBox_);
 
+    size_t totalMetadataSize = 0;
     for (heif_item_id metadataItemId: allItemIds) {
         std::vector<heif_item_id> toItemIds = irefBox_->GetReferences(metadataItemId, BOX_TYPE_CDSC);
         if (toItemIds.empty()) {
@@ -841,6 +901,17 @@ void HeifParser::ExtractMetadata(const std::vector<heif_item_id> &allItemIds)
             metadata.reset();
             continue;
         }
+        // Metadata is kept for the whole decoder lifetime and every item allocates its own copy, so
+        // bound one item and the accumulated size to keep a small file from pinning a lot of memory.
+        size_t itemSize = metadata->mData.size();
+        if (itemSize > MAX_METADATA_ITEM_SIZE || HasOverflowedSizeT(totalMetadataSize, itemSize) ||
+            totalMetadataSize + itemSize > MAX_TOTAL_METADATA_SIZE) {
+            IMAGE_LOGE("metadata item %{public}u too large, size=%{public}zu, total=%{public}zu",
+                metadataItemId, itemSize, totalMetadataSize);
+            metadata.reset();
+            continue;
+        }
+        totalMetadataSize += itemSize;
         masterImage->AddMetadata(metadata);
     }
 }

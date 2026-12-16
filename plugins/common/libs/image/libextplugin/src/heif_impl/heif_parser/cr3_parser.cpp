@@ -48,17 +48,25 @@ heif_error Cr3Parser::MakeFromStream(const std::shared_ptr<HeifInputStream> &str
 
 heif_error Cr3Parser::ParseCr3Boxes(HeifStreamReader &reader)
 {
+    // Keep the same bound as the HEIF main path (HeifParser::MAX_TOP_LEVEL_BOXES): the loop is only
+    // stopped by the end of the stream, so without a counter the iteration count is fully decided by
+    // the file length.
+    constexpr uint32_t MAX_CR3_TOP_LEVEL_BOXES = 1000;
+    uint32_t topLevelBoxCount = 0;
     while (true) {
         std::shared_ptr<Cr3Box> box = nullptr;
         uint32_t recursionCount = 0;
         heif_error error = Cr3Box::MakeCr3FromReader(reader, box, recursionCount);
-        if (reader.IsAtEnd() || error == heif_error_eof) {
+        if (reader.IsAtEnd() || reader.HasError() || error == heif_error_eof) {
             break;
         }
         if (error != heif_error_ok) {
             return error;
         }
         CHECK_ERROR_RETURN_RET(!box, heif_error_no_data);
+        topLevelBoxCount++;
+        CHECK_ERROR_RETURN_RET_LOG(topLevelBoxCount > MAX_CR3_TOP_LEVEL_BOXES, heif_error_too_many_boxes,
+            "%{public}s top level box count exceeds limit %{public}u", __func__, MAX_CR3_TOP_LEVEL_BOXES);
         if (box->GetBoxType() == BOX_TYPE_FTYP) {
             ftypBox_ = std::dynamic_pointer_cast<Cr3FtypBox>(box);
         }

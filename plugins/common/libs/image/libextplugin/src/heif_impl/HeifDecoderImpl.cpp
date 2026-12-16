@@ -18,6 +18,7 @@
 #include "HeifDecoderImpl.h"
 
 #include <memory>
+#include <new>
 
 #ifdef HEIF_HW_DECODE_ENABLE
 #include <dlfcn.h>
@@ -112,6 +113,55 @@ const std::map<AuxiliaryPictureType, std::string> HEIF_AUXTTYPE_ID_MAP = {
     {AuxiliaryPictureType::DEPTH_IMAGE, HEIF_AUXTTYPE_ID_DEPTH_IMAGE},
     {AuxiliaryPictureType::LINEAR_IMAGE, HEIF_AUXTTYPE_ID_LINEAR_IMAGE},
 };
+
+namespace {
+// extManager_ is shared by every HeifDecoderImpl instance of the process, so loading the extension
+// library and publishing its entry points must not race between decoding threads. Take the pointers
+// under a lock and call the local snapshot afterwards.
+std::mutex gExtManagerMutex;
+
+struct ExtDecodeFuncs {
+    HevcSoftwareDecodeFunc hevcDecode = nullptr;
+    HeifsSoftwareDecodeFunc heifsDecode = nullptr;
+    HeifsSoftwareCreateDecoderFunc heifsCreateDecoder = nullptr;
+    HeifsSoftwareDeleteDecoderFunc heifsDeleteDecoder = nullptr;
+};
+
+bool GetExtDecodeFuncs(Media::ImageFwkExtManager &manager, ExtDecodeFuncs &funcs)
+{
+    std::lock_guard<std::mutex> lock(gExtManagerMutex);
+    if (!manager.LoadImageFwkExtNativeSo()) {
+        return false;
+    }
+    funcs.hevcDecode = manager.hevcSoftwareDecodeFunc_;
+    funcs.heifsDecode = manager.heifsSoftwareDecodeFunc_;
+    funcs.heifsCreateDecoder = manager.heifsSoftwareCreateDecoderFunc_;
+    funcs.heifsDeleteDecoder = manager.heifsSoftwareDeleteDecoderFunc_;
+    return true;
+}
+
+// Marks an iden item as being walked. A repeated item id means the reference chain is cyclic, which
+// the depth counter alone would only stop after MAX_IDEN_RECURSION_COUNT useless recursions.
+class IdChainGuard {
+public:
+    IdChainGuard(std::set<heif_item_id> &activeIds, heif_item_id id)
+        : activeIds_(activeIds), id_(id), inserted_(activeIds.insert(id).second) {}
+
+    ~IdChainGuard()
+    {
+        if (inserted_) {
+            activeIds_.erase(id_);
+        }
+    }
+
+    bool IsCyclic() const { return !inserted_; }
+
+private:
+    std::set<heif_item_id> &activeIds_;
+    heif_item_id id_;
+    bool inserted_;
+};
+} // namespace
 
 #if !defined(CROSS_PLATFORM)
 static const std::map<PixelFormat, int32_t> PIXELFORMAT_TOGRAPHIC_MAP = {
@@ -473,6 +523,8 @@ void HeifDecoderImpl::GetTileSize(const std::shared_ptr<HeifImage> &image,
         return;
     }
     if (imageType == "iden") {
+        IdChainGuard idChainGuard(activeIdenIds_, image->GetItemId());
+        CHECK_ERROR_RETURN_LOG(idChainGuard.IsCyclic(), "cyclic iden reference: %{public}u", image->GetItemId());
         std::shared_ptr<HeifImage> idenImage;
         parser_->GetIdenImage(image->GetItemId(), idenImage);
         if (idenImage != nullptr && idenImage != image) {
@@ -741,7 +793,6 @@ bool HeifDecoderImpl::HwDecodeImage(std::shared_ptr<HeifImage> &image, GridInfo 
     if (IsDirectYUVDecode()) {
         inPixelFormat = static_cast<GraphicPixelFormat>(hwBuffer->GetFormat());
     }
-    GraphicPixelFormat inPixelFormat = static_cast<GraphicPixelFormat>(hwBuffer->GetFormat());
     bool res = false;
     IMAGE_LOGI("HeifDecoderImpl::DecodeImage width: %{public}d, height: %{public}d, imageType: %{public}s,"
         "inPixelFormat: %{public}d", gridInfo.displayWidth, gridInfo.displayHeight, imageType.c_str(), inPixelFormat);
@@ -770,10 +821,11 @@ bool HeifDecoderImpl::DoRegionDecodeForUnpacked(std::vector<std::shared_ptr<Heif
                 return false;
             }
             tileImage = tileImages[tileIndex];
-            parser_->GetItemData(tileImage->GetItemId(),
-                &unPackedInput[indexCol + indexRow * regionInfo_.colCount + 1], heif_no_header);
-            ProcessChunkHead(unPackedInput[indexCol + indexRow * regionInfo_.colCount + 1].data(),
-                unPackedInput[indexCol + indexRow * regionInfo_.colCount + 1].size());
+            auto &tileInput = unPackedInput[indexCol + indexRow * regionInfo_.colCount + 1];
+            heif_error err = parser_->GetItemData(tileImage->GetItemId(), &tileInput, heif_no_header);
+            CHECK_ERROR_RETURN_RET_LOG(err != heif_error_ok, false,
+                "get region tile data failed: %{public}d", err);
+            CHECK_ERROR_RETURN_RET(!ProcessChunkHead(tileInput.data(), tileInput.size()), false);
         }
     }
     return true;
@@ -789,8 +841,9 @@ bool HeifDecoderImpl::HwRegionDecodeForUnPacked(std::vector<std::shared_ptr<Heif
     for (uint32_t index = 0; index < gridCount; ++index) {
         std::shared_ptr<HeifImage> &tileImage = tileImages[index];
         if (index == 0) {
-            parser_->GetItemData(tileImage->GetItemId(), &unPackedInput[index], heif_only_header);
-            ProcessChunkHead(unPackedInput[index].data(), unPackedInput[index].size());
+            heif_error err = parser_->GetItemData(tileImage->GetItemId(), &unPackedInput[index], heif_only_header);
+            CHECK_ERROR_RETURN_RET_LOG(err != heif_error_ok, false, "get hvcc header failed: %{public}d", err);
+            CHECK_ERROR_RETURN_RET(!ProcessChunkHead(unPackedInput[index].data(), unPackedInput[index].size()), false);
         }
         if (index == decodeIndex) {
             CHECK_ERROR_RETURN_RET(!DoRegionDecodeForUnpacked(tileImages, decodeIndex, unPackedInput, tileImage),
@@ -808,11 +861,14 @@ bool HeifDecoderImpl::HwPrepareUnPackedInput(std::vector<std::shared_ptr<HeifIma
         std::shared_ptr<HeifImage> &tileImage = tileImages[index];
         if (index == 0) {
             // get hvcc header
-            parser_->GetItemData(tileImage->GetItemId(), &unPackedInput[index], heif_only_header);
-            ProcessChunkHead(unPackedInput[index].data(), unPackedInput[index].size());
+            heif_error err = parser_->GetItemData(tileImage->GetItemId(), &unPackedInput[index], heif_only_header);
+            CHECK_ERROR_RETURN_RET_LOG(err != heif_error_ok, false, "get hvcc header failed: %{public}d", err);
+            CHECK_ERROR_RETURN_RET(!ProcessChunkHead(unPackedInput[index].data(), unPackedInput[index].size()), false);
         }
-        parser_->GetItemData(tileImage->GetItemId(), &unPackedInput[index + 1], heif_no_header);
-        ProcessChunkHead(unPackedInput[index + 1].data(), unPackedInput[index + 1].size());
+        heif_error tileErr = parser_->GetItemData(tileImage->GetItemId(), &unPackedInput[index + 1], heif_no_header);
+        CHECK_ERROR_RETURN_RET_LOG(tileErr != heif_error_ok, false, "get tile data failed: %{public}d", tileErr);
+        CHECK_ERROR_RETURN_RET(!ProcessChunkHead(unPackedInput[index + 1].data(), unPackedInput[index + 1].size()),
+            false);
     }
     return true;
 }
@@ -914,6 +970,9 @@ bool HeifDecoderImpl::HwDecodeIdenImage(std::shared_ptr<HeifImage> &image, GridI
     recursionCount++;
     cond = recursionCount > MAX_IDEN_RECURSION_COUNT;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "iden image recursion depth exceeds limit");
+    IdChainGuard idChainGuard(activeIdenIds_, image->GetItemId());
+    cond = idChainGuard.IsCyclic();
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "cyclic iden reference: %{public}u", image->GetItemId());
     std::shared_ptr<HeifImage> idenImage;
     parser_->GetIdenImage(image->GetItemId(), idenImage);
     cond = idenImage == nullptr || idenImage == image;
@@ -926,10 +985,12 @@ bool HeifDecoderImpl::HwDecodeSingleImage(std::shared_ptr<HeifImage> &image,
 {
     CHECK_ERROR_RETURN_RET_LOG(!image, false, "HeifDecoderImpl::DecodeSingleImage image is nullptr");
     std::vector<std::vector<uint8_t>> inputs(GRID_NUM_2);
-    parser_->GetItemData(image->GetItemId(), &inputs[0], heif_only_header);
-    ProcessChunkHead(inputs[0].data(), inputs[0].size());
-    parser_->GetItemData(image->GetItemId(), &inputs[1], heif_no_header);
-    ProcessChunkHead(inputs[1].data(), inputs[1].size());
+    heif_error headerErr = parser_->GetItemData(image->GetItemId(), &inputs[0], heif_only_header);
+    CHECK_ERROR_RETURN_RET_LOG(headerErr != heif_error_ok, false, "get hvcc header failed: %{public}d", headerErr);
+    CHECK_ERROR_RETURN_RET(!ProcessChunkHead(inputs[0].data(), inputs[0].size()), false);
+    heif_error dataErr = parser_->GetItemData(image->GetItemId(), &inputs[1], heif_no_header);
+    CHECK_ERROR_RETURN_RET_LOG(dataErr != heif_error_ok, false, "get image data failed: %{public}d", dataErr);
+    CHECK_ERROR_RETURN_RET(!ProcessChunkHead(inputs[1].data(), inputs[1].size()), false);
     std::vector<sptr<Ashmem>> hwInputs;
     if (!copyToAshmem(inputs, hwInputs)) {
         return false;
@@ -959,8 +1020,9 @@ bool HeifDecoderImpl::HwDecodeMimeImage(std::shared_ptr<HeifImage> &image)
 {
     CHECK_ERROR_RETURN_RET_LOG(!image, false, "HeifDecoderImpl::DecodeSingleImage image is nullptr");
     std::vector<uint8_t> inputs;
-    parser_->GetItemData(image->GetItemId(), &inputs, heif_only_header);
-    ProcessChunkHead(inputs.data(), inputs.size());
+    heif_error err = parser_->GetItemData(image->GetItemId(), &inputs, heif_only_header);
+    CHECK_ERROR_RETURN_RET_LOG(err != heif_error_ok, false, "get mime image data failed: %{public}d", err);
+    CHECK_ERROR_RETURN_RET(!ProcessChunkHead(inputs.data(), inputs.size()), false);
 
     bool invalidAuxiliaryDst = auxiliaryDstMemory_ == nullptr || auxiliaryDstMemorySize_ == 0 || inputs.size() == 0;
     CHECK_ERROR_RETURN_RET_LOG(invalidAuxiliaryDst, false,
@@ -1016,11 +1078,12 @@ bool HeifDecoderImpl::DoSwRegionDecode(std::vector<std::shared_ptr<HeifImage>> t
                 return false;
             }
             tileImage = tileImages[tileIndex];
-            parser_->GetItemData(tileImage->GetItemId(),
-                &inputs[indexCol + indexRow * regionInfo_.colCount], indexCol + indexRow *
-                regionInfo_.colCount == 0 ? heif_header_data : heif_no_header);
-            ProcessChunkHead(inputs[indexCol + indexRow * regionInfo_.colCount].data(),
-                inputs[indexCol + indexRow * regionInfo_.colCount].size());
+            auto &tileInput = inputs[indexCol + indexRow * regionInfo_.colCount];
+            heif_error err = parser_->GetItemData(tileImage->GetItemId(), &tileInput,
+                indexCol + indexRow * regionInfo_.colCount == 0 ? heif_header_data : heif_no_header);
+            CHECK_ERROR_RETURN_RET_LOG(err != heif_error_ok, false,
+                "get region tile data failed: %{public}d", err);
+            CHECK_ERROR_RETURN_RET(!ProcessChunkHead(tileInput.data(), tileInput.size()), false);
         }
     }
     return true;
@@ -1045,7 +1108,8 @@ bool HeifDecoderImpl::SwRegionDecode(std::vector<std::shared_ptr<HeifImage>> til
 bool HeifDecoderImpl::SwDecodeGrids(std::shared_ptr<HeifImage> &image, HevcSoftDecodeParam &param)
 {
     // Load() first, then check the resolved entry point.
-    bool cond = !extManager_.LoadImageFwkExtNativeSo() || extManager_.hevcSoftwareDecodeFunc_ == nullptr;
+    ExtDecodeFuncs extFuncs;
+    bool cond = !GetExtDecodeFuncs(extManager_, extFuncs) || extFuncs.hevcDecode == nullptr;
     CHECK_ERROR_RETURN_RET(cond, false);
     cond = param.dstBuffer == nullptr || param.dstStride == 0;
     CHECK_ERROR_RETURN_RET(cond, false);
@@ -1066,9 +1130,10 @@ bool HeifDecoderImpl::SwDecodeGrids(std::shared_ptr<HeifImage> &image, HevcSoftD
         inputs.resize(numGrid);
         for (size_t index = 0; index < numGrid; ++index) {
             std::shared_ptr<HeifImage> &tileImage = tileImages[index];
-            parser_->GetItemData(tileImage->GetItemId(),
+            heif_error err = parser_->GetItemData(tileImage->GetItemId(),
                 &inputs[index], index == 0 ? heif_header_data : heif_no_header);
-            ProcessChunkHead(inputs[index].data(), inputs[index].size());
+            CHECK_ERROR_RETURN_RET_LOG(err != heif_error_ok, false, "get tile data failed: %{public}d", err);
+            CHECK_ERROR_RETURN_RET(!ProcessChunkHead(inputs[index].data(), inputs[index].size()), false);
             inputsize += inputs[index].size();
         }
     }
@@ -1085,7 +1150,7 @@ bool HeifDecoderImpl::SwDecodeGrids(std::shared_ptr<HeifImage> &image, HevcSoftD
         }
     }
 
-    int32_t retCode = extManager_.hevcSoftwareDecodeFunc_(inputs, param);
+    int32_t retCode = extFuncs.hevcDecode(inputs, param);
     cond = retCode != 0;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "SwDecodeGrids decode failed: %{public}d", retCode);
     return true;
@@ -1099,6 +1164,9 @@ bool HeifDecoderImpl::SwDecodeIdenImage(std::shared_ptr<HeifImage> &image,
     param.recursionCount++;
     cond = param.recursionCount > MAX_IDEN_RECURSION_COUNT;
     CHECK_ERROR_RETURN_RET_LOG(cond, false, "iden image recursion depth exceeds limit");
+    IdChainGuard idChainGuard(activeIdenIds_, image->GetItemId());
+    cond = idChainGuard.IsCyclic();
+    CHECK_ERROR_RETURN_RET_LOG(cond, false, "cyclic iden reference: %{public}u", image->GetItemId());
     std::shared_ptr<HeifImage> idenImage;
     parser_->GetIdenImage(image->GetItemId(), idenImage);
     cond = idenImage == nullptr || idenImage == image;
@@ -1108,15 +1176,16 @@ bool HeifDecoderImpl::SwDecodeIdenImage(std::shared_ptr<HeifImage> &image,
 
 bool HeifDecoderImpl::SwDecodeSingleImage(std::shared_ptr<HeifImage> &image, HevcSoftDecodeParam &param)
 {
-    CHECK_ERROR_RETURN_RET(!extManager_.LoadImageFwkExtNativeSo() || !extManager_.hevcSoftwareDecodeFunc_, false);
+    ExtDecodeFuncs extFuncs;
+    CHECK_ERROR_RETURN_RET(!GetExtDecodeFuncs(extManager_, extFuncs) || !extFuncs.hevcDecode, false);
     bool cond = (param.dstBuffer == nullptr || param.dstStride == 0);
     CHECK_ERROR_RETURN_RET(cond, false);
     std::vector<std::vector<uint8_t>> inputs(1);
     heif_error err = parser_->GetItemData(image->GetItemId(), &inputs[0], heif_header_data);
     CHECK_ERROR_RETURN_RET(err != heif_error_ok, false);
-    ProcessChunkHead(inputs[0].data(), inputs[0].size());
+    CHECK_ERROR_RETURN_RET(!ProcessChunkHead(inputs[0].data(), inputs[0].size()), false);
 
-    int32_t retCode = extManager_.hevcSoftwareDecodeFunc_(inputs, param);
+    int32_t retCode = extFuncs.hevcDecode(inputs, param);
     CHECK_ERROR_RETURN_RET_LOG(retCode != 0, false, "SwDecodeSingleImage decode failed: %{public}d", retCode);
     return true;
 }
@@ -1336,11 +1405,13 @@ bool HeifDecoderImpl::SwApplyAlphaImage(std::shared_ptr<HeifImage> &masterImage,
         ? alphaGridInfo.displayHeight : tileSpanY;
     uint32_t alphaMemorySize = 0;
     bool alphaMemoryOverflow = __builtin_mul_overflow(alphaStride, alphaHeight, &alphaMemorySize) ||
-        alphaMemorySize == 0;
+        alphaMemorySize == 0 || alphaStride > MAX_HEIF_GAINMAP_DIM || alphaHeight > MAX_HEIF_GAINMAP_DIM;
     CHECK_ERROR_RETURN_RET_LOG(alphaMemoryOverflow, false,
-        "Alpha image dimensions overflow: stride=%{public}u, height=%{public}u", alphaStride, alphaHeight);
+        "Alpha image dimensions invalid: stride=%{public}u, height=%{public}u", alphaStride, alphaHeight);
     PixelFormat alphaDstFmt = PixelFormat::ALPHA_8;
-    std::unique_ptr<uint8_t[]> alphaMemory = std::make_unique<uint8_t[]>(alphaMemorySize);
+    // The dimensions come from the file, allocate without throwing and check the result.
+    std::unique_ptr<uint8_t[]> alphaMemory(new (std::nothrow) uint8_t[alphaMemorySize]);
+    CHECK_ERROR_RETURN_RET_LOG(!alphaMemory, false, "allocate alpha memory failed, size=%{public}u", alphaMemorySize);
     HevcSoftDecodeParam param {
         alphaGridInfo, Media::PixelFormat::UNKNOWN, alphaDstFmt,
         alphaMemory.get(), alphaMemorySize, alphaStride, nullptr, false, nullptr, alphaStride
@@ -1380,16 +1451,10 @@ bool HeifDecoderImpl::IsHeifGainmapYuv400()
 {
     CHECK_ERROR_RETURN_RET(!gainmapImage_, false);
     if (gainmapImage_->GetDefaultPixelFormat() != HeifPixelFormat::YUV420) {
-        IMAGE_LOGE("heif gainmapImage is not YUV420");
+        IMAGE_LOGD("heif gainmapImage is not YUV420");
         return true;
     }
     return false;
-}
-
-int32_t HeifDecoderImpl::GetPrimaryLumaBitNum()
-{
-    CHECK_ERROR_RETURN_RET(!primaryImage_, 0);
-    return primaryImage_->GetLumaBitNum();
 }
 
 HeifPixelFormat HeifDecoderImpl::GetSourcePixelFormat() const
@@ -1448,16 +1513,6 @@ bool HeifDecoderImpl::IsGainmapDivisibleBySampleSize(uint32_t sampleSize)
     CHECK_ERROR_RETURN_RET(!gainmapImage_, true);
     return gainmapImage_->GetOriginalWidth() % sampleSize == 0 &&
         gainmapImage_->GetOriginalHeight() % sampleSize == 0;
-}
-
-bool HeifDecoderImpl::IsHeifGainmapYuv400()
-{
-    CHECK_ERROR_RETURN_RET(!gainmapImage_, false);
-    if (gainmapImage_->GetDefaultPixelFormat() != HeifPixelFormat::YUV420) {
-        IMAGE_LOGD("heif gainmapImage is not YUV420");
-        return true;
-    }
-    return false;
 }
 
 int32_t HeifDecoderImpl::GetPrimaryLumaBitNum()
@@ -1665,16 +1720,6 @@ void HeifDecoderImpl::getVividMetadata(std::vector<uint8_t>& uwaInfo, std::vecto
     lightInfo = primaryImage_->GetLightInfo();
 }
 
-void HeifImage::SetBlobMetadata(HeifMetadataType type, std::vector<uint8_t>& blobMetadata)
-{
-    blobMetadataMap_[type] = blobMetadata;
-}
- 
-std::vector<uint8_t> HeifImage::GetBlobMetadata(HeifMetadataType type)
-{
-    return blobMetadataMap_[type];
-}
-
 void HeifDecoderImpl::getFragmentMetadata(Media::Rect& fragmentMetadata)
 {
     CHECK_ERROR_RETURN(!primaryImage_);
@@ -1727,7 +1772,9 @@ bool HeifDecoderImpl::SwDecodeHeifsImage(uint32_t index, HevcSoftDecodeParam &pa
 {
     CHECK_ERROR_RETURN_RET(!parser_, false);
     param.gridInfo.decodeMode = DecodeMode::VIDEO;
-    if (!HasDecodedFrame(index) || params_[index].bufferSize > param.bufferSize) {
+    // param.bufferSize is 0 here (SwDecode() does not fill it), so compare the cached frame against
+    // the real destination capacity instead; a cached frame that does not fit must be re-decoded.
+    if (!HasDecodedFrame(index) || params_[index].bufferSize > dstBufferSize_) {
         DeleteParamsBuffer();
         if (!isFirstFrameDecoded_) {
             SwDecodeHeifsStaticImage(param);
@@ -1750,10 +1797,10 @@ bool HeifDecoderImpl::SwDecodeHeifsImage(uint32_t index, HevcSoftDecodeParam &pa
 bool HeifDecoderImpl::SwDecodeHeifsFrameImage(uint32_t index, HevcSoftDecodeParam &param, bool isStatic)
 {
     CHECK_ERROR_RETURN_RET(!parser_, false);
-    bool loadHeifsDecoderFailed =
-        !extManager_.LoadImageFwkExtNativeSo() || !extManager_.heifsSoftwareDecodeFunc_;
+    ExtDecodeFuncs extFuncs;
+    bool loadHeifsDecoderFailed = !GetExtDecodeFuncs(extManager_, extFuncs) || !extFuncs.heifsDecode;
     CHECK_ERROR_RETURN_RET(loadHeifsDecoderFailed, false);
-    CHECK_ERROR_RETURN_RET(!CreateHeifsSwDecoder(param), false);
+    CHECK_ERROR_RETURN_RET(!CreateHeifsSwDecoder(param, extFuncs.heifsCreateDecoder), false);
     uint32_t sampleCount = 0;
     CHECK_ERROR_RETURN_RET(!GetHeifsFrameCount(sampleCount), false);
     IMAGE_LOGD("Heifs frame count: %{public}d", sampleCount);
@@ -1763,7 +1810,7 @@ bool HeifDecoderImpl::SwDecodeHeifsFrameImage(uint32_t index, HevcSoftDecodePara
     CHECK_ERROR_RETURN_RET_LOG(ret != heif_error_ok, false,
         "GetHeifsMovieFrameData failed: %{public}d", ret);
     CHECK_ERROR_RETURN_RET(!ProcessChunkHead(inputs.data(), inputs.size()), false);
-    int32_t retCode = extManager_.heifsSoftwareDecodeFunc_(swDecHeifsHandle_, inputs, param);
+    int32_t retCode = extFuncs.heifsDecode(swDecHeifsHandle_, inputs, param);
     CHECK_ERROR_RETURN_RET_LOG(retCode != 0, false,
         "HeifsSoftwareDecode decode failed: %{public}d", retCode);
     return true;
@@ -1831,16 +1878,15 @@ uint32_t HeifDecoderImpl::GetHeifsCanvasPixelSize(uint32_t index, int32_t &value
     return SUCCESS;
 }
 
-bool HeifDecoderImpl::CreateHeifsSwDecoder(HevcSoftDecodeParam &refParam)
+bool HeifDecoderImpl::CreateHeifsSwDecoder(HevcSoftDecodeParam &refParam,
+    HeifsSoftwareCreateDecoderFunc createDecoderFunc)
 {
     if (swDecHeifsHandle_) {
         return true;
     }
-    bool loadHeifsCreateDecoderFailed =
-        !extManager_.LoadImageFwkExtNativeSo() || !extManager_.heifsSoftwareCreateDecoderFunc_;
-    CHECK_ERROR_RETURN_RET_LOG(loadHeifsCreateDecoderFailed, false,
+    CHECK_ERROR_RETURN_RET_LOG(!createDecoderFunc, false,
         "CreateHeifsSwDecoder LoadImageFwkExtNativeSo failed.");
-    auto ret = extManager_.heifsSoftwareCreateDecoderFunc_(swDecHeifsHandle_, refParam);
+    auto ret = createDecoderFunc(swDecHeifsHandle_, refParam);
     CHECK_ERROR_RETURN_RET_LOG(ret != 0, false, "CreateHeifsSwDecoder create decoder failed: %{public}d", ret);
     return true;
 }
@@ -1850,12 +1896,13 @@ void HeifDecoderImpl::DeleteHeifsSwDecoder()
     if (!swDecHeifsHandle_) {
         return;
     }
-    bool loadHeifsDeleteDecoderFailed =
-        !extManager_.LoadImageFwkExtNativeSo() || !extManager_.heifsSoftwareDeleteDecoderFunc_;
+    ExtDecodeFuncs extFuncs;
+    bool loadHeifsDeleteDecoderFailed = !GetExtDecodeFuncs(extManager_, extFuncs) || !extFuncs.heifsDeleteDecoder;
     CHECK_ERROR_RETURN_LOG(loadHeifsDeleteDecoderFailed, "DeleteHeifsSwDecoder LoadImageFwkExtNativeSo failed.");
-    auto ret = extManager_.heifsSoftwareDeleteDecoderFunc_(swDecHeifsHandle_);
-    CHECK_ERROR_RETURN_LOG(ret != 0, "DeleteHeifsSwDecoder delete decoder failed: %{public}d", ret);
+    auto ret = extFuncs.heifsDeleteDecoder(swDecHeifsHandle_);
+    // The delete function has been called, so the handle must never be reused whatever it returned.
     swDecHeifsHandle_ = nullptr;
+    CHECK_ERROR_RETURN_LOG(ret != 0, "DeleteHeifsSwDecoder delete decoder failed: %{public}d", ret);
 }
 
 bool HeifDecoderImpl::HasDecodedFrame(uint32_t index)
@@ -1943,7 +1990,18 @@ bool HeifDecoderImpl::GetSwDecodeHeifsDecodedParam(uint32_t index, HevcSoftDecod
 
 bool HeifDecoderImpl::CopyParamBuffer(HevcSoftDecodeParam &dst, const HevcSoftDecodeParam &src)
 {
-    return memcpy_s(dst.dstBuffer, src.bufferSize, src.dstBuffer, src.bufferSize) == 0;
+    if (dst.dstBuffer == nullptr || src.dstBuffer == nullptr || src.bufferSize == 0) {
+        return false;
+    }
+    // The destination is the buffer handed over by setDstBuffer(); its capacity is the size passed
+    // by SetDstBufferSize(), never the size of the source frame.
+    const uint64_t dstCapacity = dstBufferSize_;
+    if (dstCapacity == 0 || src.bufferSize > dstCapacity) {
+        IMAGE_LOGE("%{public}s frame buffer %{public}u exceeds dst buffer %{public}llu", __func__,
+            src.bufferSize, static_cast<unsigned long long>(dstCapacity));
+        return false;
+    }
+    return memcpy_s(dst.dstBuffer, static_cast<size_t>(dstCapacity), src.dstBuffer, src.bufferSize) == EOK;
 }
 
 void HeifDecoderImpl::SetDstBufferSize(uint64_t byteCount)

@@ -16,6 +16,8 @@
 #ifndef PLUGINS_COMMON_LIBS_IMAGE_LIBEXTPLUGIN_INCLUDE_HEIF_PARSER_HEIF_STREAM_H
 #define PLUGINS_COMMON_LIBS_IMAGE_LIBEXTPLUGIN_INCLUDE_HEIF_PARSER_HEIF_STREAM_H
 
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -104,7 +106,22 @@ public:
 
     std::shared_ptr<HeifInputStream> GetStream() { return inputStream_; }
 
-    [[nodiscard]] size_t GetRemainSize() const { return end_ - inputStream_->Tell(); }
+    [[nodiscard]] size_t GetRemainSize() const
+    {
+        // end_ may be invalid (-1) when the reader was built with an illegal start/length, and the
+        // stream position may be moved past end_. Never let the signed difference underflow into a
+        // huge size_t, otherwise every remaining-length check and loop condition becomes useless.
+        if (!inputStream_ || end_ < 0) {
+            return 0;
+        }
+        const int64_t pos = inputStream_->Tell();
+        if (pos < 0 || pos >= end_) {
+            return 0;
+        }
+        const uint64_t remain = static_cast<uint64_t>(end_ - pos);
+        constexpr uint64_t maxSizeT = std::numeric_limits<size_t>::max();
+        return remain > maxSizeT ? static_cast<size_t>(maxSizeT) : static_cast<size_t>(remain);
+    }
 
 private:
     std::shared_ptr<HeifInputStream> inputStream_;
