@@ -509,6 +509,18 @@ static std::shared_ptr<PixelMap> DeepCopyPixelMap(const std::shared_ptr<PixelMap
     return dstPixelMap;
 }
  
+static void CopyAuxXmpMetadata(const std::shared_ptr<AuxiliaryPicture> &srcAuxPic,
+    const std::shared_ptr<AuxiliaryPicture> &dstAuxPic)
+{
+    auto srcXmpMetadata = srcAuxPic->GetMetadata(MetadataType::XMP);
+    CHECK_ERROR_RETURN(srcXmpMetadata == nullptr);
+    auto dstXmpMetadata = srcXmpMetadata->CloneMetadata();
+    CHECK_ERROR_RETURN_LOG(dstXmpMetadata == nullptr,
+        "CopyAuxXmpMetadata: clone XMP metadata failed.");
+    dstAuxPic->SetMetadata(MetadataType::XMP, dstXmpMetadata);
+    IMAGE_LOGI("Deepcopy XMP metadata on AuxiliaryPicture: %{public}d.", dstAuxPic->GetType());
+}
+
 static int32_t DeepCopyAuxiliaryPictures(std::shared_ptr<Picture> &srcPicture, std::unique_ptr<Picture> &dstPicture,
     std::vector<AuxiliaryPictureType> &srcAuxiliaryPictures, std::vector<AuxiliaryPictureType> &dstAuxiliaryPictures)
 {
@@ -534,6 +546,7 @@ static int32_t DeepCopyAuxiliaryPictures(std::shared_ptr<Picture> &srcPicture, s
                 auto fragmentMetadata = srcPicture->GetMetadata(MetadataType::FRAGMENT);
                 auxPtr->SetMetadata(MetadataType::FRAGMENT, fragmentMetadata);
         }
+        CopyAuxXmpMetadata(srcAuxPic, auxPtr);
         auxPtr->SetAuxiliaryPictureInfo(srcAuxPic->GetAuxiliaryPictureInfo());
         auxPtr->SetType(dstAuxiliaryPictures[i]);
         dstPicture->SetAuxiliaryPicture(auxPtr);
