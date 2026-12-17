@@ -17,7 +17,6 @@
 
 #include "image_purgeable_pixelmap_builder.h"
 
-#include <cstdint>
 #include <utility>
 
 #include "image_log.h"
@@ -29,34 +28,6 @@
 
 namespace OHOS {
 namespace Media {
-
-DecodeRebuilder::DecodeRebuilder(std::unique_ptr<ImageSource> backupImageSource, uint32_t index,
-    const DecodeOptions &options)
-    : backupImageSource_(std::move(backupImageSource)), index_(index), options_(options)
-{
-    // Rebuild must allocate a temporary PixelMap and must not recursively attach purgeable metadata.
-    options_.reusePixelmap = nullptr;
-    options_.purgeableMode = PurgeableMode::NONE;
-}
-
-bool DecodeRebuilder::Rebuild(std::shared_ptr<PixelMap> &temporaryPixelmap)
-{
-    if (backupImageSource_ == nullptr) {
-        return false;
-    }
-    uint32_t errorCode = SUCCESS;
-    auto rebuilt = backupImageSource_->CreatePixelMapEx(index_, options_, errorCode);
-    if (rebuilt == nullptr || errorCode != SUCCESS) {
-        IMAGE_LOGE("PurgeablePixelMapBuilder decode failed: %{public}u", errorCode);
-        return false;
-    }
-    temporaryPixelmap = std::move(rebuilt);
-    return true;
-}
-
-PurgeablePixelMapBuilder::PurgeablePixelMapBuilder(std::shared_ptr<PixelMapRebuildState> state, PixelMap &pixelMap)
-    : state_(std::move(state)), pixelMap_(pixelMap)
-{}
 
 namespace {
 bool IsSameYuvLayout(const YUVDataInfo &left, const YUVDataInfo &right)
@@ -76,6 +47,46 @@ bool IsSameTransform(const TransformData &left, const TransformData &right)
         left.translateY == right.translateY && left.flipX == right.flipX && left.flipY == right.flipY;
 }
 } // namespace
+
+DecodeRebuilder::DecodeRebuilder(std::shared_ptr<PurgeableSourceBacking> backing, const SourceOptions &sourceOptions,
+    MemoryUsagePreference preference, uint32_t index, const DecodeOptions &options)
+    : backing_(std::move(backing)), sourceOptions_(sourceOptions), preference_(preference), index_(index),
+      options_(options)
+{
+    // Rebuild must allocate a temporary PixelMap and must not recursively attach purgeable metadata.
+    options_.reusePixelmap = nullptr;
+    options_.purgeableMode = PurgeableMode::NONE;
+}
+
+bool DecodeRebuilder::Rebuild(std::shared_ptr<PixelMap> &temporaryPixelmap)
+{
+    if (backing_ == nullptr) {
+        return false;
+    }
+    ImageTrace imageTrace("PurgeableRebuild bytes:%zu%s", backing_->GetResidentHeapBytes(),
+        backing_->GetMemoryNameSuffix());
+    auto stream = backing_->CreateRebuildStream();
+    if (stream == nullptr) {
+        return false;
+    }
+    auto rebuildSource = ImageSource::CreatePurgeableRebuildSource(std::move(stream), sourceOptions_, preference_);
+    if (rebuildSource == nullptr) {
+        IMAGE_LOGE("Purgeable rebuild failed: cannot create rebuild ImageSource");
+        return false;
+    }
+    uint32_t errorCode = SUCCESS;
+    auto rebuilt = rebuildSource->CreatePixelMapEx(index_, options_, errorCode, false);
+    if (rebuilt == nullptr || errorCode != SUCCESS) {
+        IMAGE_LOGE("Purgeable rebuild failed: decode failed: %{public}u", errorCode);
+        return false;
+    }
+    temporaryPixelmap = std::move(rebuilt);
+    return true;
+}
+
+PurgeablePixelMapBuilder::PurgeablePixelMapBuilder(std::shared_ptr<PixelMapRebuildState> state, PixelMap &pixelMap)
+    : state_(std::move(state)), pixelMap_(pixelMap)
+{}
 
 bool PurgeablePixelMapBuilder::Build(void *data, size_t size)
 {
@@ -100,7 +111,8 @@ bool PurgeablePixelMapBuilder::Build(void *data, size_t size)
     }
     std::shared_ptr<PixelMap> rebuilt;
     if (!state_->current->Rebuild(rebuilt) || rebuilt == nullptr || rebuilt.get() == &pixelMap_) {
-        IMAGE_LOGE("PurgeablePixelMapBuilder failed to obtain an independent rebuilt PixelMap");
+        IMAGE_LOGE("PurgeablePixelMapBuilder failed to obtain an independent rebuilt PixelMap, id:%{public}u",
+            pixelMap_.GetUniqueId());
         return false;
     }
 

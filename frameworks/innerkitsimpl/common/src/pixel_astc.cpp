@@ -28,6 +28,7 @@
 #include "include/core/SkImage.h"
 #include "hitrace_meter.h"
 #include "media_errors.h"
+#include "pixel_map_purgeable_guard.h"
 #include "pubdef.h"
 
 #undef LOG_DOMAIN
@@ -123,11 +124,12 @@ void PixelAstc::scale(float xAxis, float yAxis)
 
 uint32_t PixelAstc::Scale(float xAxis, float yAxis, AntiAliasingOption option)
 {
-    std::lock_guard<std::mutex> lock(*translationMutex_);
     if (!std::isfinite(xAxis) || !std::isfinite(yAxis) || xAxis == 0.0f || yAxis == 0.0f) {
         IMAGE_LOGE("Invalid scale ratio");
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
+    std::lock_guard<std::mutex> lock(*translationMutex_);
     TransformData transformData;
     GetTransformData(transformData);
     ImageInfo imageInfo;
@@ -169,11 +171,12 @@ void PixelAstc::translate(float xAxis, float yAxis)
 
 uint32_t PixelAstc::Translate(float xAxis, float yAxis)
 {
-    std::lock_guard<std::mutex> lock(*translationMutex_);
     if (!std::isfinite(xAxis) || !std::isfinite(yAxis)) {
         IMAGE_LOGE("Invalid translate distance");
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
+    std::lock_guard<std::mutex> lock(*translationMutex_);
     TransformData transformData;
     GetTransformData(transformData);
     ImageInfo imageInfo;
@@ -213,11 +216,12 @@ void PixelAstc::rotate(float degrees)
 
 uint32_t PixelAstc::Rotate(float degrees)
 {
-    std::lock_guard<std::mutex> lock(*translationMutex_);
     if (!std::isfinite(degrees)) {
         IMAGE_LOGE("Invalid rotate degrees");
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
+    std::lock_guard<std::mutex> lock(*translationMutex_);
     TransformData transformData;
     GetTransformData(transformData);
     double normalizedDegrees = std::fmod(static_cast<double>(degrees), FULL_ROTATION_DEGREES);
@@ -260,6 +264,7 @@ void PixelAstc::flip(bool xAxis, bool yAxis)
 
 uint32_t PixelAstc::Flip(bool xAxis, bool yAxis)
 {
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     std::lock_guard<std::mutex> lock(*translationMutex_);
     TransformData transformData;
     GetTransformData(transformData);
@@ -276,6 +281,9 @@ uint32_t PixelAstc::crop(const Rect &rect)
 
 uint32_t PixelAstc::Crop(const Rect &rect)
 {
+    if (rect.left >= 0 && rect.top >= 0 && rect.width > 0 && rect.height > 0) {
+        EnsurePixelMapWritableForPurgeable(this, __func__);
+    }
     std::lock_guard<std::mutex> lock(*translationMutex_);
     ImageInfo imageInfo;
     GetImageInfo(imageInfo);

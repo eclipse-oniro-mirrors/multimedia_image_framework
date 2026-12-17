@@ -27,6 +27,7 @@
 #include "image_source.h"
 #include "log_tags.h"
 #include "media_errors.h"
+#include "pixel_map_purgeable_guard.h"
 #include "pixel_yuv.h"
 #if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
 #include "v1_0/buffer_handle_meta_key_type.h"
@@ -614,6 +615,7 @@ uint32_t CheckIfConvertRGB1010102ToRGBA8888(std::shared_ptr<PixelMap> &srcPixelM
         return ERR_IMAGE_INVALID_PARAMETER;
     }
     AllocatorType dstType = AllocatorType::DMA_ALLOC;
+    EnsurePixelMapWritableForPurgeable(srcPixelMap.get(), __func__);
     ImageInfo imageInfo;
     srcPixelMap->GetImageInfo(imageInfo);
     uint32_t ret = SUCCESS;
@@ -635,6 +637,8 @@ uint32_t ImageFormatConvert::RGBConvertImageFormatOption(std::shared_ptr<PixelMa
         IMAGE_LOGE("get convert function by format failed!");
         return CheckIfConvertRGB1010102ToRGBA8888(srcPixelMap, destFormat);
     }
+    std::shared_ptr<PixelMap> srcKeepAlive = srcPixelMap;
+    ScopedPurgeableReadPin readPin(srcKeepAlive.get(), "RGBConvertImageFormatOption");
     const_uint8_buffer_type srcBuffer = srcPixelMap->GetPixels();
     ImageInfo imageInfo;
     srcPixelMap->GetImageInfo(imageInfo);
@@ -687,6 +691,7 @@ uint32_t ImageFormatConvert::RGBConvertImageFormatOptionUnique(
     ConvertFunction cvtFunc = GetConvertFuncByFormat(srcFormat, destFormat);
     bool cond = cvtFunc == nullptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "get convert function by format failed!");
+    auto readPin = std::make_unique<ScopedPurgeableReadPin>(srcPixelMap.get(), __func__);
     const_uint8_buffer_type srcBuffer = srcPixelMap->GetPixels();
     ImageInfo imageInfo;
     srcPixelMap->GetImageInfo(imageInfo);
@@ -722,6 +727,8 @@ uint32_t ImageFormatConvert::RGBConvertImageFormatOptionUnique(
         memory->Release();
         return IMAGE_RESULT_FORMAT_CONVERT_FAILED;
     }
+    // Release read pin before MakeDestPixelMapUnique replaces and destroys the old unique_ptr.
+    readPin.reset();
     auto ret = MakeDestPixelMapUnique(srcPixelMap, imageInfo, destInfo, memory->extend.data);
     if (ret != SUCCESS) {
         memory->Release();
@@ -797,6 +804,8 @@ uint32_t ImageFormatConvert::YUVConvertImageFormatOption(std::shared_ptr<PixelMa
     YUVConvertFunction yuvCvtFunc = YUVGetConvertFuncByFormat(srcFormat, destFormat);
     bool cond = yuvCvtFunc == nullptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER, "get convert function by format failed!");
+    std::shared_ptr<PixelMap> srcKeepAlive = srcPixelMap;
+    ScopedPurgeableReadPin readPin(srcKeepAlive.get(), __func__);
     const_uint8_buffer_type data = srcPixelMap->GetPixels();
     YUVDataInfo yDInfo;
 #if !defined(CROSS_PLATFORM)

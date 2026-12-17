@@ -24,6 +24,7 @@
 
 #include "image_source.h"
 #include "pixel_map.h"
+#include "pixel_map_purgeable_source_backing.h"
 #include "purgeable_mem_builder.h"
 
 namespace OHOS {
@@ -31,11 +32,14 @@ namespace Media {
 
 class DecodeRebuilder final : public PixelMapRebuilder {
 public:
-    DecodeRebuilder(std::unique_ptr<ImageSource> backupImageSource, uint32_t index, const DecodeOptions &options);
+    DecodeRebuilder(std::shared_ptr<PurgeableSourceBacking> backing, const SourceOptions &sourceOptions,
+        MemoryUsagePreference preference, uint32_t index, const DecodeOptions &options);
     bool Rebuild(std::shared_ptr<PixelMap> &temporaryPixelmap) override;
 
 private:
-    std::unique_ptr<ImageSource> backupImageSource_;
+    std::shared_ptr<PurgeableSourceBacking> backing_;
+    SourceOptions sourceOptions_;
+    MemoryUsagePreference preference_ = MemoryUsagePreference::DEFAULT;
     uint32_t index_ = 0;
     DecodeOptions options_;
 };

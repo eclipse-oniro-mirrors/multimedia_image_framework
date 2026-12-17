@@ -319,6 +319,7 @@ void PixelMap::SetPurgeableMemPtr(std::shared_ptr<PurgeableMem::PurgeableMemBase
     }
     std::atomic_store(&purgeableRebuildState_, std::move(rebuildState));
     std::atomic_store(&purgeableMemPtr_, std::move(pmPtr));
+    hasPurgeable_.store(true, std::memory_order_release);
 }
 
 bool PixelMap::IsPurgeableReentry(const char *operation) const
@@ -500,6 +501,7 @@ void PixelMap::ClearPurgeableResourcesLocked(const std::shared_ptr<PixelMapRebui
         std::shared_ptr<PurgeableMem::PurgeableMemBase>());
     // In-flight operations retain their own state snapshot; new operations see an ordinary PixelMap.
     std::atomic_store(&purgeableRebuildState_, std::shared_ptr<PixelMapRebuildState>());
+    hasPurgeable_.store(false, std::memory_order_release);
 }
 
 bool PixelMap::DisablePurgeable()
@@ -530,6 +532,133 @@ bool PixelMap::DisablePurgeable(bool &unsupported)
     lock.unlock();
     ClearPurgeableResources(state, purgeableMemory);
     return true;
+}
+
+bool PixelMap::BeginInternalPurgeableRead(bool &pinned, const char *operation) const
+{
+    pinned = false;
+    if (!HasPurgeableFast()) {
+        return true;
+    }
+    if (IsPurgeableReentry(operation)) {
+        return false;
+    }
+    RebuilderReleaseScope releaseScope;
+    std::shared_ptr<PixelMapRebuildState> state;
+    std::shared_lock<std::shared_mutex> lock;
+    auto purgeableMemory = LockPurgeableMemory(state, lock);
+    if (purgeableMemory == nullptr) {
+        return true;
+    }
+    int status = purgeableMemory->GetPinStatus();
+    if (status == -1) {
+        lock.unlock();
+        const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
+        return true;
+    }
+    if (status < -1) {
+        IMAGE_LOGE("%{public}s purgeable fallback got invalid pin status, id:%{public}u, status:%{public}d",
+            operation, GetUniqueId(), status);
+        return false;
+    }
+    if (!purgeableMemory->BeginRead()) {
+        IMAGE_LOGE("%{public}s purgeable fallback failed to pin or rebuild PixelMap %{public}u",
+            operation, GetUniqueId());
+        return false;
+    }
+    status = purgeableMemory->GetPinStatus();
+    lock.unlock();
+    if (status == -1) {
+        const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
+        return true;
+    }
+    if (status < -1) {
+        IMAGE_LOGE("%{public}s purgeable fallback got invalid pin status after BeginRead, id:%{public}u, "
+            "status:%{public}d", operation, GetUniqueId(), status);
+    }
+    pinned = true;
+    return true;
+}
+
+void PixelMap::EndInternalPurgeableRead(bool pinned, const char *operation) const
+{
+    if (!pinned || !HasPurgeableFast()) {
+        return;
+    }
+    if (IsPurgeableReentry(operation)) {
+        return;
+    }
+    RebuilderReleaseScope releaseScope;
+    std::shared_ptr<PixelMapRebuildState> state;
+    std::shared_lock<std::shared_mutex> lock;
+    auto purgeableMemory = LockPurgeableMemory(state, lock);
+    if (purgeableMemory == nullptr) {
+        return;
+    }
+    int before = purgeableMemory->GetPinStatus();
+    if (before == -1) {
+        lock.unlock();
+        const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
+        return;
+    }
+    if (before <= 0) {
+        IMAGE_LOGE("%{public}s purgeable fallback skip EndRead with pin count:%{public}d, id:%{public}u",
+            operation, before, GetUniqueId());
+        return;
+    }
+    if (!purgeableMemory->EndRead()) {
+        lock.unlock();
+        const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
+        return;
+    }
+    int after = purgeableMemory->GetPinStatus();
+    lock.unlock();
+    if (after == -1) {
+        const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
+    } else if (after < -1) {
+        IMAGE_LOGE("%{public}s purgeable fallback got invalid pin count after EndRead, id:%{public}u, "
+            "before:%{public}d, after:%{public}d", operation, GetUniqueId(), before, after);
+    }
+}
+
+bool PixelMap::BeginMarshallingPurgeable(bool isDisplay, bool &pinned) const
+{
+    pinned = false;
+    if (!HasPurgeableFast()) {
+        return true;
+    }
+    const char *op = isDisplay ? "MarshallingWithIsDisplay" : "Marshalling";
+#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+    bool isSharedFdAllocator =
+        (allocatorType_ == AllocatorType::SHARE_MEM_ALLOC || allocatorType_ == AllocatorType::DMA_ALLOC);
+    if (!isDisplay && isSharedFdAllocator) {
+        return DisablePurgeableForRawAccess(op);
+    }
+#endif
+    return BeginInternalPurgeableRead(pinned, op);
+}
+
+void PixelMap::EndMarshallingPurgeable(bool pinned, bool isDisplay) const
+{
+    if (!pinned) {
+        return;
+    }
+    EndInternalPurgeableRead(pinned, isDisplay ? "MarshallingWithIsDisplay" : "Marshalling");
+}
+
+void PixelMap::EnsureWritableForPurgeable(const char *operation)
+{
+    if (!HasPurgeableFast()) {
+        return;
+    }
+    if (IsPurgeableReentry(operation)) {
+        return;
+    }
+    bool unsupported = false;
+    if (!DisablePurgeable(unsupported)) {
+        IMAGE_LOGE("%{public}s failed to disable purgeable PixelMap %{public}u, unsupported:%{public}d",
+            operation, GetUniqueId(), unsupported);
+    }
 }
 
 bool PixelMap::SetPurgeableRebuilder(std::unique_ptr<PixelMapRebuilder> rebuilder)
@@ -1620,6 +1749,7 @@ bool PixelMap::SourceCropAndConvert(PixelMap &source, const ImageInfo &srcImageI
         IMAGE_LOGE("dstPixels memset_s failed.");
     }
     Position srcPosition { srcRect.left, srcRect.top };
+    ScopedPurgeableReadPin readPin(&source, __func__);
     if (!PixelConvertAdapter::ReadPixelsConvert(source.GetPixels(), srcPosition, source.GetRowStride(), srcImageInfo,
         dstPixels, dstPixelMap.GetRowStride(), dstImageInfo)) {
         IMAGE_LOGE("pixel convert in adapter failed.");
@@ -1704,6 +1834,7 @@ static bool GetCopyMemoryLayout(AbsMemory &memory, uint64_t &capacity, int32_t &
 
 bool PixelMap::CopyPixMapToDst(PixelMap &source, AbsMemory &dstMemory, uint32_t bufferSize)
 {
+    ScopedPurgeableReadPin readPin(&source, __func__);
     uint64_t dstCapacity = 0;
     int32_t dstStride = 0;
     CHECK_ERROR_RETURN_RET_LOG(source.GetPixels() == nullptr ||
@@ -1761,6 +1892,7 @@ static void SetDstPixelMapInfo(PixelMap &source, PixelMap &dstPixelMap, void* ds
 
 bool PixelMap::CopyPixelMap(PixelMap &source, PixelMap &dstPixelMap, int32_t &error)
 {
+    ScopedPurgeableReadPin readPin(&source, __func__);
     if (source.GetPixels() == nullptr) {
         IMAGE_LOGE("source pixelMap data invalid");
         error = IMAGE_RESULT_GET_DATA_ABNORMAL;
@@ -1825,6 +1957,7 @@ bool CheckImageInfo(const ImageInfo &imageInfo, int32_t &errorCode, AllocatorTyp
 static unique_ptr<PixelMap> CloneAstc(PixelMap *srcAstc, int32_t &errorCode)
 {
 #if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+    ScopedPurgeableReadPin readPin(srcAstc, "CloneAstc");
     const int32_t requiredSize = srcAstc->GetByteCount();
     const uint32_t astcSize = srcAstc->GetCapacity();
     if (srcAstc->GetPixels() == nullptr || requiredSize <= 0 || astcSize > INT32_MAX ||
@@ -2171,6 +2304,7 @@ bool PixelMap::GetARGB32Color(int32_t x, int32_t y, uint32_t &color)
         IMAGE_LOGE("pixel format not supported.");
         return false;
     }
+    ScopedPurgeableReadPin readPin(this, __func__);
     const uint8_t *src = GetPixel(x, y);
     if (src == nullptr) {
         IMAGE_LOGE("get pixel color error.");
@@ -2186,6 +2320,7 @@ bool PixelMap::GetRGBA1010102Color(int32_t x, int32_t y, uint32_t &color)
         IMAGE_LOGE("%{public}s pixel format not supported, format: %{public}d", __func__, imageInfo_.pixelFormat);
         return false;
     }
+    ScopedPurgeableReadPin readPin(this, __func__);
     const uint8_t *src = GetPixel(x, y);
     if (src == nullptr) {
         IMAGE_LOGE("%{public}s get pixel color error.", __func__);
@@ -2470,6 +2605,28 @@ AlphaType PixelMap::GetAlphaType()
     return imageInfo_.alphaType;
 }
 
+bool PixelMap::DisablePurgeableForRawAccess(const char *operation) const
+{
+#ifdef IMAGE_PURGEABLE_PIXELMAP
+    if (!HasPurgeableFast()) {
+        return true;
+    }
+    const char *op = (operation != nullptr) ? operation : "";
+    if (IsPurgeableReentry(op)) {
+        return false;
+    }
+    bool unsupported = false;
+    if (!const_cast<PixelMap *>(this)->DisablePurgeable(unsupported)) {
+        IMAGE_LOGE("%{public}s failed to disable purgeable PixelMap %{public}u, unsupported:%{public}d",
+            op, GetUniqueId(), unsupported);
+        return false;
+    }
+#else
+    (void)operation;
+#endif
+    return true;
+}
+
 const uint8_t *PixelMap::GetPixels()
 {
     if (!AttachAddrBySurfaceBuffer()) {
@@ -2477,6 +2634,14 @@ const uint8_t *PixelMap::GetPixels()
         return nullptr;
     }
     return data_;
+}
+
+void *PixelMap::GetWritablePixels() const
+{
+    if (!const_cast<PixelMap *>(this)->AttachAddrBySurfaceBuffer()) {
+        return nullptr;
+    }
+    return static_cast<void *>(data_);
 }
 
 void PixelMap::SetAstcHdr(bool astcHdr)
@@ -2543,6 +2708,8 @@ bool PixelMap::IsSameImage(const PixelMap &other)
         return false;
     }
     uint64_t size = static_cast<uint64_t>(rowDataSize_) * static_cast<uint64_t>(imageInfo_.size.height);
+    ScopedPurgeableReadPin selfPin(this, __func__);
+    ScopedPurgeableReadPin otherPin(this == &other ? nullptr : &other, __func__);
     if (memcmp(data_, other.data_, size) != 0) {
         IMAGE_LOGI("IsSameImage memcmp is not same");
         return false;
@@ -2553,6 +2720,8 @@ bool PixelMap::IsSameImage(const PixelMap &other)
 uint32_t PixelMap::ReadPixels(const uint64_t &bufferSize, uint8_t *dst)
 {
     ImageTrace imageTrace("ReadPixels by bufferSize");
+    // Acquire purgeable pin before pixelDataMutex_ to preserve lock ordering against Build().
+    ScopedPurgeableReadPin readPin(this, __func__);
     std::shared_lock<std::shared_mutex> lock(*pixelDataMutex_);
     CHECK_ERROR_RETURN_RET_LOG(IsYUV(imageInfo_.pixelFormat), ERR_IMAGE_INVALID_PARAMETER,
         "base PixelMap ReadPixels does not support YUV");
@@ -2635,6 +2804,7 @@ uint32_t PixelMap::ReadARGBPixels(const uint64_t &bufferSize, uint8_t *dst)
         return ERR_IMAGE_INVALID_PARAMETER;
     }
 
+    ScopedPurgeableReadPin readPin(this, __func__);
     if (imageInfo_.pixelFormat == PixelFormat::ALPHA_F16) {
         uint32_t *out = reinterpret_cast<uint32_t *>(dst);
         for (int32_t y = 0; y < imageInfo_.size.height; ++y) {
@@ -2678,6 +2848,7 @@ uint32_t PixelMap::ReadPixels(const RWPixelsOptions &opts)
         IMAGE_LOGE("read pixels by rect this pixel data is null, isUnMap %{public}d.", isUnMap_);
         return ERR_IMAGE_READ_PIXELMAP_FAILED;
     }
+    ScopedPurgeableReadPin readPin(this, __func__);
     ImageInfo dstImageInfo =
         MakeImageInfo(opts.region.width, opts.region.height, opts.pixelFormat, AlphaType::IMAGE_ALPHA_TYPE_UNPREMUL);
     Position srcPosition { opts.region.left, opts.region.top };
@@ -2730,6 +2901,7 @@ uint32_t PixelMap::ReadPixel(const Position &pos, uint32_t &dst)
         IMAGE_LOGE("%{public}d:read pixel by pos source data is null, isUnMap %{public}d.", uniqueId_, isUnMap_);
         return ERR_IMAGE_READ_PIXELMAP_FAILED;
     }
+    ScopedPurgeableReadPin readPin(this, __func__);
     if (imageInfo_.pixelFormat == PixelFormat::ALPHA_F16) {
         const uint8_t *pixel = GetPixel(pos.x, pos.y);
         if (pixel == nullptr) {
@@ -2780,6 +2952,7 @@ uint32_t PixelMap::ResetConfig(const Size &size, const PixelFormat &format)
         return ERR_IMAGE_INVALID_PARAMETER;
     }
     ImageInfo dstInfo = MakeImageInfo(size.width, size.height, format, dstAlphaType);
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     uint32_t ret = SetImageInfo(dstInfo, true);
     if (ret != SUCCESS) {
         IMAGE_LOGE("ResetConfig call SetImageInfo Failed. ret:%{public}u", ret);
@@ -2797,6 +2970,9 @@ bool PixelMap::SetAlphaType(const AlphaType &alphaType)
     }
     ImageInfo dstInfo = imageInfo_;
     dstInfo.alphaType = type;
+    if (type != imageInfo_.alphaType) {
+        EnsurePixelMapWritableForPurgeable(this, __func__);
+    }
     uint32_t ret = SetImageInfo(dstInfo, true);
     if (ret != SUCCESS) {
         IMAGE_LOGE("SetAlphaType call SetImageInfo Failed. ret:%{public}u", ret);
@@ -2825,6 +3001,7 @@ uint32_t PixelMap::WritePixel(const Position &pos, const uint32_t &color)
         IMAGE_LOGE("write pixel by pos but current pixelmap data is nullptr, isUnMap %{public}d.", isUnMap_);
         return ERR_IMAGE_WRITE_PIXELMAP_FAILED;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     if (imageInfo_.pixelFormat == PixelFormat::ALPHA_F16) {
         uint8_t *pixel = const_cast<uint8_t *>(GetPixel(pos.x, pos.y));
         if (pixel == nullptr) {
@@ -2947,6 +3124,7 @@ uint32_t PixelMap::WritePixels(const RWPixelsOptions &opts)
     if (ret != SUCCESS) {
         return ret;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 
     Position dstPosition { opts.region.left, opts.region.top };
     ImageInfo srcInfo =
@@ -3008,6 +3186,7 @@ uint32_t PixelMap::WritePixels(const uint8_t *source, const uint64_t &bufferSize
         ERR_IMAGE_INVALID_PARAMETER, "write pixels source buffer size invalid");
     CHECK_ERROR_RETURN_RET_LOG(!CheckPixelMapRowLayout(height, rowBytes, dstStride, dstCapacity),
         ERR_IMAGE_WRITE_PIXELMAP_FAILED, "write pixels destination layout invalid");
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 
     for (int32_t row = 0; row < height; ++row) {
         const uint64_t srcOffset = static_cast<uint64_t>(row) * rowBytes;
@@ -3057,6 +3236,7 @@ uint32_t PixelMap::WritePixelsWithSourceFormat(const RWPixelsOptions &opts)
     if (ret != SUCCESS) {
         return ret;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 
     Position dstPosition { opts.region.left, opts.region.top };
     ImageInfo srcInfo =
@@ -3107,6 +3287,7 @@ bool PixelMap::WritePixels(const uint32_t &color)
         IMAGE_LOGE("erase pixels by color current pixel map data is null, %{public}d.", isUnMap_);
         return false;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     if (imageInfo_.pixelFormat == PixelFormat::ALPHA_F16) {
         uint8_t alpha = GetColorComp(color, BGRA32_A_SHIFT);
         for (int32_t y = 0; y < imageInfo_.size.height; ++y) {
@@ -3517,6 +3698,14 @@ static bool WriteRecoveredAshMemToParcel(Parcel &parcel, const uint8_t *src, int
 
 bool PixelMap::WriteMemInfoToParcel(Parcel &parcel, const int32_t &bufferSize) const
 {
+    return WriteMemInfoToParcel(parcel, bufferSize, nullptr);
+}
+
+bool PixelMap::WriteMemInfoToParcel(Parcel &parcel, const int32_t &bufferSize, bool *sharedFdWritten) const
+{
+    if (sharedFdWritten != nullptr) {
+        *sharedFdWritten = false;
+    }
 #if !defined(_WIN32) && !defined(_APPLE) &&!defined(IOS_PLATFORM) &&!defined(ANDROID_PLATFORM)
     if (allocatorType_ == AllocatorType::SHARE_MEM_ALLOC) {
         if (!parcel.WriteInt32(bufferSize)) {
@@ -3542,6 +3731,9 @@ bool PixelMap::WriteMemInfoToParcel(Parcel &parcel, const int32_t &bufferSize) c
             IMAGE_LOGE("write pixel map fd:[%{public}d] to parcel failed.", *fd);
             return false;
         }
+        if (sharedFdWritten != nullptr) {
+            *sharedFdWritten = true;
+        }
     } else if (allocatorType_ == AllocatorType::DMA_ALLOC) {
         if (!parcel.WriteInt32(bufferSize)) {
             return false;
@@ -3555,6 +3747,9 @@ bool PixelMap::WriteMemInfoToParcel(Parcel &parcel, const int32_t &bufferSize) c
         if (ret != GSError::GSERROR_OK) {
             IMAGE_LOGE("write pixel map to message parcel failed: %{public}s.", GSErrorStr(ret).c_str());
             return false;
+        }
+        if (sharedFdWritten != nullptr) {
+            *sharedFdWritten = true;
         }
     } else {
         if (!WriteImageData(parcel, bufferSize)) {
@@ -3643,7 +3838,36 @@ bool PixelMap::WriteAstcInfoToParcel(Parcel &parcel) const
 
 bool PixelMap::Marshalling(Parcel &parcel) const
 {
-    std::shared_lock<std::shared_mutex> lock(*pixelDataMutex_);
+    return MarshallingWithIsDisplay(parcel, false);
+}
+
+#ifdef IMAGE_PURGEABLE_PIXELMAP
+namespace {
+template <typename Fn>
+class ScopedMarshallingRollback {
+public:
+    explicit ScopedMarshallingRollback(Fn &&fn) : fn_(std::move(fn)) {}
+    ~ScopedMarshallingRollback()
+    {
+        if (active_) {
+            fn_();
+        }
+    }
+    void Dismiss()
+    {
+        active_ = false;
+    }
+
+private:
+    Fn fn_;
+    bool active_ = true;
+};
+} // namespace
+#endif
+
+bool PixelMap::WritePixelMapParcelBody(Parcel &parcel, bool &sharedFdWritten) const
+{
+    sharedFdWritten = false;
     int32_t PIXEL_MAP_INFO_MAX_LENGTH = 128;
     if (ImageUtils::CheckMulOverflow(imageInfo_.size.height, rowDataSize_)) {
         IMAGE_LOGE("pixelmap invalid params, height:%{public}d, rowDataSize:%{public}d.",
@@ -3664,22 +3888,45 @@ bool PixelMap::Marshalling(Parcel &parcel) const
         IMAGE_LOGE("write info to parcel failed.");
         return false;
     }
-    if (!WriteMemInfoToParcel(parcel, bufferSize)) {
+    if (!WriteMemInfoToParcel(parcel, bufferSize, &sharedFdWritten)) {
         IMAGE_LOGE("write memory info to parcel failed.");
         return false;
     }
-
     if (!WriteTransformDataToParcel(parcel)) {
         IMAGE_LOGE("write transformData to parcel failed.");
         return false;
     }
-
     FlushCache();
-
     {
-        std::lock_guard<std::mutex> lock(*propertiesDirtyMutex_);
+        std::lock_guard<std::mutex> propLock(*propertiesDirtyMutex_);
         isPropertiesDirty_ = false;
     }
+    return true;
+}
+
+bool PixelMap::MarshallingWithIsDisplay(Parcel &parcel, bool isDisplay) const
+{
+#ifdef IMAGE_PURGEABLE_PIXELMAP
+    bool marshallingPinned = false;
+    if (!BeginMarshallingPurgeable(isDisplay, marshallingPinned)) {
+        return false;
+    }
+    ScopedMarshallingRollback pinRollback([this, isDisplay, marshallingPinned]() {
+        EndMarshallingPurgeable(marshallingPinned, isDisplay);
+    });
+#else
+    (void)isDisplay;
+#endif
+    std::shared_lock<std::shared_mutex> lock(*pixelDataMutex_);
+    bool sharedFdWritten = false;
+    if (!WritePixelMapParcelBody(parcel, sharedFdWritten)) {
+        return false;
+    }
+#ifdef IMAGE_PURGEABLE_PIXELMAP
+    if (isDisplay && sharedFdWritten) {
+        pinRollback.Dismiss();
+    }
+#endif
     return true;
 }
 
@@ -4264,6 +4511,7 @@ bool PixelMap::EncodeTlv(std::vector<uint8_t> &buff) const
         return false;
     }
     ImageUtils::WriteVarint(buff, static_cast<int32_t>(dataSize));
+    ScopedPurgeableReadPin readPin(this, __func__);
     WriteData(buff, data_, imageInfo_.size.height, rowDataSize_, rowStride_);
     ImageUtils::WriteUint8(buff, TLV_END); // end tag
     return true;
@@ -4892,7 +5140,7 @@ uint32_t PixelMap::CheckAlphaFormatInput(PixelMap &wPixelMap, const bool isPremu
     wPixelMap.GetImageInfo(dstImageInfo);
     uint32_t dstPixelSize = wPixelMap.GetCapacity();
     int32_t dstPixelBytes = wPixelMap.GetPixelBytes();
-    void* dstData = wPixelMap.GetWritablePixels();
+    void *dstData = wPixelMap.AttachAddrBySurfaceBuffer() ? static_cast<void *>(wPixelMap.data_) : nullptr;
     int32_t stride = wPixelMap.GetRowStride();
 
     if (isUnMap_ || dstData == nullptr || data_ == nullptr) {
@@ -4971,6 +5219,8 @@ uint32_t PixelMap::ConvertAlphaFormat(PixelMap &wPixelMap, const bool isPremul)
         IMAGE_LOGE("ConvertAlphaFormat does not support astc or Y8");
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    ScopedPurgeableReadPin srcPin(this == &wPixelMap ? nullptr : this, __func__);
+    EnsurePixelMapWritableForPurgeable(&wPixelMap, __func__);
     ImageInfo dstImageInfo;
     wPixelMap.GetImageInfo(dstImageInfo);
     void* dstData = wPixelMap.GetWritablePixels();
@@ -5054,6 +5304,7 @@ uint32_t PixelMap::SetAlpha(const float percent)
             GetNamedPixelFormat(pixelFormat).c_str(), pixelBytes_);
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 
     for (int i = 0; i < GetHeight(); i++) {
         for (int j = 0; j < rowDataSize_; j += pixelBytes_) {
@@ -5294,6 +5545,7 @@ uint32_t PixelMap::ApplyAffineTransform(TransInfos &infos, AntiAliasingOption op
         IMAGE_LOGE("[ApplyAffineTransform] PixelMap is not modifiable");
         return ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 
     std::lock_guard<std::mutex> lock(*translationMutex_);
     return ApplyAffineTransformLocked(infos, option);
@@ -5472,6 +5724,7 @@ uint32_t PixelMap::ScaleWithSLR(float xAxis, float yAxis)
         IMAGE_LOGE("PixelMap::scale with SLR does not support negative scale ratio");
         return ERR_IMAGE_TRANSFORM;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 
     PostProc postProc;
     if (!postProc.ScalePixelMapWithSLR(desiredSize, *this)) {
@@ -5514,6 +5767,15 @@ bool PixelMap::resize(float xAxis, float yAxis)
     if (!IsModifiable()) {
         IMAGE_LOGE("[ApplyAffineTransform] PixelMap is not modifiable");
         return false;
+    }
+    if (HasPixelMapPurgeableFast(this)) {
+        lock.unlock();
+        EnsurePixelMapWritableForPurgeable(this, __func__);
+        lock.lock();
+        if (!IsModifiable()) {
+            IMAGE_LOGE("[ApplyAffineTransform] PixelMap is not modifiable");
+            return false;
+        }
     }
     if (ApplyAffineTransformLocked(infos, AntiAliasingOption::NONE) != SUCCESS) {
         IMAGE_LOGE("resize falied");
@@ -5591,6 +5853,15 @@ uint32_t PixelMap::Rotate(float degrees)
         IMAGE_LOGE("[ApplyAffineTransform] PixelMap is not modifiable");
         return ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY;
     }
+    if (HasPixelMapPurgeableFast(this)) {
+        lock.unlock();
+        EnsurePixelMapWritableForPurgeable(this, __func__);
+        lock.lock();
+        if (!IsModifiable()) {
+            IMAGE_LOGE("[ApplyAffineTransform] PixelMap is not modifiable");
+            return ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY;
+        }
+    }
     uint32_t errCode = ApplyAffineTransformLocked(infos, AntiAliasingOption::NONE);
     if (errCode != SUCCESS) {
         IMAGE_LOGE("rotate failed");
@@ -5663,6 +5934,18 @@ uint32_t PixelMap::Crop(const Rect &rect)
     if (imageInfo_.pixelFormat == PixelFormat::Y8) {
         IMAGE_LOGE("Crop does not support Y8");
         return ERR_IMAGE_DATA_UNSUPPORT;
+    }
+    if (HasPixelMapPurgeableFast(this) && rect.left >= 0 && rect.top >= 0 && rect.width > 0 && rect.height > 0 &&
+        rect.left <= imageInfo_.size.width - rect.width && rect.top <= imageInfo_.size.height - rect.height &&
+        !(rect.left == 0 && rect.top == 0 && rect.width == imageInfo_.size.width &&
+            rect.height == imageInfo_.size.height)) {
+        lock.unlock();
+        EnsurePixelMapWritableForPurgeable(this, __func__);
+        lock.lock();
+        if (!IsModifiable()) {
+            IMAGE_LOGE("[PixelMap] crop can't be performed: PixelMap is not modifiable");
+            return ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY;
+        }
     }
     ImageTrace imageTrace("PixelMap crop");
     ImageInfo imageInfo;
@@ -5928,6 +6211,7 @@ uint32_t PixelMap::ToSdr(PixelFormat format, bool toSRGB)
         IMAGE_LOGI("pixelmap is not support tosdr");
         return ERR_MEDIA_INVALID_OPERATION;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     AllocatorType dstType = AllocatorType::DMA_ALLOC;
     ImageInfo imageInfo;
     GetImageInfo(imageInfo);
@@ -6048,6 +6332,7 @@ uint32_t PixelMap::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grColor
         IMAGE_LOGE("PixelMap::ApplyColorSpace falied, isUnMap %{public}d", isUnMap_);
         return ERR_IMAGE_COLOR_CONVERT;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     if (GetAllocatorType() == AllocatorType::DMA_ALLOC && GetFd() != nullptr) {
         SurfaceBuffer* sbBuffer = static_cast<SurfaceBuffer*>(GetFd());
         rowStride = static_cast<uint64_t>(sbBuffer->GetStride());
@@ -6087,6 +6372,7 @@ uint32_t PixelMap::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grColor
 
 std::unique_ptr<PixelMap> PixelMap::ConvertFromAstc(PixelMap *source, uint32_t &errorCode, PixelFormat destFormat)
 {
+    ScopedPurgeableReadPin readPin(source, __func__);
     if (destFormat != PixelFormat::ALPHA_F16) {
         return PixelConvert::AstcToRgba(source, errorCode, destFormat);
     }

@@ -355,6 +355,9 @@ static int32_t PixelMapNapiAccessPixels(PixelMapNapi* native, PixelMapNapiArgs* 
     if (pixelmap == nullptr) {
         return error != 0 ? error : IMAGE_RESULT_INVALID_PARAMETER;
     }
+    if (!pixelmap->DisablePurgeableForRawAccess(__func__)) {
+        return IMAGE_RESULT_GET_DATA_ABNORMAL;
+    }
     native->LockPixelMap();
     *(args->outAddr) = static_cast<uint8_t*>(pixelmap->GetWritablePixels());
     return pixelmap->errorCode == 0 ? IMAGE_RESULT_SUCCESS : pixelmap->errorCode;

@@ -47,6 +47,16 @@
     *ImageKvMetadata*;
     *MemoryManager*;
     *FilePackerStream*;
+    *PurgeableFileBacking*ProbeFs*;
+    *PurgeableFileBacking*IsFsAllowed*;
+    *PurgeableFileBacking*GetEffectiveLimit*;
+    *PurgeableFileBacking*Create*;
+    *PurgeableFileBacking*GetActiveCount*;
+    *PurgeableFileBacking*CreateRebuildStream*;
+    *PurgeableMemoryBacking*CreateRebuildStream*;
+    *PurgeableSourceBacking*AcquireFileBacking*;
+    *PurgeableSourceBacking*AcquireMemoryBacking*;
+    *DecodeRebuilder*;
   local:
     *;
 };

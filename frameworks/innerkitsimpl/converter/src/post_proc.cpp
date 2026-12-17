@@ -27,6 +27,7 @@
 #include "image_utils.h"
 #include "media_errors.h"
 #include "memory_manager.h"
+#include "pixel_map_purgeable_guard.h"
 #include "pixel_yuv_utils.h"
 #include "pixel_convert_adapter.h"
 #ifndef _WIN32
@@ -166,6 +167,7 @@ bool PostProc::CenterScale(const Size &size, PixelMap &pixelMap)
     float heightScale = static_cast<float>(targetHeight) / static_cast<float>(srcHeight);
     float scale = max(widthScale, heightScale);
     if (pixelMap.IsAstc() && scale > 0) {
+        EnsurePixelMapWritableForPurgeable(&pixelMap, __func__);
         TransformData transformData;
         pixelMap.GetTransformData(transformData);
         transformData.scaleX *= scale;

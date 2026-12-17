@@ -406,9 +406,13 @@ private:
         bool *isPartialOutput = nullptr);
 #ifdef IMAGE_PURGEABLE_PIXELMAP
     friend class PurgeablePixelMapBuilder;
+    friend class DecodeRebuilder;
     bool IsPurgeableRequested(const DecodeOptions &opts) const;
-    bool ShouldMakePurgeable(const DecodeOptions &opts, PixelMap &pixelMap, bool isPartialOutput) const;
-    std::unique_ptr<ImageSource> CreateBackupImageSource();
+    bool ShouldMakePurgeable(const DecodeOptions &opts, PixelMap &pixelMap, bool isPartialOutput,
+        uint32_t index = 0) const;
+    // 仅供 DecodeRebuilder 在重建时使用：基于临时流创建不再触发 purgeable 的内部 ImageSource。
+    static std::unique_ptr<ImageSource> CreatePurgeableRebuildSource(std::unique_ptr<SourceStream> &&stream,
+        const SourceOptions &opts, MemoryUsagePreference preference);
     bool TryMakePurgeable(uint32_t index, const DecodeOptions &opts, std::unique_ptr<PixelMap> &pixelMap,
         bool isPartialOutput);
 #endif

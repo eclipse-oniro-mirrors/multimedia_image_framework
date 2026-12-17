@@ -786,13 +786,7 @@ public:
         return useSourceAsResponse_;
     }
 
-    NATIVEEXPORT virtual void *GetWritablePixels() const
-    {
-        if (!const_cast<PixelMap*>(this)->AttachAddrBySurfaceBuffer()) {
-            return nullptr;
-        }
-        return static_cast<void *>(data_);
-    }
+    NATIVEEXPORT virtual void *GetWritablePixels() const;
 
     NATIVEEXPORT virtual uint32_t GetUniqueId() const
     {
@@ -803,6 +797,10 @@ public:
      * Serialize the pixelmap into a parcel.
      */
     NATIVEEXPORT virtual bool Marshalling(Parcel &data) const override;
+    /**
+     * Serialize the pixelmap into a parcel, distinguishing RenderService display handoff from generic IPC.
+     */
+    NATIVEEXPORT bool MarshallingWithIsDisplay(Parcel &data, bool isDisplay = false) const;
     /**
      * Deserialize the parcel to generate the pixelmap.
      */
@@ -870,6 +868,8 @@ public:
     NATIVEEXPORT void SetPurgeableMemPtr(std::shared_ptr<PurgeableMem::PurgeableMemBase> pmPtr,
         std::shared_ptr<PixelMapRebuildState> rebuildState);
 
+    // For maps decoded from a file path or fd, rebuilding may read the source file again. Once that file has been
+    // modified, truncated, or become unreadable, Pin and DisablePurgeable keep failing; release and decode again.
     NATIVEEXPORT bool PinPurgeableMemory();
     // On failure, unsupported distinguishes an ordinary/disabled map from invalid content or state.
     NATIVEEXPORT bool PinPurgeableMemory(bool &unsupported);
@@ -880,6 +880,7 @@ public:
     NATIVEEXPORT bool SetPurgeableRebuilder(std::unique_ptr<PixelMapRebuilder> rebuilder);
     NATIVEEXPORT bool SetPurgeableRebuilder(std::unique_ptr<PixelMapRebuilder> rebuilder, bool &unsupported);
 #endif
+    NATIVEEXPORT bool DisablePurgeableForRawAccess(const char *operation = "") const;
 
     NATIVEEXPORT bool IsAstc()
     {
@@ -1046,6 +1047,8 @@ protected:
     bool ReadPropertiesFromParcel(Parcel &parcel, ImageInfo &imgInfo, AllocatorType &allocatorType,
                                   int32_t &bufferSize, PIXEL_MAP_ERR &error);
     bool WriteMemInfoToParcel(Parcel &parcel, const int32_t &bufferSize) const;
+    bool WriteMemInfoToParcel(Parcel &parcel, const int32_t &bufferSize, bool *sharedFdWritten) const;
+    bool WritePixelMapParcelBody(Parcel &parcel, bool &sharedFdWritten) const;
     static bool ReadMemInfoFromParcel(Parcel &parcel, const ImageInfo &imgInfo, PixelMemInfo &pixelMemInfo,
         PIXEL_MAP_ERR &error,
         std::function<int(Parcel &parcel, std::function<int(Parcel&)> readFdDefaultFunc)> readSafeFdFunc = nullptr);
@@ -1144,6 +1147,18 @@ protected:
     std::shared_ptr<std::mutex> colorSpaceMutex_ = std::make_shared<std::mutex>();
     bool toSdrColorIsSRGB_ = false;
     std::shared_ptr<std::shared_mutex> pixelDataMutex_ = std::make_shared<std::shared_mutex>();
+protected:
+#ifdef IMAGE_PURGEABLE_PIXELMAP
+    bool HasPurgeableFast() const
+    {
+        return hasPurgeable_.load(std::memory_order_acquire);
+    }
+    bool BeginInternalPurgeableRead(bool &pinned, const char *operation) const;
+    void EndInternalPurgeableRead(bool pinned, const char *operation) const;
+    bool BeginMarshallingPurgeable(bool isDisplay, bool &pinned) const;
+    void EndMarshallingPurgeable(bool pinned, bool isDisplay) const;
+    void EnsureWritableForPurgeable(const char *operation);
+#endif
 private:
 #ifdef IMAGE_PURGEABLE_PIXELMAP
     bool IsPurgeableReentry(const char *operation) const;
@@ -1198,6 +1213,15 @@ private:
 
     bool displayOnly_ = false;
     bool astcHdr_ = false;
+#ifdef IMAGE_PURGEABLE_PIXELMAP
+    std::atomic<bool> hasPurgeable_{false};
+    friend class ScopedPurgeableReadPin;
+    friend void RecordDeferredPurgeablePin(const void *owner, const PixelMap *pixelMap);
+    friend void EnsurePixelMapWritableForPurgeable(PixelMap *pixelMap, const char *operation);
+    friend bool HasPixelMapPurgeableFast(const PixelMap *pixelMap);
+#else
+    bool hasPurgeable_ = false;
+#endif
 
     friend class OHOS::Rosen::RSModifiersDraw;
 };

@@ -111,6 +111,20 @@ bool ImageSystemProperties::GetPurgeablePixelMapEnabled()
 #endif
 }
 
+uint32_t ImageSystemProperties::GetPurgeableFileBackingLimit()
+{
+    // 默认上限为 16384，实际生效时会再按当前进程 RLIMIT_NOFILE 的一半封顶。
+    constexpr int32_t defaultLimit = 16384;
+#if !defined(CROSS_PLATFORM) && !defined(_WIN32) && !defined(_APPLE) && \
+    !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+    int32_t limit = system::GetIntParameter<int32_t>("persist.multimedia.image.purgeable.fd_backing_limit",
+        defaultLimit, 0, INT32_MAX);
+    return static_cast<uint32_t>(limit);
+#else
+    return 0;
+#endif
+}
+
 bool ImageSystemProperties::GetAstcEnabled()
 {
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
