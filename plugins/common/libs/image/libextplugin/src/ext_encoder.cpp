@@ -2575,7 +2575,7 @@ uint32_t ExtEncoder::Encode10bitSdrPixelMap(Media::PixelMap* pixelmap, ExtWStrea
 
 uint32_t ExtEncoder::EncodeDualVivid(ExtWStream& outputStream)
 {
-    IMAGE_LOGI("HDR-IMAGE ExtEncoder::EncodeDualVivid");
+    IMAGE_LOGD("HDR-IMAGE ExtEncoder::EncodeDualVivid");
     VpeSurfaceBuffers buffers;
     HdrMetadata metadata;
     if (DecomposeDualVivid(buffers, pixelmap_, encodeFormat_, metadata) != SUCCESS) {
@@ -2877,7 +2877,6 @@ static bool GenerateThumbnailForPicture(Media::Picture *picture, const int32_t &
 
 uint32_t ExtEncoder::EncodePicture()
 {
-    IMAGE_LOGI("ExtEncoder::EncodePicture() IN");
     bool cond = (encodeFormat_ != SkEncodedImageFormat::kJPEG && encodeFormat_ != SkEncodedImageFormat::kHEIF);
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
         "%{public}s: unsupported encode format: %{public}s", __func__, opts_.format.c_str());
@@ -2888,7 +2887,6 @@ uint32_t ExtEncoder::EncodePicture()
         IMAGE_LOGW("%{public}s: Generate thumbnail for picture failed", __func__);
     }
     if (opts_.isEditScene && encodeFormat_ == SkEncodedImageFormat::kHEIF) {
-        IMAGE_LOGE("ExtEncoder::EncodePicture() IN EncodeEditScenePicture HEIF");
         return EncodeEditScenePicture();
     }
     if (encodeFormat_ == SkEncodedImageFormat::kJPEG) {
@@ -2896,7 +2894,6 @@ uint32_t ExtEncoder::EncodePicture()
         ProcessJpegThumbnail();
     }
     ExtWStream wStream(output_);
-    IMAGE_LOGE("ExtEncoder::EncodePicture() IN camera");
     return EncodeCameraScenePicture(wStream);
 }
 
@@ -3054,7 +3051,6 @@ void ExtEncoder::EncodeHeifMetadata(std::vector<ItemRef> &refs, std::vector<Meta
 uint32_t ExtEncoder::EncodeHeifPicture(sptr<SurfaceBuffer>& mainSptr, SkImageInfo mainInfo, bool sdrIsSRGB)
 {
 #ifdef HEIF_HW_ENCODE_ENABLE
-    IMAGE_LOGI("ExtEncoder::EncodeHeifPicture");
     uint32_t error = SUCCESS;
     // Declared before the item vectors so the manual SurfaceBuffer references are released after the
     // encoder items holding the buffers are destroyed.
@@ -3123,7 +3119,7 @@ void ExtEncoder::CheckJpegAuxiliaryTagName()
 
 uint32_t ExtEncoder::EncodeJpegPicture(SkWStream& skStream)
 {
-    IMAGE_LOGI("ExtEncoder::EncodeJpegPicture");
+    IMAGE_LOGD("ExtEncoder::EncodeJpegPicture");
     uint32_t error = ERR_IMAGE_ENCODE_FAILED;
     switch (opts_.desiredDynamicRange) {
         case EncodeDynamicRange::AUTO:
@@ -3264,7 +3260,6 @@ uint32_t ExtEncoder::EncodeJpegPictureDualVividInner(SkWStream& skStream, std::s
 
 uint32_t ExtEncoder::EncodeJpegPictureDualVivid(SkWStream& skStream)
 {
-    IMAGE_LOGI("ExtEncoder::EncodeJpegPictureDualVivid");
     ImageFuncTimer imageFuncTimer("%s enter", __func__);
     bool cond = picture_->HasAuxiliaryPicture(AuxiliaryPictureType::GAINMAP);
     CHECK_ERROR_RETURN_RET_LOG(!cond, ERR_IMAGE_INVALID_PARAMETER, "%{public}s no gainmap in picture", __func__);
@@ -3284,7 +3279,6 @@ uint32_t ExtEncoder::EncodeJpegPictureDualVivid(SkWStream& skStream)
 
 uint32_t ExtEncoder::EncodeJpegPictureSdr(SkWStream& skStream)
 {
-    IMAGE_LOGI("ExtEncoder::EncodeJpegPictureSdr");
     ImageFuncTimer imageFuncTimer("%s enter", __func__);
     auto mainPixelmap = picture_->GetMainPixel();
     bool cond = !mainPixelmap;

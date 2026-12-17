@@ -247,7 +247,7 @@ AuxiliaryPictureType JpegMpfParser::ParseUrnApp2Type(uint8_t* stream, uint32_t s
                 return AuxiliaryPictureType::DEPTH_IMAGE;
             }
             if (urn == HEIF_AUXTTYPE_ID_GAINMAP) {
-                IMAGE_LOGI("urn == HEIF_AUXTTYPE_ID_GAINMAP");
+                IMAGE_LOGI("ParseUrnApp2Type find gainmap in picture");
                 return AuxiliaryPictureType::GAINMAP;
             }
             IMAGE_LOGI("ParseUrnApp2Type: unknown URN=%{public}s, skip and continue", urn.c_str());
