@@ -481,10 +481,9 @@ bool HeifHvccBox::ParseNonInterRefPicSet(std::vector<uint8_t> &nalUnits, RefPicS
 {
     rps.numNegativePics = GetGolombCode(nalUnits);
     rps.numPositivePics = GetGolombCode(nalUnits);
-    if (rps.numNegativePics > HEIF_MAX_IMAGE_DPB_SIZE || rps.numPositivePics > HEIF_MAX_IMAGE_DPB_SIZE) {
-        IMAGE_LOGE("HeifParser:: RPS pics-Buffering more than max");
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(rps.numNegativePics > HEIF_MAX_IMAGE_DPB_SIZE ||
+        rps.numPositivePics > HEIF_MAX_IMAGE_DPB_SIZE, false,
+        "HeifParser:: RPS pics-Buffering more than max");
     rps.deltaPocS0Minus1.resize(rps.numNegativePics);
     rps.usedBycurrPicS0Flag.resize(rps.numNegativePics);
     for (uint32_t i = 0; i < rps.numNegativePics; i++) {

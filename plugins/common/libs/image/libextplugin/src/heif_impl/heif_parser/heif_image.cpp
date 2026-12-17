@@ -14,6 +14,7 @@
  */
 
 #include "heif_image.h"
+#include "image_log.h"
 
 const int ROTATE_90_DEGRESS = 90;
 const int ROTATE_270_DEGRESS = 270;
@@ -167,9 +168,8 @@ void HeifImage::SetThumbnailImage(heif_item_id id)
 void HeifImage::AddThumbnailImage(const std::shared_ptr<HeifImage> &img)
 {
     // Self reference would keep this image alive forever, reject it here as well as in the parser.
-    if (img == nullptr || img.get() == this) {
-        return;
-    }
+    CHECK_ERROR_RETURN_LOG(img == nullptr || img.get() == this,
+        "reject invalid thumbnail reference, item:%{public}u", itemId_);
     m_thumbnails.push_back(img);
 }
 
@@ -216,9 +216,8 @@ void HeifImage::SetAuxImage(heif_item_id id, const std::string &aux_type)
 
 void HeifImage::AddAuxImage(std::shared_ptr<HeifImage> img)
 {
-    if (img == nullptr || img.get() == this) {
-        return;
-    }
+    CHECK_ERROR_RETURN_LOG(img == nullptr || img.get() == this,
+        "reject invalid aux image reference, item:%{public}u", itemId_);
     auxImages_.push_back(std::move(img));
 }
 
@@ -262,9 +261,8 @@ void HeifImage::SetGainmapMasterImage(heif_item_id id)
 
 void HeifImage::AddGainmapImage(std::shared_ptr<HeifImage>& img)
 {
-    if (img == nullptr || img.get() == this) {
-        return;
-    }
+    CHECK_ERROR_RETURN_LOG(img == nullptr || img.get() == this,
+        "reject invalid gainmap reference, item:%{public}u", itemId_);
     gainmapImage_ = img;
 }
 

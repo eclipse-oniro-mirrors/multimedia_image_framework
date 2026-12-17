@@ -306,5 +306,31 @@ HWTEST_F(Cr3ParserTest, GetCr3BoxDataTest001, TestSize.Level3) {
     EXPECT_EQ(ret, std::vector<uint8_t>());
     GTEST_LOG_(INFO) << "Cr3ParserTest: GetCr3BoxDataTest001 end";
 }
+
+/**
+ * @tc.name: ParseCr3BoxesRejectsTooManyTopLevelBoxesTest001
+ * @tc.desc: Test Cr3Parser::ParseCr3Boxes - a file that declares more top level boxes than the
+ *           allowed limit must be refused with heif_error_too_many_boxes instead of being walked to
+ *           the end of the stream.
+ * @tc.type: FUNC
+ */
+HWTEST_F(Cr3ParserTest, ParseCr3BoxesRejectsTooManyTopLevelBoxesTest001, TestSize.Level3) {
+    GTEST_LOG_(INFO) << "Cr3ParserTest: ParseCr3BoxesRejectsTooManyTopLevelBoxesTest001 start";
+    constexpr uint32_t MAX_CR3_TOP_LEVEL_BOXES = 1000;
+    std::vector<uint8_t> buf;
+    // One box more than the limit, plus a trailing box: the loop breaks on the last box because the
+    // reader is already at the end, so the limit has to be exceeded before the stream runs out.
+    for (uint32_t index = 0; index <= MAX_CR3_TOP_LEVEL_BOXES + 1; index++) {
+        AppendUint32(buf, HEADER_SIZE);
+        AppendFourcc(buf, "free");
+    }
+    auto stream = std::make_shared<HeifBufferInputStream>(buf.data(), buf.size(), false);
+    auto reader = std::make_shared<HeifStreamReader>(stream, 0, buf.size());
+    auto cr3Parser = std::make_shared<Cr3Parser>();
+
+    auto ret = cr3Parser->ParseCr3Boxes(*reader);
+    EXPECT_EQ(ret, heif_error_too_many_boxes);
+    GTEST_LOG_(INFO) << "Cr3ParserTest: ParseCr3BoxesRejectsTooManyTopLevelBoxesTest001 end";
+}
 } // namespace ImagePlugin
 } // namespace OHOS

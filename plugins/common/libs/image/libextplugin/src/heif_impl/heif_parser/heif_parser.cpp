@@ -63,9 +63,7 @@ static bool HasOverflowedSizeT(size_t num1, size_t num2)
 // in the cycle keep each other alive and are never released.
 static bool IsImageReachable(const std::shared_ptr<HeifImage> &from, const std::shared_ptr<HeifImage> &target)
 {
-    if (from == nullptr || target == nullptr) {
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET(from == nullptr || target == nullptr, false);
     if (from == target) {
         return true;
     }
@@ -73,10 +71,8 @@ static bool IsImageReachable(const std::shared_ptr<HeifImage> &from, const std::
     std::set<const HeifImage *> visited;
     visited.insert(from.get());
     while (!pending.empty()) {
-        if (visited.size() > MAX_IMAGE_GRAPH_NODES) {
-            // The graph is unexpectedly large, refuse to extend it rather than risk a cycle.
-            return true;
-        }
+        // The graph is unexpectedly large, refuse to extend it rather than risk a cycle.
+        CHECK_ERROR_RETURN_RET(visited.size() > MAX_IMAGE_GRAPH_NODES, true);
         auto current = pending.back();
         pending.pop_back();
         std::vector<std::shared_ptr<HeifImage>> next = current->GetThumbnailImages();
@@ -765,10 +761,8 @@ void HeifParser::ExtractThumbnailImage(std::shared_ptr<HeifImage> &thumbnailImag
             return;
         }
     }
-    if (IsImageReachable(thumbnailImage, masterImage)) {
-        IMAGE_LOGE("cyclic thumbnail reference, master:%{public}u", masterItemId);
-        return;
-    }
+    CHECK_ERROR_RETURN_LOG(IsImageReachable(thumbnailImage, masterImage),
+        "cyclic thumbnail reference, master:%{public}u", masterItemId);
 
     thumbnailImage->SetThumbnailImage(masterItemId);
     masterImage->AddThumbnailImage(thumbnailImage);
@@ -797,10 +791,8 @@ void HeifParser::ExtractAuxImage(std::shared_ptr<HeifImage> &auxImage, const Hei
     if (auxc->GetAuxType() == HEIF_AUXTTYPE_ID_FRAGMENT_MAP) {
         ExtractFragmentMetadata(auxItemId);
     }
-    if (IsImageReachable(auxImage, masterImage)) {
-        IMAGE_LOGE("cyclic aux image reference, master:%{public}u", masterItemId);
-        return;
-    }
+    CHECK_ERROR_RETURN_LOG(IsImageReachable(auxImage, masterImage),
+        "cyclic aux image reference, master:%{public}u", masterItemId);
     auxImage->SetAuxImage(masterItemId, auxc->GetAuxType());
     masterImage->AddAuxImage(auxImage);
 }
@@ -837,10 +829,8 @@ void HeifParser::ExtractGainmapImage(const heif_item_id& tmapId)
         heif_item_id gainmapId = toItemIds[gainmapIndex];
         auto gainmapImage = GetImage(gainmapId);
         CHECK_ERROR_RETURN(!gainmapImage);
-        if (IsImageReachable(gainmapImage, primaryImage_)) {
-            IMAGE_LOGE("cyclic gainmap reference, gainmap:%{public}u", gainmapId);
-            return;
-        }
+        CHECK_ERROR_RETURN_LOG(IsImageReachable(gainmapImage, primaryImage_),
+            "cyclic gainmap reference, gainmap:%{public}u", gainmapId);
         gainmapImage->SetGainmapMasterImage(baseId);
         gainmapImage->SetTmapBoxId(tmapId);
         if (primaryImage_ != nullptr) {

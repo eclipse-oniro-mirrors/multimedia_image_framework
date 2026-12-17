@@ -2473,5 +2473,102 @@ HWTEST_F(HeifParserBoxTest, OversizedFreeSpaceTest001, TestSize.Level3)
     GTEST_LOG_(INFO) << "HeifParserBoxTest: OversizedFreeSpaceTest001 end";
 }
 
+/**
+ * @tc.name: GetSampleDeltaTest001
+ * @tc.desc: HeifSttsBox.GetSampleDelta must reject an empty table and resolve an index across
+ *           entries, including sample counts that would wrap a 32 bit accumulator.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, GetSampleDeltaTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: GetSampleDeltaTest001 start";
+    HeifSttsBox sttsBox;
+    uint32_t delta = 0;
+    EXPECT_EQ(sttsBox.GetSampleDelta(0, delta), heif_error_invalid_stts);
+
+    sttsBox.entries_.push_back({2, 100});
+    sttsBox.entries_.push_back({3, 200});
+    EXPECT_EQ(sttsBox.GetSampleDelta(0, delta), heif_error_ok);
+    EXPECT_EQ(delta, 100u);
+    EXPECT_EQ(sttsBox.GetSampleDelta(1, delta), heif_error_ok);
+    EXPECT_EQ(delta, 100u);
+    EXPECT_EQ(sttsBox.GetSampleDelta(2, delta), heif_error_ok);
+    EXPECT_EQ(delta, 200u);
+    EXPECT_EQ(sttsBox.GetSampleDelta(4, delta), heif_error_ok);
+    EXPECT_EQ(delta, 200u);
+    EXPECT_EQ(sttsBox.GetSampleDelta(5, delta), heif_error_invalid_stts);
+
+    // The accumulated count crosses UINT32_MAX, a 32 bit accumulator would resolve the last index
+    // against the wrong entry.
+    HeifSttsBox wrapBox;
+    wrapBox.entries_.push_back({UINT32_MAX, 10});
+    wrapBox.entries_.push_back({5, 20});
+    EXPECT_EQ(wrapBox.GetSampleDelta(UINT32_MAX - 1, delta), heif_error_ok);
+    EXPECT_EQ(delta, 10u);
+    EXPECT_EQ(wrapBox.GetSampleDelta(UINT32_MAX, delta), heif_error_ok);
+    EXPECT_EQ(delta, 20u);
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: GetSampleDeltaTest001 end";
+}
+
+/**
+ * @tc.name: GetSampleSizeTest001
+ * @tc.desc: HeifStszBox.GetSampleSize must reject an index outside the declared sample count and
+ *           return the constant size or the table entry otherwise.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, GetSampleSizeTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: GetSampleSizeTest001 start";
+    HeifStszBox stszBox;
+    uint32_t sampleSize = 0;
+    // Nothing was parsed yet, so every index is out of range.
+    EXPECT_EQ(stszBox.GetSampleSize(0, sampleSize), heif_error_invalid_index);
+
+    stszBox.sampleCount_ = 2;
+    stszBox.sampleSize_ = 16;
+    EXPECT_EQ(stszBox.GetSampleSize(0, sampleSize), heif_error_ok);
+    EXPECT_EQ(sampleSize, 16u);
+    EXPECT_EQ(stszBox.GetSampleSize(1, sampleSize), heif_error_ok);
+    EXPECT_EQ(stszBox.GetSampleSize(2, sampleSize), heif_error_invalid_index);
+
+    // sample_size == 0 means the file carries a table, and the table may be shorter than the count.
+    stszBox.sampleSize_ = 0;
+    stszBox.entrySizes_ = {8, 9};
+    EXPECT_EQ(stszBox.GetSampleSize(1, sampleSize), heif_error_ok);
+    EXPECT_EQ(sampleSize, 9u);
+    stszBox.sampleCount_ = 4;
+    EXPECT_EQ(stszBox.GetSampleSize(3, sampleSize), heif_error_invalid_index);
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: GetSampleSizeTest001 end";
+}
+
+/**
+ * @tc.name: ParseNonInterRefPicSetTest001
+ * @tc.desc: ParseNonInterRefPicSet must refuse a picture count above the DPB limit, because the
+ *           following delta arrays are then absent from the bitstream.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, ParseNonInterRefPicSetTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseNonInterRefPicSetTest001 start";
+    HeifHvccBox heifHvccBox;
+    // 6 leading zeros + terminating bit + 6 payload bits all set, so the first ue(v) decodes to 126.
+    std::vector<uint8_t> oversizedNalUnits = {0x03, 0xF8, 0x00, 0x00};
+    heifHvccBox.pos_ = 0;
+    heifHvccBox.boxBitLength_ = static_cast<uint32_t>(oversizedNalUnits.size() * BIT_DEPTH_DIFF);
+    RefPicSet oversizedRps;
+    EXPECT_FALSE(heifHvccBox.ParseNonInterRefPicSet(oversizedNalUnits, oversizedRps));
+    EXPECT_GT(oversizedRps.numNegativePics, 32u);
+
+    // All bits set decodes two ue(v) of 0, which stays inside the limit.
+    std::vector<uint8_t> validNalUnits(NAL_SIZE, 0xFF);
+    heifHvccBox.pos_ = 0;
+    heifHvccBox.boxBitLength_ = static_cast<uint32_t>(validNalUnits.size() * BIT_DEPTH_DIFF);
+    RefPicSet validRps;
+    EXPECT_TRUE(heifHvccBox.ParseNonInterRefPicSet(validNalUnits, validRps));
+    EXPECT_EQ(validRps.numNegativePics, 0u);
+    EXPECT_EQ(validRps.numPositivePics, 0u);
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseNonInterRefPicSetTest001 end";
+}
+
 }
 }

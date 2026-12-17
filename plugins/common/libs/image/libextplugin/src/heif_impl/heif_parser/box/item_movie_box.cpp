@@ -751,9 +751,7 @@ uint32_t HeifStszBox::GetSampleCount()
 
 heif_error HeifStszBox::GetSampleSize(uint32_t sampleIndex, uint32_t &sampleSize)
 {
-    if (sampleIndex >= sampleCount_) {
-        return heif_error_invalid_index;
-    }
+    CHECK_ERROR_RETURN_RET(sampleIndex >= sampleCount_, heif_error_invalid_index);
     // A non-zero sample_size means every sample has the same length and the file carries no table.
     if (sampleSize_ != 0) {
         sampleSize = sampleSize_;

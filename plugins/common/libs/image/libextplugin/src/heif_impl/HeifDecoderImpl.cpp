@@ -130,9 +130,7 @@ struct ExtDecodeFuncs {
 bool GetExtDecodeFuncs(Media::ImageFwkExtManager &manager, ExtDecodeFuncs &funcs)
 {
     std::lock_guard<std::mutex> lock(gExtManagerMutex);
-    if (!manager.LoadImageFwkExtNativeSo()) {
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET(!manager.LoadImageFwkExtNativeSo(), false);
     funcs.hevcDecode = manager.hevcSoftwareDecodeFunc_;
     funcs.heifsDecode = manager.heifsSoftwareDecodeFunc_;
     funcs.heifsCreateDecoder = manager.heifsSoftwareCreateDecoderFunc_;
@@ -1995,17 +1993,13 @@ bool HeifDecoderImpl::GetSwDecodeHeifsDecodedParam(uint32_t index, HevcSoftDecod
 
 bool HeifDecoderImpl::CopyParamBuffer(HevcSoftDecodeParam &dst, const HevcSoftDecodeParam &src)
 {
-    if (dst.dstBuffer == nullptr || src.dstBuffer == nullptr || src.bufferSize == 0) {
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET(dst.dstBuffer == nullptr || src.dstBuffer == nullptr || src.bufferSize == 0, false);
     // The destination is the buffer handed over by setDstBuffer(); its capacity is the size passed
     // by SetDstBufferSize(), never the size of the source frame.
     const uint64_t dstCapacity = dstBufferSize_;
-    if (dstCapacity == 0 || src.bufferSize > dstCapacity) {
-        IMAGE_LOGE("%{public}s frame buffer %{public}u exceeds dst buffer %{public}llu", __func__,
-            src.bufferSize, static_cast<unsigned long long>(dstCapacity));
-        return false;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(dstCapacity == 0 || src.bufferSize > dstCapacity, false,
+        "%{public}s frame buffer %{public}u exceeds dst buffer %{public}llu", __func__,
+        src.bufferSize, static_cast<unsigned long long>(dstCapacity));
     return memcpy_s(dst.dstBuffer, static_cast<size_t>(dstCapacity), src.dstBuffer, src.bufferSize) == EOK;
 }
 

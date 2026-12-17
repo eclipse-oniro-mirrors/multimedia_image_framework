@@ -600,5 +600,84 @@ HWTEST_F(Cr3BoxTest, Cr3MoovBoxParseContentChildrenTest002, TestSize.Level3)
 
     GTEST_LOG_(INFO) << "Cr3BoxTest: Cr3MoovBoxParseContentChildrenTest002 end";
 }
+
+/**
+ * @tc.name: ReadDataRejectsHeaderLargerThanBoxTest001
+ * @tc.desc: Test ReadData when the declared box size is smaller than its own header, expect error eof.
+ * @tc.type: FUNC
+ */
+HWTEST_F(Cr3BoxTest, ReadDataRejectsHeaderLargerThanBoxTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "Cr3BoxTest: ReadDataRejectsHeaderLargerThanBoxTest001 start";
+
+    std::vector<uint8_t> inputData(DEFAULT_BUFFER_SIZE);
+    std::shared_ptr<HeifInputStream> heifInputStream = CreateHeifInputStream(inputData);
+    std::vector<uint8_t> outData;
+    auto cr3Box = std::make_shared<Cr3Box>();
+    cr3Box->startPos_ = 0;
+    cr3Box->boxSize_ = UINT32_BYTE_SIZE;
+    cr3Box->headerSize_ = UINT64_BYTE_SIZE;
+
+    auto res = cr3Box->ReadData(heifInputStream, 0, 0, outData);
+    EXPECT_EQ(res, heif_error_eof);
+
+    GTEST_LOG_(INFO) << "Cr3BoxTest: ReadDataRejectsHeaderLargerThanBoxTest001 end";
+}
+
+/**
+ * @tc.name: ReadDataRejectsOutOfContentRangeTest001
+ * @tc.desc: Test ReadData when start, length or their sum exceed the box content size, expect error
+ *           eof, and expect ok for a range that fits.
+ * @tc.type: FUNC
+ */
+HWTEST_F(Cr3BoxTest, ReadDataRejectsOutOfContentRangeTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "Cr3BoxTest: ReadDataRejectsOutOfContentRangeTest001 start";
+
+    std::vector<uint8_t> inputData(DEFAULT_BUFFER_SIZE);
+    std::shared_ptr<HeifInputStream> heifInputStream = CreateHeifInputStream(inputData);
+    std::vector<uint8_t> outData;
+    auto cr3Box = std::make_shared<Cr3Box>();
+    cr3Box->startPos_ = 0;
+    // header 8 bytes + 8 bytes of content
+    cr3Box->boxSize_ = UINT64_BYTE_SIZE * 2;
+    cr3Box->headerSize_ = UINT64_BYTE_SIZE;
+
+    EXPECT_EQ(cr3Box->ReadData(heifInputStream, 0, UINT32_BYTE_SIZE, outData), heif_error_ok);
+    EXPECT_EQ(outData.size(), static_cast<size_t>(UINT32_BYTE_SIZE));
+    EXPECT_EQ(cr3Box->ReadData(heifInputStream, UINT64_BYTE_SIZE + 1, 0, outData), heif_error_eof);
+    EXPECT_EQ(cr3Box->ReadData(heifInputStream, 0, UINT64_BYTE_SIZE + 1, outData), heif_error_eof);
+    EXPECT_EQ(cr3Box->ReadData(heifInputStream, UINT32_BYTE_SIZE, UINT64_BYTE_SIZE, outData), heif_error_eof);
+
+    GTEST_LOG_(INFO) << "Cr3BoxTest: ReadDataRejectsOutOfContentRangeTest001 end";
+}
+
+/**
+ * @tc.name: ReadDataRejectsShortReadAndOverflowTest001
+ * @tc.desc: Test ReadData when start + length overflows, and when the box declares more content
+ *           than the stream actually holds, expect error eof in both cases.
+ * @tc.type: FUNC
+ */
+HWTEST_F(Cr3BoxTest, ReadDataRejectsShortReadAndOverflowTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "Cr3BoxTest: ReadDataRejectsShortReadAndOverflowTest001 start";
+
+    std::vector<uint8_t> inputData(DEFAULT_BUFFER_SIZE);
+    std::shared_ptr<HeifInputStream> heifInputStream = CreateHeifInputStream(inputData);
+    std::vector<uint8_t> outData;
+    auto cr3Box = std::make_shared<Cr3Box>();
+    cr3Box->startPos_ = 0;
+    cr3Box->boxSize_ = DEFAULT_BUFFER_SIZE;
+    cr3Box->headerSize_ = UINT64_BYTE_SIZE;
+
+    EXPECT_EQ(cr3Box->ReadData(heifInputStream, UINT64_MAX, 1, outData), heif_error_eof);
+
+    // The box claims more content than the stream holds, so the read comes back short.
+    std::vector<uint8_t> shortData(START_POS);
+    std::shared_ptr<HeifInputStream> shortStream = CreateHeifInputStream(shortData);
+    EXPECT_EQ(cr3Box->ReadData(shortStream, 0, START_POS * 2, outData), heif_error_eof);
+
+    GTEST_LOG_(INFO) << "Cr3BoxTest: ReadDataRejectsShortReadAndOverflowTest001 end";
+}
 } // namespace ImagePlugin
 } // namespace OHOS
