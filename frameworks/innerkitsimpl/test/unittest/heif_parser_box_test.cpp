@@ -27,6 +27,7 @@
 #include "item_property_hvcc_box.h"
 #include "item_property_aux_box.h"
 #include "item_property_transform_box.h"
+#include "item_movie_box.h"
 #include "item_ref_box.h"
 
 #define TEST_FROM_ITEM_ID 1
