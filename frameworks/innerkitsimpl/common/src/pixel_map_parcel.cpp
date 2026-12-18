@@ -625,13 +625,69 @@ static bool ReadPropertiesFromParcelCheck(const ImageInfo& imgInfo, PixelMemInfo
     return true;
 }
 
-static bool CheckDmaBufferSize(const PixelMemInfo &pixelMemInfo)
+#if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+static constexpr int32_t RECORD_ASTC_BLOB_HEIGHT = 1;
+
+static bool IsRecordYuvSurfaceBufferFormat(int32_t sbFormat)
+{
+    return sbFormat == GRAPHIC_PIXEL_FMT_YCBCR_420_SP ||
+        sbFormat == GRAPHIC_PIXEL_FMT_YCRCB_420_SP ||
+        sbFormat == GRAPHIC_PIXEL_FMT_YCBCR_P010 ||
+        sbFormat == GRAPHIC_PIXEL_FMT_YCRCB_P010 ||
+        sbFormat == GRAPHIC_PIXEL_FMT_Y8;
+}
+
+static bool IsRecordDmaFormatCompatible(PixelFormat pixelFormat, int32_t sbFormat)
+{
+    if (ImageUtils::IsAstc(pixelFormat)) {
+        return sbFormat == GRAPHIC_PIXEL_FMT_BLOB;
+    }
+    switch (pixelFormat) {
+        case PixelFormat::NV12:
+            return sbFormat == GRAPHIC_PIXEL_FMT_YCBCR_420_SP;
+        case PixelFormat::NV21:
+            return sbFormat == GRAPHIC_PIXEL_FMT_YCRCB_420_SP;
+        case PixelFormat::YCBCR_P010:
+            return sbFormat == GRAPHIC_PIXEL_FMT_YCBCR_P010;
+        case PixelFormat::YCRCB_P010:
+            return sbFormat == GRAPHIC_PIXEL_FMT_YCRCB_P010;
+        case PixelFormat::Y8:
+            return sbFormat == GRAPHIC_PIXEL_FMT_Y8;
+        case PixelFormat::RGBA_F16:
+            return sbFormat == GRAPHIC_PIXEL_FMT_RGBA16_FLOAT;
+        default:
+            return sbFormat != GRAPHIC_PIXEL_FMT_BLOB && !IsRecordYuvSurfaceBufferFormat(sbFormat);
+    }
+}
+
+static bool CheckRecordAstcDmaBuffer(const PixelMemInfo &pixelMemInfo,
+    SurfaceBuffer *surfaceBuffer, uint32_t surfaceBufferSize)
+{
+    int32_t sbWidth = surfaceBuffer->GetWidth();
+    int32_t sbHeight = surfaceBuffer->GetHeight();
+    if (sbWidth <= 0 || sbHeight != RECORD_ASTC_BLOB_HEIGHT ||
+        static_cast<uint32_t>(sbWidth) > surfaceBufferSize ||
+        static_cast<uint32_t>(pixelMemInfo.bufferSize) > surfaceBufferSize) {
+        IMAGE_LOGE("[PixelMapRecordParcel] invalid ASTC SurfaceBuffer, w:%{public}d, h:%{public}d, sbSize:%{public}u",
+            sbWidth, sbHeight, surfaceBufferSize);
+        return false;
+    }
+    return true;
+}
+#endif
+
+static bool CheckDmaBufferSize(const ImageInfo &imgInfo, const PixelMemInfo &pixelMemInfo)
 {
 #if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
     if (pixelMemInfo.allocatorType != AllocatorType::DMA_ALLOC || pixelMemInfo.context == nullptr) {
         return true;
     }
     auto *surfaceBuffer = static_cast<SurfaceBuffer *>(pixelMemInfo.context);
+    if (!IsRecordDmaFormatCompatible(imgInfo.pixelFormat, surfaceBuffer->GetFormat())) {
+        IMAGE_LOGE("[PixelMapRecordParcel] pixelFormat:%{public}d mismatches SurfaceBuffer format:%{public}d",
+            imgInfo.pixelFormat, surfaceBuffer->GetFormat());
+        return false;
+    }
     uint32_t surfaceBufferSize = surfaceBuffer->GetSize();
     if (pixelMemInfo.bufferSize <= 0 || surfaceBufferSize == 0 ||
         static_cast<uint32_t>(pixelMemInfo.bufferSize) > surfaceBufferSize) {
@@ -639,6 +695,25 @@ static bool CheckDmaBufferSize(const PixelMemInfo &pixelMemInfo)
             pixelMemInfo.bufferSize, surfaceBufferSize);
         return false;
     }
+    if (ImageUtils::IsAstc(imgInfo.pixelFormat)) {
+        return CheckRecordAstcDmaBuffer(pixelMemInfo, surfaceBuffer, surfaceBufferSize);
+    }
+    if (imgInfo.size.width != surfaceBuffer->GetWidth() || imgInfo.size.height != surfaceBuffer->GetHeight()) {
+        IMAGE_LOGE("[PixelMapRecordParcel] image size does not match SurfaceBuffer");
+        return false;
+    }
+    if (!IsRecordYUV(imgInfo.pixelFormat)) {
+        int32_t rowDataSize = ImageUtils::GetRowDataSizeByPixelFormat(imgInfo.size.width, imgInfo.pixelFormat);
+        if (!CheckPixelMapRowLayout(imgInfo.size.height, rowDataSize, surfaceBuffer->GetStride(), surfaceBufferSize)) {
+            IMAGE_LOGE("[PixelMapRecordParcel] invalid DMA row layout, h:%{public}d, rowBytes:%{public}d, "
+                "stride:%{public}d, sbSize:%{public}u",
+                imgInfo.size.height, rowDataSize, surfaceBuffer->GetStride(), surfaceBufferSize);
+            return false;
+        }
+    }
+#else
+    (void)imgInfo;
+    (void)pixelMemInfo;
 #endif
     return true;
 }
@@ -819,7 +894,7 @@ PixelMap *PixelMapRecordParcel::FinishUnmarshalling(PixelMap *pixelMap, Parcel &
     if (!pixelMap) {
         return nullptr;
     }
-    if (!CheckDmaBufferSize(pixelMemInfo)) {
+    if (!CheckDmaBufferSize(imgInfo, pixelMemInfo)) {
         ReleaseMemory(pixelMemInfo.allocatorType, pixelMemInfo.base, pixelMemInfo.context, pixelMemInfo.bufferSize);
         delete pixelMap;
         return nullptr;

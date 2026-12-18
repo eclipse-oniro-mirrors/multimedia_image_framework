@@ -2563,19 +2563,28 @@ uint32_t PixelMap::ReadPixels(const uint64_t &bufferSize, uint8_t *dst)
         return ERR_IMAGE_READ_PIXELMAP_FAILED;
     }
     int32_t requiredBufferSize = GetByteCount();
-    if (bufferSize < static_cast<uint64_t>(requiredBufferSize)) {
+    if (requiredBufferSize <= 0 || bufferSize < static_cast<uint64_t>(requiredBufferSize)) {
         IMAGE_LOGE("read pixels by buffer input buffer size (%{public}llu) < current pixelmap size (%{public}d).",
             static_cast<unsigned long long>(bufferSize), requiredBufferSize);
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    const int32_t height = imageInfo_.size.height;
+    const int32_t rowBytes = rowDataSize_;
+    const int32_t srcStride = rowStride_;
+    const uint64_t srcCapacity = GetAllocationByteCount();
+    CHECK_ERROR_RETURN_RET_LOG(!CheckPixelMapRowLayout(height, rowBytes, rowBytes, bufferSize),
+        ERR_IMAGE_INVALID_PARAMETER, "read pixels destination buffer size invalid");
+    CHECK_ERROR_RETURN_RET_LOG(!CheckPixelMapRowLayout(height, rowBytes, srcStride, srcCapacity),
+        ERR_IMAGE_READ_PIXELMAP_FAILED, "read pixels source layout invalid");
     // Copy the actual pixel data without padding bytes
-    for (int i = 0; i < imageInfo_.size.height; ++i) {
-        errno_t ret = memcpy_s(dst, rowDataSize_, data_ + i * rowStride_, rowDataSize_);
+    for (int32_t row = 0; row < height; ++row) {
+        const uint64_t srcOffset = static_cast<uint64_t>(row) * static_cast<uint64_t>(srcStride);
+        const uint64_t dstOffset = static_cast<uint64_t>(row) * static_cast<uint64_t>(rowBytes);
+        errno_t ret = memcpy_s(dst + dstOffset, rowBytes, data_ + srcOffset, rowBytes);
         if (ret != 0) {
             IMAGE_LOGE("read pixels by buffer memcpy the pixelmap data to dst fail, error:%{public}d", ret);
             return ERR_IMAGE_READ_PIXELMAP_FAILED;
         }
-        dst += rowDataSize_; // Move the destination buffer pointer to the next row
     }
     return SUCCESS;
 }
@@ -2634,11 +2643,20 @@ uint32_t PixelMap::ReadARGBPixels(const uint64_t &bufferSize, uint8_t *dst)
             static_cast<unsigned long long>(bufferSize), static_cast<unsigned long long>(minBufferSize));
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    if (IsYUV(imageInfo_.pixelFormat)) {
+        int32_t yuvBytes = GetYUVByteCount(imageInfo_);
+        CHECK_ERROR_RETURN_RET_LOG(yuvBytes <= 0 ||
+            static_cast<uint64_t>(yuvBytes) > GetAllocationByteCount(),
+            ERR_IMAGE_READ_PIXELMAP_FAILED, "Read ARGB pixels: source YUV layout invalid.");
+    } else {
+        CHECK_ERROR_RETURN_RET_LOG(!CheckPixelMapDataSize(this),
+            ERR_IMAGE_READ_PIXELMAP_FAILED, "Read ARGB pixels: source layout invalid.");
+    }
 
     if (imageInfo_.pixelFormat == PixelFormat::ALPHA_F16) {
         uint32_t *out = reinterpret_cast<uint32_t *>(dst);
         for (int32_t y = 0; y < imageInfo_.size.height; ++y) {
-            const uint8_t *srcRow = data_ + y * rowStride_;
+            const uint8_t *srcRow = data_ + static_cast<uint64_t>(y) * static_cast<uint64_t>(rowStride_);
             for (int32_t x = 0; x < imageInfo_.size.width; ++x) {
                 uint8_t alpha = AlphaF16ToUInt8(srcRow + x * ALPHA_F16_BYTES);
                 *out++ = GetColorARGB(alpha, BYTE_ZERO, BYTE_ZERO, BYTE_ZERO);
@@ -2678,6 +2696,8 @@ uint32_t PixelMap::ReadPixels(const RWPixelsOptions &opts)
         IMAGE_LOGE("read pixels by rect this pixel data is null, isUnMap %{public}d.", isUnMap_);
         return ERR_IMAGE_READ_PIXELMAP_FAILED;
     }
+    CHECK_ERROR_RETURN_RET_LOG(!CheckPixelMapDataSize(this), ERR_IMAGE_READ_PIXELMAP_FAILED,
+        "read pixels by rect source layout invalid.");
     ImageInfo dstImageInfo =
         MakeImageInfo(opts.region.width, opts.region.height, opts.pixelFormat, AlphaType::IMAGE_ALPHA_TYPE_UNPREMUL);
     Position srcPosition { opts.region.left, opts.region.top };
@@ -2730,6 +2750,8 @@ uint32_t PixelMap::ReadPixel(const Position &pos, uint32_t &dst)
         IMAGE_LOGE("%{public}d:read pixel by pos source data is null, isUnMap %{public}d.", uniqueId_, isUnMap_);
         return ERR_IMAGE_READ_PIXELMAP_FAILED;
     }
+    CHECK_ERROR_RETURN_RET_LOG(!CheckPixelMapDataSize(this), ERR_IMAGE_READ_PIXELMAP_FAILED,
+        "read pixel by pos source layout invalid.");
     if (imageInfo_.pixelFormat == PixelFormat::ALPHA_F16) {
         const uint8_t *pixel = GetPixel(pos.x, pos.y);
         if (pixel == nullptr) {
@@ -3822,26 +3844,102 @@ bool PixelMap::ReadPropertiesFromParcel(Parcel &parcel, ImageInfo &imgInfo,
 }
 
 #if !defined(_WIN32) && !defined(_APPLE) && !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+static constexpr int32_t ASTC_BLOB_HEIGHT = 1;
+
+static bool IsYuvSurfaceBufferFormat(int32_t sbFormat)
+{
+    return sbFormat == GRAPHIC_PIXEL_FMT_YCBCR_420_SP ||
+        sbFormat == GRAPHIC_PIXEL_FMT_YCRCB_420_SP ||
+        sbFormat == GRAPHIC_PIXEL_FMT_YCBCR_P010 ||
+        sbFormat == GRAPHIC_PIXEL_FMT_YCRCB_P010 ||
+        sbFormat == GRAPHIC_PIXEL_FMT_Y8;
+}
+
+static bool IsDmaSurfaceBufferFormatCompatible(PixelFormat pixelFormat, int32_t sbFormat)
+{
+    if (ImageUtils::IsAstc(pixelFormat)) {
+        return sbFormat == GRAPHIC_PIXEL_FMT_BLOB;
+    }
+    switch (pixelFormat) {
+        case PixelFormat::NV12:
+            return sbFormat == GRAPHIC_PIXEL_FMT_YCBCR_420_SP;
+        case PixelFormat::NV21:
+            return sbFormat == GRAPHIC_PIXEL_FMT_YCRCB_420_SP;
+        case PixelFormat::YCBCR_P010:
+            return sbFormat == GRAPHIC_PIXEL_FMT_YCBCR_P010;
+        case PixelFormat::YCRCB_P010:
+            return sbFormat == GRAPHIC_PIXEL_FMT_YCRCB_P010;
+        case PixelFormat::Y8:
+            return sbFormat == GRAPHIC_PIXEL_FMT_Y8;
+        case PixelFormat::RGBA_F16:
+            return sbFormat == GRAPHIC_PIXEL_FMT_RGBA16_FLOAT;
+        default:
+            return sbFormat != GRAPHIC_PIXEL_FMT_BLOB && !IsYuvSurfaceBufferFormat(sbFormat);
+    }
+}
+
+static bool CheckAstcDmaSurfaceBuffer(const PixelMemInfo &pixelMemInfo,
+    const sptr<SurfaceBuffer> &surfaceBuffer, uint32_t surfaceBufferSize)
+{
+    int32_t sbWidth = surfaceBuffer->GetWidth();
+    int32_t sbHeight = surfaceBuffer->GetHeight();
+    if (sbWidth <= 0 || sbHeight != ASTC_BLOB_HEIGHT ||
+        static_cast<uint32_t>(sbWidth) > surfaceBufferSize ||
+        static_cast<uint32_t>(pixelMemInfo.bufferSize) > surfaceBufferSize) {
+        IMAGE_LOGE("ReadDmaMemInfoFromParcel invalid ASTC SurfaceBuffer, w:%{public}d, h:%{public}d, "
+            "bufferSize:%{public}d, sbSize:%{public}u",
+            sbWidth, sbHeight, pixelMemInfo.bufferSize, surfaceBufferSize);
+        return false;
+    }
+    return true;
+}
+
 static bool CheckDmaSurfaceBufferSize(const ImageInfo &imgInfo, const PixelMemInfo &pixelMemInfo,
     const sptr<SurfaceBuffer> &surfaceBuffer)
 {
-    // YUV and RGBA_F16 DMA buffer sizes are validated later by their format-specific checks.
-    if (IsYUV(imgInfo.pixelFormat) || imgInfo.pixelFormat == PixelFormat::RGBA_F16) {
-        return true;
+    if (surfaceBuffer == nullptr) {
+        IMAGE_LOGE("ReadDmaMemInfoFromParcel surfaceBuffer is null");
+        return false;
     }
-
-    // ASTC uses a BLOB SurfaceBuffer whose dimensions describe compressed storage.
-    if (!ImageUtils::IsAstc(imgInfo.pixelFormat) &&
-        (imgInfo.size.width != surfaceBuffer->GetWidth() || imgInfo.size.height != surfaceBuffer->GetHeight())) {
-        IMAGE_LOGE("ReadDmaMemInfoFromParcel image size does not match SurfaceBuffer");
+    if (!IsDmaSurfaceBufferFormatCompatible(imgInfo.pixelFormat, surfaceBuffer->GetFormat())) {
+        IMAGE_LOGE("ReadDmaMemInfoFromParcel pixelFormat:%{public}d mismatches SurfaceBuffer format:%{public}d",
+            imgInfo.pixelFormat, surfaceBuffer->GetFormat());
         return false;
     }
 
     uint32_t surfaceBufferSize = surfaceBuffer->GetSize();
-    if (pixelMemInfo.bufferSize <= 0 || surfaceBufferSize == 0 ||
-        static_cast<uint32_t>(pixelMemInfo.bufferSize) > surfaceBufferSize) {
+    if (pixelMemInfo.bufferSize <= 0 || surfaceBufferSize == 0) {
         IMAGE_LOGE("ReadDmaMemInfoFromParcel invalid DMA buffer size, bufferSize:%{public}d, sbSize:%{public}u",
             pixelMemInfo.bufferSize, surfaceBufferSize);
+        return false;
+    }
+
+    // ASTC uses a 1D BLOB SurfaceBuffer whose dimensions describe compressed storage.
+    if (ImageUtils::IsAstc(imgInfo.pixelFormat)) {
+        return CheckAstcDmaSurfaceBuffer(pixelMemInfo, surfaceBuffer, surfaceBufferSize);
+    }
+
+    if (imgInfo.size.width != surfaceBuffer->GetWidth() || imgInfo.size.height != surfaceBuffer->GetHeight()) {
+        IMAGE_LOGE("ReadDmaMemInfoFromParcel image size does not match SurfaceBuffer");
+        return false;
+    }
+
+    // YUV plane layouts are validated later by CheckYuvPixelMapBufferSize().
+    if (IsYUV(imgInfo.pixelFormat)) {
+        return true;
+    }
+
+    if (static_cast<uint32_t>(pixelMemInfo.bufferSize) > surfaceBufferSize) {
+        IMAGE_LOGE("ReadDmaMemInfoFromParcel invalid DMA buffer size, bufferSize:%{public}d, sbSize:%{public}u",
+            pixelMemInfo.bufferSize, surfaceBufferSize);
+        return false;
+    }
+
+    int32_t rowDataSize = ImageUtils::GetRowDataSizeByPixelFormat(imgInfo.size.width, imgInfo.pixelFormat);
+    if (!CheckPixelMapRowLayout(imgInfo.size.height, rowDataSize, surfaceBuffer->GetStride(), surfaceBufferSize)) {
+        IMAGE_LOGE("ReadDmaMemInfoFromParcel invalid DMA row layout, h:%{public}d, rowBytes:%{public}d, "
+            "stride:%{public}d, sbSize:%{public}u",
+            imgInfo.size.height, rowDataSize, surfaceBuffer->GetStride(), surfaceBufferSize);
         return false;
     }
     return true;

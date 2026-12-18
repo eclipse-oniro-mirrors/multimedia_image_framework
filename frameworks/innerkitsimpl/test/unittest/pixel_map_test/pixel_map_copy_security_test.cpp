@@ -226,6 +226,49 @@ HWTEST_F(PixelMapCopySecurityTest, UnmarshallingRejectsDmaDimensionMismatch, Tes
         EXPECT_EQ(received != nullptr, declaredSize.width == 1024);
     }
 }
+
+/**
+ * @tc.name: UnmarshallingRejectsDmaFormatMismatch
+ * @tc.desc: Reject DMA parcels whose declared YUV, RGBA_F16 or ASTC format mismatches an RGBA SurfaceBuffer.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapCopySecurityTest, UnmarshallingRejectsDmaFormatMismatch, TestSize.Level3)
+{
+    for (PixelFormat declaredFormat : {PixelFormat::NV12, PixelFormat::RGBA_F16}) {
+        MemoryData data = {nullptr, 32768, "DmaFormatMismatchTest", {1024, 8}, PixelFormat::RGBA_8888};
+        auto memory = MemoryManager::CreateMemory(AllocatorType::DMA_ALLOC, data);
+        ASSERT_NE(memory, nullptr);
+        PixelMap source;
+        ImageInfo info;
+        info.size = {1024, 8};
+        info.pixelFormat = declaredFormat;
+        ASSERT_EQ(source.SetImageInfo(info), SUCCESS);
+        const uint32_t declaredBytes = (declaredFormat == PixelFormat::NV12) ? 12288 : 32768;
+        source.SetPixelsAddr(memory->data.data, memory->extend.data, declaredBytes, AllocatorType::DMA_ALLOC, nullptr);
+        MessageParcel parcel;
+        ASSERT_TRUE(source.Marshalling(parcel));
+        std::unique_ptr<PixelMap> received(PixelMap::Unmarshalling(parcel));
+        EXPECT_EQ(received, nullptr);
+    }
+
+    MemoryData astcData = {nullptr, 32768, "DmaAstcFormatMismatchTest", {1024, 8}, PixelFormat::RGBA_8888};
+    auto astcMemory = MemoryManager::CreateMemory(AllocatorType::DMA_ALLOC, astcData);
+    ASSERT_NE(astcMemory, nullptr);
+    PixelAstc astcSource;
+    ImageInfo astcInfo;
+    astcInfo.size = {1024, 8};
+    astcInfo.pixelFormat = PixelFormat::ASTC_4x4;
+    ASSERT_EQ(astcSource.SetImageInfo(astcInfo), SUCCESS);
+    astcSource.SetAstcRealSize({4, 4});
+    astcSource.SetAstc(true);
+    const uint32_t astcBytes = static_cast<uint32_t>(ImageUtils::GetAstcBytesCount({{4, 4}, PixelFormat::ASTC_4x4}));
+    astcSource.SetPixelsAddr(astcMemory->data.data, astcMemory->extend.data, astcBytes,
+        AllocatorType::DMA_ALLOC, nullptr);
+    MessageParcel astcParcel;
+    ASSERT_TRUE(astcSource.Marshalling(astcParcel));
+    std::unique_ptr<PixelMap> astcReceived(PixelMap::Unmarshalling(astcParcel));
+    EXPECT_EQ(astcReceived, nullptr);
+}
 #endif
 
 /**
@@ -537,6 +580,84 @@ HWTEST_F(PixelMapCopySecurityTest, YuvWritePixelsRejectsSourceShorterThanRegion,
         ERR_IMAGE_INVALID_PARAMETER);
     std::vector<uint8_t> exactSource(regionBytes, PIXEL_VALUE);
     EXPECT_EQ(pixelMap->WritePixels(exactSource.data(), exactSource.size(), 0, width, region), SUCCESS);
+}
+
+/**
+ * @tc.name: ReadPixelsRejectsInvalidSourceStride
+ * @tc.desc: Reject ReadPixels, ReadPixel and ReadARGBPixels when the source row stride exceeds backing capacity.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapCopySecurityTest, ReadPixelsRejectsInvalidSourceStride, TestSize.Level3)
+{
+    constexpr int32_t width = 2;
+    constexpr int32_t height = 2;
+    constexpr uint32_t rowBytes = width * RGBA_BYTES;
+    constexpr uint32_t capacity = rowBytes * height;
+    auto pixelMap = MakeWritableRgbaPixelMap({width, height}, capacity);
+    ASSERT_NE(pixelMap, nullptr);
+
+    std::vector<uint8_t> dst(capacity, PIXEL_VALUE);
+    std::vector<uint8_t> unchanged(capacity, PIXEL_VALUE);
+    Rect region = {0, 0, width, height};
+    uint32_t singlePixel = 0;
+
+    for (uint32_t stride : {0U, rowBytes - 1, rowBytes * 2, 1U << 30, UINT32_MAX}) {
+        pixelMap->SetRowStride(stride);
+        EXPECT_EQ(pixelMap->ReadPixels(dst.size(), dst.data()), ERR_IMAGE_READ_PIXELMAP_FAILED);
+        EXPECT_EQ(pixelMap->ReadPixels(dst.size(), 0, rowBytes, region, dst.data()), ERR_IMAGE_READ_PIXELMAP_FAILED);
+        EXPECT_EQ(pixelMap->ReadPixel({0, 0}, singlePixel), ERR_IMAGE_READ_PIXELMAP_FAILED);
+        EXPECT_EQ(pixelMap->ReadARGBPixels(dst.size(), dst.data()), ERR_IMAGE_READ_PIXELMAP_FAILED);
+        EXPECT_EQ(memcmp(dst.data(), unchanged.data(), capacity), 0);
+    }
+}
+
+/**
+ * @tc.name: ReadPixelsAcceptsPaddedSourceAndExactBounds
+ * @tc.desc: Accept a padded source at its exact final-row boundary and copy only visible row pixels.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapCopySecurityTest, ReadPixelsAcceptsPaddedSourceAndExactBounds, TestSize.Level3)
+{
+    constexpr int32_t width = 2;
+    constexpr int32_t height = 2;
+    constexpr uint32_t rowBytes = width * RGBA_BYTES;
+    constexpr uint32_t stride = rowBytes * 2;
+    constexpr uint32_t capacity = stride + rowBytes;
+    auto pixelMap = MakeWritableRgbaPixelMap({width, height}, capacity);
+    ASSERT_NE(pixelMap, nullptr);
+    pixelMap->SetRowStride(stride);
+
+    uint8_t *pixels = static_cast<uint8_t *>(pixelMap->GetWritablePixels());
+    ASSERT_NE(pixels, nullptr);
+    for (uint32_t i = 0; i < rowBytes; ++i) {
+        pixels[i] = static_cast<uint8_t>(0x10 + i);
+        pixels[stride + i] = static_cast<uint8_t>(0x20 + i);
+    }
+
+    std::vector<uint8_t> dst(rowBytes * height, 0);
+    EXPECT_EQ(pixelMap->ReadPixels(dst.size(), dst.data()), SUCCESS);
+    for (uint32_t i = 0; i < rowBytes; ++i) {
+        EXPECT_EQ(dst[i], static_cast<uint8_t>(0x10 + i));
+        EXPECT_EQ(dst[rowBytes + i], static_cast<uint8_t>(0x20 + i));
+    }
+}
+
+/**
+ * @tc.name: ReadArgbPixelsRejectsShortYuvSource
+ * @tc.desc: Reject ReadARGBPixels when a YUV PixelMap's backing allocation cannot cover its Y+UV planes.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapCopySecurityTest, ReadArgbPixelsRejectsShortYuvSource, TestSize.Level3)
+{
+    constexpr int32_t width = 8;
+    constexpr int32_t height = 8;
+    auto pixelMap = MakeHeapYuvPixelMap({width, height}, PixelFormat::NV12);
+    ASSERT_NE(pixelMap, nullptr);
+    ASSERT_GT(pixelMap->pixelsSize_, 0U);
+    pixelMap->pixelsSize_ -= 1;
+
+    std::vector<uint8_t> dst(width * height * RGBA_BYTES, PIXEL_VALUE);
+    EXPECT_EQ(pixelMap->ReadARGBPixels(dst.size(), dst.data()), ERR_IMAGE_READ_PIXELMAP_FAILED);
 }
 } // namespace Multimedia
 } // namespace OHOS
