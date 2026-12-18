@@ -3907,6 +3907,11 @@ static bool CheckDmaSurfaceBufferSize(const ImageInfo &imgInfo, const PixelMemIn
         return false;
     }
 
+    // YUV and RGBA_F16 DMA buffer sizes are validated later by their format-specific checks.
+    if (IsYUV(imgInfo.pixelFormat) || imgInfo.pixelFormat == PixelFormat::RGBA_F16) {
+        return true;
+    }
+
     uint32_t surfaceBufferSize = surfaceBuffer->GetSize();
     if (pixelMemInfo.bufferSize <= 0 || surfaceBufferSize == 0) {
         IMAGE_LOGE("ReadDmaMemInfoFromParcel invalid DMA buffer size, bufferSize:%{public}d, sbSize:%{public}u",
@@ -3922,11 +3927,6 @@ static bool CheckDmaSurfaceBufferSize(const ImageInfo &imgInfo, const PixelMemIn
     if (imgInfo.size.width != surfaceBuffer->GetWidth() || imgInfo.size.height != surfaceBuffer->GetHeight()) {
         IMAGE_LOGE("ReadDmaMemInfoFromParcel image size does not match SurfaceBuffer");
         return false;
-    }
-
-    // YUV plane layouts are validated later by CheckYuvPixelMapBufferSize().
-    if (IsYUV(imgInfo.pixelFormat)) {
-        return true;
     }
 
     if (static_cast<uint32_t>(pixelMemInfo.bufferSize) > surfaceBufferSize) {
