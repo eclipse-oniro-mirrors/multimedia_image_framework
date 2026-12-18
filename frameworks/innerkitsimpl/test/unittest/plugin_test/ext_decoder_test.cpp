@@ -20,6 +20,7 @@
 #include "ext_pixel_convert.h"
 #include "ext_wstream.h"
 #include "ext_decoder.h"
+#include "include/core/SkData.h"
 #include "plugin_export.h"
 #include "image_packer.h"
 #include "ext_encoder.h"
@@ -1743,6 +1744,114 @@ HWTEST_F(ExtDecoderTest, HandleGifCacheTest001, TestSize.Level3)
     extDecoder->SetHeifParseError();
     uint32_t code = extDecoder->HandleGifCache(nullptr, nullptr, 0, 0);
     EXPECT_EQ(code, ERR_IMAGE_DECODE_ABNORMAL);
+}
+
+// A 4x1 GIF with red and blue single-pixel updates. Frame 2 covers frame 1,
+// frame 3 restores the previous canvas, and frame 4 clears its pixel after display.
+static std::unique_ptr<SkCodec> MakeDependencyGif()
+{
+    static constexpr uint8_t gif[] = {
+        'G', 'I', 'F', '8', '9', 'a', 4, 0, 1, 0, 0x80, 0, 0, 255, 0, 0, 0, 0, 255,
+        0x21, 0xF9, 4,  4, 2, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0,
+        0x21, 0xF9, 4,  4, 2, 0, 0, 0, 0x2C, 1, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0,
+        0x21, 0xF9, 4,  4, 2, 0, 0, 0, 0x2C, 1, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 1, 0,
+        0x21, 0xF9, 4, 12, 2, 0, 0, 0, 0x2C, 2, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 1, 0,
+        0x21, 0xF9, 4,  8, 2, 0, 0, 0, 0x2C, 3, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0,
+        0x21, 0xF9, 4,  4, 2, 0, 0, 0, 0x2C, 2, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0,
+        0x3B
+    };
+    return SkCodec::MakeFromData(SkData::MakeWithoutCopy(gif, sizeof(gif)));
+}
+
+/**
+ * @tc.name: GifDecodeDependencies001
+ * @tc.desc: Follow only required frames and stop at a usable cached canvas.
+ * @tc.type: FUNC
+ */
+HWTEST_F(ExtDecoderTest, GifDecodeDependencies001, TestSize.Level3)
+{
+    ExtDecoder decoder;
+    decoder.codec_ = MakeDependencyGif();
+    ASSERT_NE(decoder.codec_, nullptr);
+    ASSERT_EQ(decoder.codec_->getFrameCount(), 6);
+    SkCodec::FrameInfo target {};
+    ASSERT_TRUE(decoder.codec_->getFrameInfo(5, &target));
+    int prior = SkCodec::kNoFrame;
+    std::vector<int> dependencies;
+    ASSERT_TRUE(decoder.GetGifDependencies(5, target.fRequiredFrame, prior, dependencies));
+    EXPECT_EQ(dependencies, (std::vector<int>{4, 2, 0}));
+    EXPECT_EQ(prior, SkCodec::kNoFrame);
+
+    dependencies.clear();
+    prior = 1;
+    ASSERT_TRUE(decoder.GetGifDependencies(5, target.fRequiredFrame, prior, dependencies));
+    EXPECT_EQ(dependencies, (std::vector<int>{4, 2}));
+    EXPECT_EQ(prior, 1);
+    dependencies.clear();
+    prior = 4;
+    ASSERT_TRUE(decoder.GetGifDependencies(5, target.fRequiredFrame, prior, dependencies));
+    EXPECT_TRUE(dependencies.empty());
+    EXPECT_FALSE(decoder.GetGifDependencies(5, 5, prior, dependencies));
+}
+
+/**
+ * @tc.name: GifDecodeDependencies002
+ * @tc.desc: Compare jumps, disposal, repeated requests and color changes with a fresh Skia decode.
+ * @tc.type: FUNC
+ */
+HWTEST_F(ExtDecoderTest, GifDecodeDependencies002, TestSize.Level3)
+{
+    ExtDecoder decoder;
+    decoder.codec_ = MakeDependencyGif();
+    auto reference = MakeDependencyGif();
+    ASSERT_NE(decoder.codec_, nullptr);
+    ASSERT_NE(reference, nullptr);
+    decoder.frameCount_ = decoder.codec_->getFrameCount();
+    ASSERT_EQ(decoder.frameCount_, 6);
+    ASSERT_EQ(reference->getFrameCount(), decoder.frameCount_);
+    DecodeContext context {};
+    for (auto color : {kRGBA_8888_SkColorType, kBGRA_8888_SkColorType}) {
+        decoder.dstInfo_ = SkImageInfo::Make(4, 1, color, kPremul_SkAlphaType);
+        size_t stride = decoder.dstInfo_.minRowBytes();
+        for (int index : {5, 1, 5, 2, 3, 4, 5, 5}) {
+            std::vector<uint8_t> expected(stride);
+            std::vector<uint8_t> actual(stride);
+            SkCodec::Options options;
+            options.fFrameIndex = index;
+            ASSERT_EQ(reference->getPixels(decoder.dstInfo_, expected.data(), stride, &options), SkCodec::kSuccess);
+            context.pixelsBuffer.buffer = actual.data();
+            context.pixelsBuffer.bufferSize = static_cast<uint32_t>(actual.size());
+            ASSERT_EQ(decoder.GifDecode(index, context, stride), SUCCESS);
+            EXPECT_EQ(actual, expected);
+            EXPECT_EQ(decoder.gifCacheIndex_, index == 3 ? 2 : index);
+        }
+    }
+    decoder.Reset();
+    EXPECT_EQ(decoder.gifCache_.get(), nullptr);
+    EXPECT_EQ(decoder.gifCacheIndex_, SkCodec::kNoFrame);
+}
+
+/**
+ * @tc.name: GifDecodeStaticWebp001
+ * @tc.desc: Static WebP still decodes when the codec does not supply animation frame metadata.
+ * @tc.type: FUNC
+ */
+HWTEST_F(ExtDecoderTest, GifDecodeStaticWebp001, TestSize.Level3)
+{
+    ExtDecoder decoder;
+    auto data = SkData::MakeFromFileName("/data/local/tmp/image/test.webp");
+    ASSERT_NE(data, nullptr);
+    decoder.codec_ = SkCodec::MakeFromData(data);
+    ASSERT_NE(decoder.codec_, nullptr);
+    decoder.frameCount_ = decoder.codec_->getFrameCount();
+    ASSERT_EQ(decoder.frameCount_, 1);
+    decoder.dstInfo_ = decoder.codec_->getInfo().makeColorType(kRGBA_8888_SkColorType);
+    std::vector<uint8_t> pixels(decoder.dstInfo_.computeMinByteSize());
+    DecodeContext context {};
+    context.pixelsBuffer.buffer = pixels.data();
+    context.pixelsBuffer.bufferSize = static_cast<uint32_t>(pixels.size());
+    ASSERT_EQ(decoder.GifDecode(0, context, decoder.dstInfo_.minRowBytes()), SUCCESS);
+    EXPECT_EQ(decoder.GifDecode(1, context, decoder.dstInfo_.minRowBytes()), ERR_IMAGE_DECODE_ABNORMAL);
 }
 
 /**
