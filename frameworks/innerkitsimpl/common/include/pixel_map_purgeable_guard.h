@@ -42,10 +42,10 @@ public:
 private:
     const PixelMap *pixelMap_ = nullptr;
     const char *operation_ = "";
-    const ScopedPurgeableReadPin *previous_ = nullptr;
+    ScopedPurgeableReadPin *previous_ = nullptr;
     bool pinned_ = false;
     bool linked_ = false;
-    static thread_local const ScopedPurgeableReadPin *current_;
+    static thread_local ScopedPurgeableReadPin *current_;
 };
 
 // Weak purgeable pin handle for deferred multi-phase reads (e.g. ImagePacker AddImage -> FinalizePacking).

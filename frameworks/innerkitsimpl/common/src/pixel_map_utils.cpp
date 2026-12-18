@@ -36,7 +36,7 @@ namespace Media {
 // One TLS definition per helper in image_native; consumers must not keep independent callback chains.
 thread_local const PixelMapRebuildScope *PixelMapRebuildScope::current_ = nullptr;
 thread_local RebuilderReleaseScope *RebuilderReleaseScope::current_ = nullptr;
-thread_local const ScopedPurgeableReadPin *ScopedPurgeableReadPin::current_ = nullptr;
+thread_local ScopedPurgeableReadPin *ScopedPurgeableReadPin::current_ = nullptr;
 
 namespace {
 std::mutex g_deferredPinMutex;
@@ -187,7 +187,7 @@ ScopedPurgeableReadPin::ScopedPurgeableReadPin(const PixelMap *pixelMap, const c
 ScopedPurgeableReadPin::~ScopedPurgeableReadPin()
 {
     if (linked_) {
-        const ScopedPurgeableReadPin **cursor = &current_;
+        ScopedPurgeableReadPin **cursor = &current_;
         while (*cursor != nullptr) {
             if (*cursor == this) {
                 *cursor = previous_;

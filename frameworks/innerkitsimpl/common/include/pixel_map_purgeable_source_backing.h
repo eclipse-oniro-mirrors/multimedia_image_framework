@@ -87,7 +87,8 @@ public:
         if (paramLimit == 0 || !hasRlimit) {
             return paramLimit;
         }
-        uint64_t halfLimit = rlimCur / 2;
+        static constexpr uint64_t RLIMIT_NOFILE_QUOTA_DIVISOR = 2;
+        uint64_t halfLimit = rlimCur / RLIMIT_NOFILE_QUOTA_DIVISOR;
         return halfLimit >= paramLimit ? paramLimit : static_cast<uint32_t>(halfLimit);
     }
     static uint32_t GetEffectiveLimit();

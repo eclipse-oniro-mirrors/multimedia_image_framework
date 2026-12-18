@@ -545,14 +545,14 @@ bool PixelMap::BeginInternalPurgeableRead(bool &pinned, const char *operation) c
     }
     RebuilderReleaseScope releaseScope;
     std::shared_ptr<PixelMapRebuildState> state;
-    std::shared_lock<std::shared_mutex> lock;
-    auto purgeableMemory = LockPurgeableMemory(state, lock);
+    std::shared_lock<std::shared_mutex> purgeableLock;
+    auto purgeableMemory = LockPurgeableMemory(state, purgeableLock);
     if (purgeableMemory == nullptr) {
         return true;
     }
     int status = purgeableMemory->GetPinStatus();
     if (status == -1) {
-        lock.unlock();
+        purgeableLock.unlock();
         const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
         return true;
     }
@@ -567,7 +567,7 @@ bool PixelMap::BeginInternalPurgeableRead(bool &pinned, const char *operation) c
         return false;
     }
     status = purgeableMemory->GetPinStatus();
-    lock.unlock();
+    purgeableLock.unlock();
     if (status == -1) {
         const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
         return true;
@@ -590,14 +590,14 @@ void PixelMap::EndInternalPurgeableRead(bool pinned, const char *operation) cons
     }
     RebuilderReleaseScope releaseScope;
     std::shared_ptr<PixelMapRebuildState> state;
-    std::shared_lock<std::shared_mutex> lock;
-    auto purgeableMemory = LockPurgeableMemory(state, lock);
+    std::shared_lock<std::shared_mutex> purgeableLock;
+    auto purgeableMemory = LockPurgeableMemory(state, purgeableLock);
     if (purgeableMemory == nullptr) {
         return;
     }
     int before = purgeableMemory->GetPinStatus();
     if (before == -1) {
-        lock.unlock();
+        purgeableLock.unlock();
         const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
         return;
     }
@@ -607,12 +607,12 @@ void PixelMap::EndInternalPurgeableRead(bool pinned, const char *operation) cons
         return;
     }
     if (!purgeableMemory->EndRead()) {
-        lock.unlock();
+        purgeableLock.unlock();
         const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
         return;
     }
     int after = purgeableMemory->GetPinStatus();
-    lock.unlock();
+    purgeableLock.unlock();
     if (after == -1) {
         const_cast<PixelMap *>(this)->ClearPurgeableResources(state, purgeableMemory);
     } else if (after < -1) {
@@ -3917,7 +3917,7 @@ bool PixelMap::MarshallingWithIsDisplay(Parcel &parcel, bool isDisplay) const
 #else
     (void)isDisplay;
 #endif
-    std::shared_lock<std::shared_mutex> lock(*pixelDataMutex_);
+    std::shared_lock<std::shared_mutex> dataLock(*pixelDataMutex_);
     bool sharedFdWritten = false;
     if (!WritePixelMapParcelBody(parcel, sharedFdWritten)) {
         return false;
@@ -5548,11 +5548,6 @@ uint32_t PixelMap::ApplyAffineTransform(TransInfos &infos, AntiAliasingOption op
     EnsurePixelMapWritableForPurgeable(this, __func__);
 
     std::lock_guard<std::mutex> lock(*translationMutex_);
-    return ApplyAffineTransformLocked(infos, option);
-}
-
-uint32_t PixelMap::ApplyAffineTransformLocked(TransInfos &infos, AntiAliasingOption option)
-{
     ImageInfo imageInfo;
     GetImageInfo(imageInfo);
     IMAGE_LOGD("[%{public}s] width = %{public}d, height = %{public}d, pixelFormat = %{public}d, alphaType = %{public}d",
@@ -5751,7 +5746,6 @@ bool PixelMap::resize(float xAxis, float yAxis)
     }
     RebuilderReleaseScope releaseScope;
 #endif
-    std::unique_lock<std::mutex> lock(*translationMutex_);
     Size scaledSize;
     if (!GetScaledSize(imageInfo_.size, xAxis, yAxis, scaledSize)) {
         IMAGE_LOGE("resize invalid scale ratio");
@@ -5764,24 +5758,10 @@ bool PixelMap::resize(float xAxis, float yAxis)
     ImageTrace imageTrace("PixelMap resize");
     TransInfos infos;
     infos.matrix.setScale(xAxis, yAxis);
-    if (!IsModifiable()) {
-        IMAGE_LOGE("[ApplyAffineTransform] PixelMap is not modifiable");
-        return false;
-    }
-    if (HasPixelMapPurgeableFast(this)) {
-        lock.unlock();
-        EnsurePixelMapWritableForPurgeable(this, __func__);
-        lock.lock();
-        if (!IsModifiable()) {
-            IMAGE_LOGE("[ApplyAffineTransform] PixelMap is not modifiable");
-            return false;
-        }
-    }
-    if (ApplyAffineTransformLocked(infos, AntiAliasingOption::NONE) != SUCCESS) {
+    if (ApplyAffineTransform(infos) != SUCCESS) {
         IMAGE_LOGE("resize falied");
         return false;
     }
-    lock.unlock();
     ImageUtils::DumpPixelMapIfDumpEnabled(*this, __func__);
     return true;
 }
@@ -5841,7 +5821,6 @@ uint32_t PixelMap::Rotate(float degrees)
     if (ImageUtils::FloatEqual(degrees, 0.0f)) {
         return SUCCESS;
     }
-    std::unique_lock<std::mutex> lock(*translationMutex_);
     if (imageInfo_.pixelFormat == PixelFormat::Y8) {
         IMAGE_LOGE("Rotate does not support Y8");
         return ERR_IMAGE_DATA_UNSUPPORT;
@@ -5849,25 +5828,11 @@ uint32_t PixelMap::Rotate(float degrees)
     ImageTrace imageTrace("PixelMap rotate degrees = %f", degrees);
     TransInfos infos;
     infos.matrix.setRotate(degrees);
-    if (!IsModifiable()) {
-        IMAGE_LOGE("[ApplyAffineTransform] PixelMap is not modifiable");
-        return ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY;
-    }
-    if (HasPixelMapPurgeableFast(this)) {
-        lock.unlock();
-        EnsurePixelMapWritableForPurgeable(this, __func__);
-        lock.lock();
-        if (!IsModifiable()) {
-            IMAGE_LOGE("[ApplyAffineTransform] PixelMap is not modifiable");
-            return ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY;
-        }
-    }
-    uint32_t errCode = ApplyAffineTransformLocked(infos, AntiAliasingOption::NONE);
+    uint32_t errCode = ApplyAffineTransform(infos);
     if (errCode != SUCCESS) {
         IMAGE_LOGE("rotate failed");
         return errCode;
     }
-    lock.unlock();
     ImageUtils::DumpPixelMapIfDumpEnabled(*this, __func__);
     return SUCCESS;
 }
@@ -5930,7 +5895,6 @@ uint32_t PixelMap::Crop(const Rect &rect)
         IMAGE_LOGE("[PixelMap] crop can't be performed: PixelMap is not modifiable");
         return ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY;
     }
-    std::unique_lock<std::mutex> lock(*translationMutex_);
     if (imageInfo_.pixelFormat == PixelFormat::Y8) {
         IMAGE_LOGE("Crop does not support Y8");
         return ERR_IMAGE_DATA_UNSUPPORT;
@@ -5939,13 +5903,7 @@ uint32_t PixelMap::Crop(const Rect &rect)
         rect.left <= imageInfo_.size.width - rect.width && rect.top <= imageInfo_.size.height - rect.height &&
         !(rect.left == 0 && rect.top == 0 && rect.width == imageInfo_.size.width &&
             rect.height == imageInfo_.size.height)) {
-        lock.unlock();
         EnsurePixelMapWritableForPurgeable(this, __func__);
-        lock.lock();
-        if (!IsModifiable()) {
-            IMAGE_LOGE("[PixelMap] crop can't be performed: PixelMap is not modifiable");
-            return ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY;
-        }
     }
     ImageTrace imageTrace("PixelMap crop");
     ImageInfo imageInfo;
@@ -6025,7 +5983,6 @@ uint32_t PixelMap::Crop(const Rect &rect)
     ImageUtils::UpdateYUVDataInfo(*this);
 #endif
     ImageUtils::FlushSurfaceBuffer(this);
-    lock.unlock();
     ImageUtils::DumpPixelMapIfDumpEnabled(*this, __func__);
     return SUCCESS;
 }

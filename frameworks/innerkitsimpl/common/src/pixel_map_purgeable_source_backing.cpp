@@ -72,6 +72,8 @@ constexpr size_t MAX_FILE_BACKING_LENGTH =
     std::min<size_t>(MAX_INPUT_STREAM_SIZE, std::numeric_limits<uint32_t>::max());
 // 配额触顶的告警节流：首次触顶及此后每累计该次数打印一次。
 constexpr uint32_t QUOTA_WARN_INTERVAL = 1024;
+// 内存快照常驻上限：编码源大小不得超过像素分配大小的一半。
+constexpr uint32_t MAX_MEMORY_BACKING_ALLOCATION_DIVISOR = 2;
 
 #if !defined(CROSS_PLATFORM)
 const uint64_t PURGEABLE_FILE_BACKING_FDSAN_TAG =
@@ -345,7 +347,7 @@ std::shared_ptr<PurgeableSourceBacking> PurgeableSourceBacking::Acquire(SourceSt
     }
     const size_t sourceSize = stream.GetStreamSize();
     // 比例限制仅约束常驻堆快照；文件重建不占编码堆内存。
-    if (sourceSize > allocationSize / 2) {
+    if (sourceSize > allocationSize / MAX_MEMORY_BACKING_ALLOCATION_DIVISOR) {
         IMAGE_LOGD("Skip purgeable: source size %{public}zu exceeds half of pixel allocation %{public}u",
             sourceSize, allocationSize);
         return nullptr;
