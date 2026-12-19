@@ -34,6 +34,9 @@ static const uint8_t READ_SUB_LAYER_PROFILE_IDCS = 48;
 static const uint8_t SPS_BOX_TYPE = 33;
 static const uint8_t EXTENDED_SAR = 255;
 static const uint8_t NALU_TYPE_ID_SIZE = 6;
+static const uint8_t NALU_HEADER_SIZE = 2;
+static const uint8_t NALU_TYPE_SHIFT = 1;
+static const uint8_t NALU_TYPE_MASK = 0x3F;
 static const uint8_t SUB_LAYER_MINUS = 3;
 static const uint8_t GENERAL_PROFILE_SIZE = 4;
 static const uint8_t SUB_LAYER_PRESENT_PROFILE_SIZE = 3;
@@ -335,6 +338,9 @@ bool HeifHvccBox::ParseNalUnitAnalysisSps(std::vector<uint8_t> &nalUnits)
     // index), so the bit position must be rewound together with the bit length.
     pos_ = 0;
     boxBitLength_ = nalUnits.size() * BIT_DEPTH_DIFF;
+    // A parse that stops early must not leave the fields of a previous parse behind, otherwise the
+    // caller silently keeps using the size of another item of the same box.
+    spsConfig_ = HvccSpsConfig{};
     spsConfig_.forbiddenZeroBit = GetWord(nalUnits, READ_BIT_NUM_FLAG);
     spsConfig_.nalUnitType = GetWord(nalUnits, NALU_TYPE_ID_SIZE);
     if (spsConfig_.nalUnitType != SPS_BOX_TYPE) {
@@ -343,6 +349,37 @@ bool HeifHvccBox::ParseNalUnitAnalysisSps(std::vector<uint8_t> &nalUnits)
     spsConfig_.nuhLayerId = GetWord(nalUnits, NUM_TEMPORAL_ID_SIZE);
     GetWord(nalUnits, SUB_LAYER_MINUS);
     return ParseSpsSyntax(nalUnits);
+}
+
+bool HeifHvccBox::ParseAllSpsConfigs(std::vector<HvccSpsConfig> &outConfigs)
+{
+    // GetSpsConfig() keeps serving the callers that read the color range parsed by
+    // ParserHvccColorRangeFlag(), so the state produced here is restored before returning.
+    const HvccSpsConfig savedConfig = spsConfig_;
+    for (const auto &array : nalArrays_) {
+        for (const auto &unit : array.nalUnits) {
+            // GetHeaders() hands every NAL of the box to the software decoder, so an SPS may sit in
+            // an array whose declared type is not 33, and the first NAL of a type 33 array is not
+            // necessarily the SPS. Peek the NAL header instead of trusting the declared array type;
+            // the two header bytes never carry an emulation prevention byte.
+            if (unit.size() < NALU_HEADER_SIZE ||
+                ((unit[0] >> NALU_TYPE_SHIFT) & NALU_TYPE_MASK) != SPS_BOX_TYPE) {
+                continue;
+            }
+            std::vector<uint8_t> sps = unit;
+            ProcessBoxData(sps);
+            // The return value is not used on purpose: parsing stops at several points after the
+            // picture size was already read (for example when the VUI is absent), so a false return
+            // does not mean the size is unusable. The caller validates the size itself.
+            (void)ParseNalUnitAnalysisSps(sps); // NOPROTECT
+            if (spsConfig_.nalUnitType != SPS_BOX_TYPE) {
+                continue;
+            }
+            outConfigs.push_back(spsConfig_);
+        }
+    }
+    spsConfig_ = savedConfig;
+    return !outConfigs.empty();
 }
 
 bool HeifHvccBox::ParseSpsSyntax(std::vector<uint8_t> &nalUnits)

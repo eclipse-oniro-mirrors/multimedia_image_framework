@@ -14,6 +14,7 @@
  */
 
 #include <mutex>
+#include <algorithm>
 
 #include "HeifDecoderImpl.h"
 
@@ -1913,6 +1914,20 @@ bool HeifDecoderImpl::HasDecodedFrame(uint32_t index)
     return params_.count(index) != 0;
 }
 
+void HeifDecoderImpl::GetStaticAllocSize(uint32_t &width, uint32_t &height)
+{
+    width = 0;
+    height = 0;
+    CHECK_ERROR_RETURN_LOG(!primaryImage_, "%{public}s primary image is null", __func__);
+    width = primaryImage_->GetOriginalWidth();
+    height = primaryImage_->GetOriginalHeight();
+    // The static frame is decoded from the primary item while the canvas is declared by the sample
+    // entry. When the two declarations disagree the software decoder may write the frame of the
+    // larger one, so allocate for the larger size instead of trusting the primary item only.
+    width = std::max(width, animationImageInfo_.mWidth);
+    height = std::max(height, animationImageInfo_.mHeight);
+}
+
 bool HeifDecoderImpl::AllocateBufferSize(HevcSoftDecodeParam &param, bool isStatic)
 {
     bool missingStaticPrimaryImage = isStatic && !primaryImage_;
@@ -1938,9 +1953,26 @@ bool HeifDecoderImpl::AllocateBufferSize(HevcSoftDecodeParam &param, bool isStat
     IMAGE_LOGE("Unsupport dma mem alloc");
     return false;
 #else
+    uint32_t allocWidth = dstWidth_;
+    uint32_t allocHeight = dstHeight_;
+    if (isStatic) {
+        GetStaticAllocSize(allocWidth, allocHeight);
+        // The dimensions are derived from the file, so validate them before they are narrowed to the
+        // width/height of BufferRequestConfig and before DMA memory is requested: never request a
+        // zero sized buffer and never exceed the limit the static path already enforces on bytes.
+        bool invalidAllocSize = allocWidth == 0 || allocHeight == 0 ||
+            allocWidth > static_cast<uint32_t>(INT32_MAX) || allocHeight > static_cast<uint32_t>(INT32_MAX);
+        CHECK_ERROR_RETURN_RET_LOG(invalidAllocSize, false, "%{public}s invalid static alloc size", __func__);
+        // RGBA8888 is the largest pixel format requested here, so 4 bytes per pixel is an upper
+        // bound and the product cannot overflow uint64_t once both dimensions fit int32_t.
+        uint64_t allocByteCount = static_cast<uint64_t>(allocWidth) * allocHeight * 4;
+        CHECK_ERROR_RETURN_RET_LOG(allocByteCount > static_cast<uint64_t>(INT32_MAX), false,
+            "%{public}s heif static alloc size too large: %{public}llu", __func__,
+            static_cast<unsigned long long>(allocByteCount));
+    }
     BufferRequestConfig requestConfig = {
-        .width = isStatic ? primaryImage_->GetOriginalWidth() : dstWidth_,
-        .height = isStatic ? primaryImage_->GetOriginalHeight() : dstHeight_,
+        .width = allocWidth,
+        .height = allocHeight,
         .strideAlignment = 0x8, // set 0x8 as default value to alloc SurfaceBufferImpl
         .format = GRAPHIC_PIXEL_FMT_RGBA_8888, // hardware decode only support rgba8888
         .usage = BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE | BUFFER_USAGE_MEM_DMA | BUFFER_USAGE_MEM_MMZ_CACHE,

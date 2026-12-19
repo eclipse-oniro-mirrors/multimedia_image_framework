@@ -75,6 +75,12 @@ static constexpr uint32_t SIZE_ID = 2;
 static constexpr uint32_t MAX_NUM_SUB_LAYER_MINUS = 1;
 static constexpr uint64_t BOX_SIZE_OFFSET_SMALL = 1;
 static constexpr uint64_t BOX_SIZE_OFFSET_BIG = 10;
+static constexpr uint8_t SPS_NAL_UNIT_TYPE = 33;
+static constexpr uint8_t VPS_NAL_UNIT_TYPE = 32;
+// Coded size 1920x1088 with conf_win_bottom_offset 4 in 4:2:0, the output size is 1920x1080.
+std::vector<uint8_t> SPS_NAL_DATA = {0x42, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x78, 0xa0, 0x03, 0xc0, 0x80, 0x11, 0x07, 0xcb};
+std::vector<uint8_t> VPS_NAL_DATA = {0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00};
 
 static std::vector<uint8_t> SetUint32ToUint8Vertor(uint32_t data)
 {
@@ -268,6 +274,123 @@ HWTEST_F(HeifParserBoxTest, ParserHvccColorRangeFlagTest001, TestSize.Level3)
     bool ret = heifHvccBox.ParserHvccColorRangeFlag(nalArrays);
     ASSERT_EQ(ret, false);
     GTEST_LOG_(INFO) << "HeifParserBoxTest: ParserHvccColorRangeFlagTest001 end";
+}
+
+/**
+ * @tc.name: ParseNalUnitAnalysisSpsTest001
+ * @tc.desc: Test a failed parse does not keep the picture size of the previous successful parse.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, ParseNalUnitAnalysisSpsTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseNalUnitAnalysisSpsTest001 start";
+    HeifHvccBox heifHvccBox;
+    std::vector<uint8_t> sps = SPS_NAL_DATA;
+    heifHvccBox.ParseNalUnitAnalysisSps(sps);
+    ASSERT_EQ(heifHvccBox.spsConfig_.picWidthInLumaSamples, 1920u);
+
+    std::vector<uint8_t> vps = VPS_NAL_DATA;
+    ASSERT_FALSE(heifHvccBox.ParseNalUnitAnalysisSps(vps));
+    ASSERT_EQ(heifHvccBox.spsConfig_.nalUnitType, VPS_NAL_UNIT_TYPE);
+    ASSERT_EQ(heifHvccBox.spsConfig_.picWidthInLumaSamples, 0u);
+    ASSERT_EQ(heifHvccBox.spsConfig_.picHeightInLumaSamples, 0u);
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseNalUnitAnalysisSpsTest001 end";
+}
+
+/**
+ * @tc.name: ParseAllSpsConfigsTest001
+ * @tc.desc: Test ParseAllSpsConfigs returns false when the box carries no SPS NAL.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, ParseAllSpsConfigsTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseAllSpsConfigsTest001 start";
+    HeifHvccBox heifHvccBox;
+    HvccNalArray nalArray;
+    nalArray.nalUnitType = VPS_NAL_UNIT_TYPE;
+    nalArray.nalUnits.push_back(VPS_NAL_DATA);
+    heifHvccBox.nalArrays_.push_back(nalArray);
+
+    std::vector<HvccSpsConfig> configs;
+    ASSERT_FALSE(heifHvccBox.ParseAllSpsConfigs(configs));
+    ASSERT_TRUE(configs.empty());
+    ASSERT_EQ(heifHvccBox.GetSpsConfig().picWidthInLumaSamples, 0u);
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseAllSpsConfigsTest001 end";
+}
+
+/**
+ * @tc.name: ParseAllSpsConfigsTest002
+ * @tc.desc: Test the SPS hidden behind a non SPS NAL of the same type 33 array is still parsed.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, ParseAllSpsConfigsTest002, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseAllSpsConfigsTest002 start";
+    HeifHvccBox heifHvccBox;
+    HvccNalArray nalArray;
+    nalArray.nalUnitType = SPS_NAL_UNIT_TYPE;
+    nalArray.nalUnits.push_back(VPS_NAL_DATA);
+    nalArray.nalUnits.push_back(SPS_NAL_DATA);
+    heifHvccBox.nalArrays_.push_back(nalArray);
+
+    // The color range parser only looks at the first NAL of the array and gives up on the type
+    // mismatch, which is exactly the shape that used to skip the size correction.
+    ASSERT_FALSE(heifHvccBox.ParserHvccColorRangeFlag(heifHvccBox.GetNalArrays()));
+
+    std::vector<HvccSpsConfig> configs;
+    ASSERT_TRUE(heifHvccBox.ParseAllSpsConfigs(configs));
+    ASSERT_EQ(configs.size(), 1u);
+    ASSERT_EQ(configs[0].nalUnitType, SPS_NAL_UNIT_TYPE);
+    ASSERT_EQ(configs[0].picWidthInLumaSamples, 1920u);
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseAllSpsConfigsTest002 end";
+}
+
+/**
+ * @tc.name: ParseAllSpsConfigsTest003
+ * @tc.desc: Test an SPS NAL stored in an array whose declared type is not 33 is still parsed.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, ParseAllSpsConfigsTest003, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseAllSpsConfigsTest003 start";
+    HeifHvccBox heifHvccBox;
+    HvccNalArray nalArray;
+    nalArray.nalUnitType = VPS_NAL_UNIT_TYPE;
+    nalArray.nalUnits.push_back(SPS_NAL_DATA);
+    heifHvccBox.nalArrays_.push_back(nalArray);
+
+    std::vector<HvccSpsConfig> configs;
+    ASSERT_TRUE(heifHvccBox.ParseAllSpsConfigs(configs));
+    ASSERT_EQ(configs.size(), 1u);
+    ASSERT_EQ(configs[0].picWidthInLumaSamples, 1920u);
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseAllSpsConfigsTest003 end";
+}
+
+/**
+ * @tc.name: ParseAllSpsConfigsTest004
+ * @tc.desc: Test ParseAllSpsConfigs keeps the state read through GetSpsConfig() unchanged.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserBoxTest, ParseAllSpsConfigsTest004, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseAllSpsConfigsTest004 start";
+    HeifHvccBox heifHvccBox;
+    HvccNalArray nalArray;
+    nalArray.nalUnitType = SPS_NAL_UNIT_TYPE;
+    nalArray.nalUnits.push_back(SPS_NAL_DATA);
+    heifHvccBox.nalArrays_.push_back(nalArray);
+
+    heifHvccBox.ParserHvccColorRangeFlag(heifHvccBox.GetNalArrays());
+    const HvccSpsConfig before = heifHvccBox.GetSpsConfig();
+
+    std::vector<HvccSpsConfig> configs;
+    ASSERT_TRUE(heifHvccBox.ParseAllSpsConfigs(configs));
+    const HvccSpsConfig after = heifHvccBox.GetSpsConfig();
+    ASSERT_EQ(after.nalUnitType, before.nalUnitType);
+    ASSERT_EQ(after.picWidthInLumaSamples, before.picWidthInLumaSamples);
+    ASSERT_EQ(after.picHeightInLumaSamples, before.picHeightInLumaSamples);
+    ASSERT_EQ(after.videoRangeFlag, before.videoRangeFlag);
+    GTEST_LOG_(INFO) << "HeifParserBoxTest: ParseAllSpsConfigsTest004 end";
 }
 
 /**

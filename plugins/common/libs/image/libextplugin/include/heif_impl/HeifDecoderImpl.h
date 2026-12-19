@@ -221,6 +221,8 @@ private:
 
     bool AllocateBufferSize(HevcSoftDecodeParam &param, bool isStatic = false);
 
+    void GetStaticAllocSize(uint32_t &width, uint32_t &height);
+
     void DeleteParamBuffer(HevcSoftDecodeParam &param);
 
     void DeleteParamsBuffer();
