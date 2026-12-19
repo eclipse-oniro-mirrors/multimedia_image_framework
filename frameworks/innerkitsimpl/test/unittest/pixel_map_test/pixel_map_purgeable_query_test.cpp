@@ -13,17 +13,25 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
+#include <string>
 #include <utility>
+#include <vector>
 #include <gtest/gtest.h>
 
+#include "image_packer.h"
+#include "media_errors.h"
+#include "message_parcel.h"
 #include "pixel_map.h"
 #include "purgeable_mem_base.h"
 
@@ -518,9 +526,11 @@ HWTEST_F(PixelMapPurgeableQueryTest, RebuildReentryRejectsExecutionButAllowsQuer
         pixelMap.FreePixelMap();
         EXPECT_EQ(pixelMap.GetPurgeableMemPtr(), memory);
     });
+    auto *pixels = pixelMap.GetWritablePixels();
+    ASSERT_NE(pixels, nullptr);
     pixelMap.SetPurgeableMemPtr(memory, state);
     PurgeablePixelMapBuilder builder(state, pixelMap);
-    EXPECT_FALSE(builder.Build(pixelMap.GetWritablePixels(), pixelMap.GetAllocationByteCount()));
+    EXPECT_FALSE(builder.Build(pixels, pixelMap.GetAllocationByteCount()));
     EXPECT_EQ(callbacks, 1);
     pixelMap.SetPurgeableMemPtr(nullptr);
     EXPECT_EQ(pixelMap.GetPurgeableMemPtr(), nullptr);
@@ -543,6 +553,10 @@ HWTEST_F(PixelMapPurgeableQueryTest, RebuildScopeRestoresOuterChainAndIsThreadLo
     auto temporaryState = std::make_shared<PixelMapRebuildState>();
     PurgeablePixelMapBuilder outer(originalState, original);
     PurgeablePixelMapBuilder inner(temporaryState, temporary);
+    auto *originalPixels = original.GetWritablePixels();
+    auto *temporaryPixels = temporary.GetWritablePixels();
+    ASSERT_NE(originalPixels, nullptr);
+    ASSERT_NE(temporaryPixels, nullptr);
     int outerCallbacks = 0;
     int innerCallbacks = 0;
     temporaryState->current = std::make_unique<CallbackRebuilder>([&] {
@@ -554,7 +568,7 @@ HWTEST_F(PixelMapPurgeableQueryTest, RebuildScopeRestoresOuterChainAndIsThreadLo
         EXPECT_FALSE(temporary.PinPurgeableMemory(unsupported));
         EXPECT_TRUE(unsupported);
         // A -> B -> A must fail before trying to take A's already-held rebuilder mutex.
-        EXPECT_FALSE(outer.Build(original.GetWritablePixels(), original.GetAllocationByteCount()));
+        EXPECT_FALSE(outer.Build(originalPixels, original.GetAllocationByteCount()));
     });
     originalState->current = std::make_unique<CallbackRebuilder>([&] {
         ++outerCallbacks;
@@ -565,7 +579,7 @@ HWTEST_F(PixelMapPurgeableQueryTest, RebuildScopeRestoresOuterChainAndIsThreadLo
             return pinned && unpinned && !unsupported;
         });
         EXPECT_TRUE(otherThread.get());
-        EXPECT_FALSE(inner.Build(temporary.GetWritablePixels(), temporary.GetAllocationByteCount()));
+        EXPECT_FALSE(inner.Build(temporaryPixels, temporary.GetAllocationByteCount()));
         bool unsupported = false;
         EXPECT_FALSE(original.PinPurgeableMemory(unsupported));
         EXPECT_TRUE(unsupported);
@@ -578,7 +592,7 @@ HWTEST_F(PixelMapPurgeableQueryTest, RebuildScopeRestoresOuterChainAndIsThreadLo
     });
     original.SetPurgeableMemPtr(originalMemory, originalState);
     temporary.SetPurgeableMemPtr(temporaryMemory, temporaryState);
-    EXPECT_FALSE(outer.Build(original.GetWritablePixels(), original.GetAllocationByteCount()));
+    EXPECT_FALSE(outer.Build(originalPixels, original.GetAllocationByteCount()));
     EXPECT_EQ(outerCallbacks, 1);
     EXPECT_EQ(innerCallbacks, 1);
     // Returning from A must also clear A's guard on the calling thread.
@@ -726,6 +740,538 @@ HWTEST_F(PixelMapPurgeableQueryTest, ConcurrentAssociationPublicationAndQuery, T
     }
     done.store(true);
     EXPECT_TRUE(query.get());
+}
+
+namespace {
+class PatternPurgeableBuilder final : public PurgeableMem::PurgeableMemBuilder {
+public:
+    PatternPurgeableBuilder(uint8_t fillByte, std::atomic<int> &builds, std::atomic<bool> &purged,
+        std::atomic<bool> &shouldFail)
+        : fillByte_(fillByte), builds_(builds), purged_(purged), shouldFail_(shouldFail)
+    {}
+
+    bool Build(void *data, size_t size) override
+    {
+        builds_.fetch_add(1);
+        if (shouldFail_.load() || data == nullptr || size == 0) {
+            return false;
+        }
+        std::fill_n(static_cast<uint8_t *>(data), size, fillByte_);
+        purged_.store(false);
+        return true;
+    }
+
+private:
+    uint8_t fillByte_;
+    std::atomic<int> &builds_;
+    std::atomic<bool> &purged_;
+    std::atomic<bool> &shouldFail_;
+};
+
+class SimulatedPurgeableMemory final : public PurgeableMem::PurgeableMemBase {
+public:
+    SimulatedPurgeableMemory(void *data, size_t size, uint8_t fillByte, int initialPinCount = 0)
+        : pinCount_(initialPinCount)
+    {
+        dataPtr_ = data;
+        dataSizeInput_ = size;
+        builder_ = std::make_unique<PatternPurgeableBuilder>(fillByte, buildCount_, purged_, rebuildFails_);
+        buildDataCount_ = 1;
+    }
+
+    int GetPinStatus() const override
+    {
+        return disabled_ ? -1 : pinCount_.load();
+    }
+
+    bool Pin() override
+    {
+        pinCount_.fetch_add(1);
+        pinCalls_.fetch_add(1);
+        return true;
+    }
+
+    bool Unpin() override
+    {
+        pinCount_.fetch_sub(1);
+        unpinCalls_.fetch_add(1);
+        return true;
+    }
+
+    bool IsPurged() override
+    {
+        return purged_.load();
+    }
+
+    void SimulatePurge()
+    {
+        if (dataPtr_ != nullptr && dataSizeInput_ > 0) {
+            std::fill_n(static_cast<uint8_t *>(dataPtr_), dataSizeInput_, static_cast<uint8_t>(0));
+        }
+        purged_.store(true);
+    }
+
+    std::atomic<int> pinCount_{0};
+    std::atomic<int> pinCalls_{0};
+    std::atomic<int> unpinCalls_{0};
+    std::atomic<int> buildCount_{0};
+    std::atomic<bool> purged_{false};
+    std::atomic<bool> rebuildFails_{false};
+};
+
+std::unique_ptr<PixelMap> CreateTestRgbaPixelMap(int32_t width, int32_t height, bool editable, uint8_t fillByte)
+{
+    InitializationOptions opts;
+    opts.size = {width, height};
+    opts.pixelFormat = PixelFormat::RGBA_8888;
+    opts.alphaType = AlphaType::IMAGE_ALPHA_TYPE_UNPREMUL;
+    opts.allocatorType = AllocatorType::HEAP_ALLOC;
+    opts.editable = editable;
+    auto pixelMap = PixelMap::Create(opts);
+    if (pixelMap != nullptr && pixelMap->GetWritablePixels() != nullptr) {
+        std::fill_n(static_cast<uint8_t *>(pixelMap->GetWritablePixels()), pixelMap->GetAllocationByteCount(),
+            fillByte);
+    }
+    return pixelMap;
+}
+
+std::shared_ptr<SimulatedPurgeableMemory> AttachSimulatedPurgeable(
+    PixelMap &pixelMap, uint8_t fillByte, int initialPinCount = 0)
+{
+    void *pixels = pixelMap.GetWritablePixels();
+    size_t capacity = pixelMap.GetAllocationByteCount();
+    auto memory = std::make_shared<SimulatedPurgeableMemory>(pixels, capacity, fillByte, initialPinCount);
+    auto state = std::make_shared<PixelMapRebuildState>();
+    pixelMap.SetPurgeableMemPtr(memory, state);
+    return memory;
+}
+} // namespace
+
+/**
+ * @tc.name: ReadInterfacesFallbackPinRebuildAndUnpin
+ * @tc.desc: bounded pixel read interfaces auto-pin, restore purged pixels, unpin on exit, and keep purgeable
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, ReadInterfacesFallbackPinRebuildAndUnpin, TestSize.Level3)
+{
+    constexpr uint8_t pattern = 0x5A;
+    auto pixelMap = CreateTestRgbaPixelMap(4, 4, true, pattern);
+    ASSERT_NE(pixelMap, nullptr);
+    auto memory = AttachSimulatedPurgeable(*pixelMap, pattern, 0);
+    ASSERT_TRUE(pixelMap->IsPurgeable());
+
+    memory->SimulatePurge();
+    std::vector<uint8_t> dst(pixelMap->GetByteCount(), 0);
+    EXPECT_EQ(pixelMap->ReadPixels(dst.size(), dst.data()), SUCCESS);
+    EXPECT_EQ(dst[0], pattern);
+    EXPECT_EQ(dst.back(), pattern);
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+    EXPECT_GE(memory->buildCount_.load(), 1);
+    EXPECT_TRUE(pixelMap->IsPurgeable());
+
+    memory->SimulatePurge();
+    std::vector<uint8_t> argb(pixelMap->GetByteCount(), 0);
+    EXPECT_EQ(pixelMap->ReadARGBPixels(argb.size(), argb.data()), SUCCESS);
+    EXPECT_NE(argb[0], 0);
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+    EXPECT_TRUE(pixelMap->IsPurgeable());
+
+    memory->SimulatePurge();
+    uint32_t pixelValue = 0;
+    EXPECT_EQ(pixelMap->ReadPixel({1, 1}, pixelValue), SUCCESS);
+    EXPECT_NE(pixelValue, 0U);
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+    EXPECT_TRUE(pixelMap->IsPurgeable());
+
+    memory->SimulatePurge();
+    uint32_t argbColor = 0;
+    EXPECT_TRUE(pixelMap->GetARGB32Color(1, 1, argbColor));
+    EXPECT_NE(argbColor, 0U);
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+    EXPECT_TRUE(pixelMap->IsPurgeable());
+
+    ASSERT_TRUE(pixelMap->PinPurgeableMemory());
+    EXPECT_EQ(memory->pinCount_.load(), 1);
+    EXPECT_EQ(pixelMap->ReadPixels(dst.size(), dst.data()), SUCCESS);
+    EXPECT_EQ(memory->pinCount_.load(), 1);
+    EXPECT_TRUE(pixelMap->UnpinPurgeableMemory());
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+}
+
+/**
+ * @tc.name: ReadExportInterfacesFallbackPinRebuildAndUnpin
+ * @tc.desc: EncodeTlv, Clone, and IsSameImage auto-pin, rebuild purged pixels, and preserve purgeable state
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, ReadExportInterfacesFallbackPinRebuildAndUnpin, TestSize.Level3)
+{
+    constexpr uint8_t pattern = 0x5A;
+    auto pixelMap = CreateTestRgbaPixelMap(4, 4, true, pattern);
+    ASSERT_NE(pixelMap, nullptr);
+    auto memory = AttachSimulatedPurgeable(*pixelMap, pattern, 0);
+    ASSERT_TRUE(pixelMap->IsPurgeable());
+
+    memory->SimulatePurge();
+    std::vector<uint8_t> tlv;
+    EXPECT_TRUE(pixelMap->EncodeTlv(tlv));
+    EXPECT_FALSE(tlv.empty());
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+    EXPECT_TRUE(pixelMap->IsPurgeable());
+
+    memory->SimulatePurge();
+    int32_t cloneErr = SUCCESS;
+    auto cloned = pixelMap->Clone(cloneErr);
+    ASSERT_NE(cloned, nullptr);
+    EXPECT_EQ(cloneErr, SUCCESS);
+    EXPECT_EQ(cloned->GetPixels()[0], pattern);
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+    EXPECT_TRUE(pixelMap->IsPurgeable());
+
+    memory->SimulatePurge();
+    EXPECT_TRUE(pixelMap->IsSameImage(*cloned));
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+    EXPECT_TRUE(pixelMap->IsPurgeable());
+}
+
+/**
+ * @tc.name: WriteAndTransformFallbackRestoreAndDisable
+ * @tc.desc: write and transform APIs restore purged memory, disable purgeable, and keep Unpin strict (Option A)
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, WriteAndTransformFallbackRestoreAndDisable, TestSize.Level3)
+{
+    constexpr uint8_t pattern = 0x6B;
+
+    // 1. Partial WritePixel restores untouched pixels before writing target pixel
+    auto pm1 = CreateTestRgbaPixelMap(4, 4, true, pattern);
+    ASSERT_NE(pm1, nullptr);
+    auto mem1 = AttachSimulatedPurgeable(*pm1, pattern, 0);
+    mem1->SimulatePurge();
+    EXPECT_EQ(pm1->WritePixel({0, 0}, 0xFF112233), SUCCESS);
+    EXPECT_FALSE(pm1->IsPurgeable());
+    bool unsupported = false;
+    EXPECT_FALSE(pm1->UnpinPurgeableMemory(unsupported));
+    EXPECT_TRUE(unsupported);
+    uint32_t untouched = 0;
+    EXPECT_EQ(pm1->ReadPixel({3, 3}, untouched), SUCCESS);
+    EXPECT_NE(untouched, 0U);
+
+    // 2. Full overwrite WritePixels(source, size) & WritePixels(color) disable purgeable
+    auto pm2 = CreateTestRgbaPixelMap(4, 4, true, pattern);
+    ASSERT_NE(pm2, nullptr);
+    auto mem2 = AttachSimulatedPurgeable(*pm2, pattern, 0);
+    std::vector<uint8_t> src(pm2->GetByteCount(), 0x22);
+    EXPECT_EQ(pm2->WritePixels(src.data(), src.size()), SUCCESS);
+    EXPECT_FALSE(pm2->IsPurgeable());
+    EXPECT_EQ(pm2->GetPixels()[0], 0x22);
+
+    auto pm3 = CreateTestRgbaPixelMap(4, 4, true, pattern);
+    ASSERT_NE(pm3, nullptr);
+    AttachSimulatedPurgeable(*pm3, pattern, 0);
+    EXPECT_TRUE(pm3->WritePixels(0xFF445566U));
+    EXPECT_FALSE(pm3->IsPurgeable());
+
+    // 3. Transform (Crop / Scale / SetAlpha) restores before transforming instead of producing all-zero output
+    auto pm4 = CreateTestRgbaPixelMap(4, 4, true, pattern);
+    ASSERT_NE(pm4, nullptr);
+    auto mem4 = AttachSimulatedPurgeable(*pm4, pattern, 0);
+    mem4->SimulatePurge();
+    EXPECT_EQ(pm4->Crop({0, 0, 2, 2}), SUCCESS);
+    EXPECT_FALSE(pm4->IsPurgeable());
+    std::vector<uint8_t> cropped(pm4->GetByteCount(), 0);
+    EXPECT_EQ(pm4->ReadPixels(cropped.size(), cropped.data()), SUCCESS);
+    EXPECT_EQ(cropped[0], pattern);
+
+    auto pm5 = CreateTestRgbaPixelMap(4, 4, true, pattern);
+    ASSERT_NE(pm5, nullptr);
+    auto mem5 = AttachSimulatedPurgeable(*pm5, pattern, 0);
+    mem5->SimulatePurge();
+    EXPECT_EQ(pm5->SetAlpha(0.5f), SUCCESS);
+    EXPECT_FALSE(pm5->IsPurgeable());
+    std::vector<uint8_t> alphaOut(pm5->GetByteCount(), 0);
+    EXPECT_EQ(pm5->ReadPixels(alphaOut.size(), alphaOut.data()), SUCCESS);
+    EXPECT_EQ(alphaOut[0], pattern);
+}
+
+/**
+ * @tc.name: InvalidWriteDoesNotPrematurelyDisablePurgeable
+ * @tc.desc: rejected writes/raw-pixel queries must preserve purgeable state
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, InvalidWriteDoesNotPrematurelyDisablePurgeable, TestSize.Level3)
+{
+    auto readOnlyPm = CreateTestRgbaPixelMap(4, 4, false, 0x33);
+    ASSERT_NE(readOnlyPm, nullptr);
+    AttachSimulatedPurgeable(*readOnlyPm, 0x33, 0);
+    std::vector<uint8_t> src(readOnlyPm->GetByteCount(), 0x44);
+
+    EXPECT_EQ(readOnlyPm->WritePixels(src.data(), src.size()), ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY);
+    EXPECT_TRUE(readOnlyPm->IsPurgeable());
+    EXPECT_EQ(readOnlyPm->WritePixel({0, 0}, 0xFF00FF00), ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY);
+    EXPECT_TRUE(readOnlyPm->IsPurgeable());
+    EXPECT_FALSE(readOnlyPm->WritePixels(0xFF00FF00U));
+    EXPECT_TRUE(readOnlyPm->IsPurgeable());
+    EXPECT_EQ(readOnlyPm->GetPixel(-1, -1), nullptr);
+    EXPECT_TRUE(readOnlyPm->IsPurgeable());
+    EXPECT_EQ(readOnlyPm->ResetConfig({0, 0}, PixelFormat::RGBA_8888), ERR_IMAGE_INVALID_PARAMETER);
+    EXPECT_TRUE(readOnlyPm->IsPurgeable());
+}
+
+/**
+ * @tc.name: InnerRawGettersPreservePurgeableAndExplicitRawDisableWorks
+ * @tc.desc: inner GetPixels/GetWritablePixels/GetPixel* preserve purgeable while explicit raw-access disable converts it
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, InnerRawGettersPreservePurgeableAndExplicitRawDisableWorks, TestSize.Level3)
+{
+    constexpr uint8_t pattern = 0x7C;
+
+    auto pm = CreateTestRgbaPixelMap(4, 4, true, pattern);
+    ASSERT_NE(pm, nullptr);
+    auto mem = AttachSimulatedPurgeable(*pm, pattern, 0);
+    mem->SimulatePurge();
+
+    // Inner raw getters must not disable purgeable or trigger synchronous rebuild.
+    EXPECT_NE(pm->GetPixels(), nullptr);
+    EXPECT_NE(pm->GetWritablePixels(), nullptr);
+    EXPECT_NE(pm->GetPixel(1, 1), nullptr);
+    EXPECT_NE(pm->GetPixel32(1, 1), nullptr);
+    EXPECT_TRUE(pm->IsPurgeable());
+    EXPECT_EQ(mem->buildCount_.load(), 0);
+
+    // Failed raw-access disable keeps purgeable intact so caller can retry.
+    mem->rebuildFails_.store(true);
+    EXPECT_FALSE(pm->DisablePurgeableForRawAccess("OH_PixelmapNative_AccessPixels"));
+    EXPECT_TRUE(pm->IsPurgeable());
+
+    // Successful explicit raw-access disable restores purged pixels and permanently disables purgeable.
+    mem->rebuildFails_.store(false);
+    EXPECT_TRUE(pm->DisablePurgeableForRawAccess("OH_PixelmapNative_AccessPixels"));
+    EXPECT_FALSE(pm->IsPurgeable());
+    ASSERT_NE(pm->GetPixels(), nullptr);
+    EXPECT_EQ(pm->GetPixels()[0], pattern);
+    EXPECT_TRUE(pm->DisablePurgeableForRawAccess("OH_PixelmapNative_AccessPixels"));
+}
+
+/**
+ * @tc.name: FallbackFailureLogsWithoutNewErrorCodeOrUnderflow
+ * @tc.desc: failed rebuild on read fallback does not invent new error code or underflow pin count (Decision 2)
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, FallbackFailureLogsWithoutNewErrorCodeOrUnderflow, TestSize.Level3)
+{
+    auto pm = CreateTestRgbaPixelMap(4, 4, true, 0x55);
+    ASSERT_NE(pm, nullptr);
+    auto memory = AttachSimulatedPurgeable(*pm, 0x55, 0);
+    memory->SimulatePurge();
+    memory->rebuildFails_.store(true);
+
+    std::vector<uint8_t> dst(pm->GetByteCount(), 0xAA);
+    EXPECT_EQ(pm->ReadPixels(dst.size(), dst.data()), SUCCESS);
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+    EXPECT_EQ(memory->unpinCalls_.load(), 0);
+    EXPECT_TRUE(pm->IsPurgeable());
+}
+
+/**
+ * @tc.name: YuvReadAndWritePurgeableFallback
+ * @tc.desc: PixelYuv read overrides pin/unpin while write overrides disable purgeable
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, YuvReadAndWritePurgeableFallback, TestSize.Level3)
+{
+    InitializationOptions opts;
+    opts.size = {4, 4};
+    opts.pixelFormat = PixelFormat::NV12;
+    opts.allocatorType = AllocatorType::HEAP_ALLOC;
+    opts.editable = true;
+    auto yuvPm = PixelMap::Create(opts);
+    ASSERT_NE(yuvPm, nullptr);
+    ASSERT_TRUE(yuvPm->IsYuvFormat());
+    auto memory = AttachSimulatedPurgeable(*yuvPm, 0x42, 0);
+
+    memory->SimulatePurge();
+    std::vector<uint8_t> readBuf(yuvPm->GetByteCount(), 0);
+    EXPECT_EQ(yuvPm->ReadPixels(readBuf.size(), readBuf.data()), SUCCESS);
+    EXPECT_EQ(readBuf[0], 0x42);
+    EXPECT_EQ(memory->pinCount_.load(), 0);
+    EXPECT_TRUE(yuvPm->IsPurgeable());
+
+    memory->SimulatePurge();
+    std::vector<uint8_t> writeBuf(yuvPm->GetByteCount(), 0x31);
+    EXPECT_EQ(yuvPm->WritePixels(writeBuf.data(), writeBuf.size()), SUCCESS);
+    EXPECT_FALSE(yuvPm->IsPurgeable());
+}
+
+/**
+ * @tc.name: ConcurrentReadFallbackAndWriteDisable
+ * @tc.desc: concurrent ReadPixels and WritePixels/DisablePurgeable finish without deadlock or pin underflow
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, ConcurrentReadFallbackAndWriteDisable, TestSize.Level3)
+{
+    auto pm = CreateTestRgbaPixelMap(8, 8, true, 0x2A);
+    ASSERT_NE(pm, nullptr);
+    auto memory = AttachSimulatedPurgeable(*pm, 0x2A, 0);
+    std::atomic<bool> stop{false};
+
+    auto reader = std::async(std::launch::async, [&pm, &stop]() {
+        std::vector<uint8_t> buf(pm->GetByteCount(), 0);
+        for (int i = 0; i < 200 && !stop.load(); ++i) {
+            if (pm->ReadPixels(buf.size(), buf.data()) != SUCCESS) {
+                return false;
+            }
+        }
+        return true;
+    });
+
+    std::vector<uint8_t> src(pm->GetByteCount(), 0x77);
+    EXPECT_EQ(pm->WritePixels(src.data(), src.size()), SUCCESS);
+    stop.store(true);
+    EXPECT_TRUE(reader.get());
+    EXPECT_FALSE(pm->IsPurgeable());
+    EXPECT_GE(memory->pinCount_.load(), 0);
+}
+
+/**
+ * @tc.name: ResizeAndRotatePreserveBaselineCheckOrder
+ * @tc.desc: resize and Rotate keep baseline format/param/modifiable check order and do not prematurely disable
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, ResizeAndRotatePreserveBaselineCheckOrder, TestSize.Level3)
+{
+    // 1. Unmodifiable YUV PixelMap calling resize returns true (baseline behavior) and keeps purgeable.
+    InitializationOptions yuvOpts;
+    yuvOpts.size = {4, 4};
+    yuvOpts.pixelFormat = PixelFormat::NV12;
+    yuvOpts.allocatorType = AllocatorType::HEAP_ALLOC;
+    yuvOpts.editable = true;
+    auto yuvPm = PixelMap::Create(yuvOpts);
+    ASSERT_NE(yuvPm, nullptr);
+    AttachSimulatedPurgeable(*yuvPm, 0x33, 0);
+    yuvPm->SetModifiable(false);
+    EXPECT_TRUE(yuvPm->resize(0.5f, 0.5f));
+    EXPECT_TRUE(yuvPm->IsPurgeable());
+
+    // 2. Unmodifiable Y8 PixelMap calling Rotate returns ERR_IMAGE_DATA_UNSUPPORT (baseline) and keeps purgeable.
+    InitializationOptions y8Opts;
+    y8Opts.size = {4, 4};
+    y8Opts.pixelFormat = PixelFormat::Y8;
+    y8Opts.allocatorType = AllocatorType::HEAP_ALLOC;
+    y8Opts.editable = true;
+    auto y8Pm = PixelMap::Create(y8Opts);
+    ASSERT_NE(y8Pm, nullptr);
+    AttachSimulatedPurgeable(*y8Pm, 0x44, 0);
+    y8Pm->SetModifiable(false);
+    EXPECT_EQ(y8Pm->Rotate(90.0f), ERR_IMAGE_DATA_UNSUPPORT);
+    EXPECT_TRUE(y8Pm->IsPurgeable());
+
+    // 3. Invalid resize ratio fails without disabling purgeable.
+    auto rgbaPm = CreateTestRgbaPixelMap(4, 4, true, 0x55);
+    ASSERT_NE(rgbaPm, nullptr);
+    AttachSimulatedPurgeable(*rgbaPm, 0x55, 0);
+    EXPECT_FALSE(rgbaPm->resize(-1.0f, -1.0f));
+    EXPECT_TRUE(rgbaPm->IsPurgeable());
+}
+
+/**
+ * @tc.name: GifMultiFrameEncodingAutoPinsPurgedPixelMaps
+ * @tc.desc: ImagePacker::AddImage pins purged PixelMaps during GIF frame encoding and preserves purgeable state
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, GifMultiFrameEncodingAutoPinsPurgedPixelMaps, TestSize.Level3)
+{
+    auto pm1 = CreateTestRgbaPixelMap(4, 4, true, 0x24);
+    auto pm2 = CreateTestRgbaPixelMap(4, 4, true, 0x68);
+    ASSERT_NE(pm1, nullptr);
+    ASSERT_NE(pm2, nullptr);
+    auto mem1 = AttachSimulatedPurgeable(*pm1, 0x24, 0);
+    auto mem2 = AttachSimulatedPurgeable(*pm2, 0x68, 0);
+    mem1->SimulatePurge();
+    mem2->SimulatePurge();
+
+    std::vector<uint8_t> outBuf(4096, 0);
+    PackOption option;
+    option.format = "image/gif";
+    option.quality = 100;
+    option.numberHint = 2;
+    ImagePacker packer;
+    std::set<std::string> formats;
+    if (packer.GetSupportedFormats(formats) != SUCCESS || formats.count(option.format) == 0) {
+        GTEST_SKIP() << "GIF encoder plugin is not available in this test environment";
+    }
+    ASSERT_EQ(packer.StartPacking(outBuf.data(), static_cast<uint32_t>(outBuf.size()), option), SUCCESS);
+    EXPECT_EQ(packer.AddImage(*pm1), SUCCESS);
+    EXPECT_GE(mem1->buildCount_.load(), 1);
+    EXPECT_EQ(mem1->pinCount_.load(), 0);
+    EXPECT_TRUE(pm1->IsPurgeable());
+
+    EXPECT_EQ(packer.AddImage(*pm2), SUCCESS);
+    EXPECT_GE(mem2->buildCount_.load(), 1);
+    EXPECT_EQ(mem2->pinCount_.load(), 0);
+    EXPECT_TRUE(pm2->IsPurgeable());
+
+    int64_t packedSize = 0;
+    EXPECT_EQ(packer.FinalizePacking(packedSize), SUCCESS);
+    EXPECT_GT(packedSize, 0);
+    EXPECT_EQ(mem1->pinCount_.load(), 0);
+    EXPECT_EQ(mem2->pinCount_.load(), 0);
+}
+
+/**
+ * @tc.name: MarshallingAndDisplayMarshallingPurgeableHandling
+ * @tc.desc: generic Marshalling disables shared-fd purgeable while MarshallingWithIsDisplay transfers one pin
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapPurgeableQueryTest, MarshallingAndDisplayMarshallingPurgeableHandling, TestSize.Level3)
+{
+    constexpr uint8_t pattern = 0x5C;
+
+    // 1. Pure-copy HEAP_ALLOC Marshalling pins transiently, rebuilds, and preserves purgeable.
+    auto heapPm = CreateTestRgbaPixelMap(4, 4, true, pattern);
+    ASSERT_NE(heapPm, nullptr);
+    auto heapMem = AttachSimulatedPurgeable(*heapPm, pattern, 0);
+    heapMem->SimulatePurge();
+    MessageParcel heapParcel;
+    EXPECT_TRUE(heapPm->Marshalling(heapParcel));
+    EXPECT_GE(heapMem->buildCount_.load(), 1);
+    EXPECT_EQ(heapMem->pinCount_.load(), 0);
+    EXPECT_TRUE(heapPm->IsPurgeable());
+
+    // 2. SHARE_MEM_ALLOC display marshalling rebuilds and hands off +1 pin; rebuild failure aborts without leak.
+    InitializationOptions shareOpts;
+    shareOpts.size = {4, 4};
+    shareOpts.pixelFormat = PixelFormat::RGBA_8888;
+    shareOpts.alphaType = AlphaType::IMAGE_ALPHA_TYPE_UNPREMUL;
+    shareOpts.allocatorType = AllocatorType::SHARE_MEM_ALLOC;
+    shareOpts.editable = true;
+    auto sharePm = PixelMap::Create(shareOpts);
+    ASSERT_NE(sharePm, nullptr);
+    auto shareMem = AttachSimulatedPurgeable(*sharePm, pattern, 0);
+
+    shareMem->SimulatePurge();
+    shareMem->rebuildFails_.store(true);
+    MessageParcel failParcel;
+    EXPECT_FALSE(sharePm->MarshallingWithIsDisplay(failParcel, true));
+    EXPECT_EQ(shareMem->pinCount_.load(), 0);
+    EXPECT_TRUE(sharePm->IsPurgeable());
+
+    shareMem->rebuildFails_.store(false);
+    MessageParcel displayParcel;
+    EXPECT_TRUE(sharePm->MarshallingWithIsDisplay(displayParcel, true));
+    EXPECT_TRUE(sharePm->IsPurgeable());
+    EXPECT_EQ(shareMem->pinCount_.load(), 1);
+    EXPECT_GE(shareMem->buildCount_.load(), 1);
+    EXPECT_EQ(sharePm->GetPixels()[0], pattern);
+    EXPECT_TRUE(sharePm->UnpinPurgeableMemory());
+    EXPECT_EQ(shareMem->pinCount_.load(), 0);
+
+    // 3. Generic Marshalling on SHARE_MEM_ALLOC restores and disables purgeable for peer safety.
+    shareMem->SimulatePurge();
+    MessageParcel genericParcel;
+    EXPECT_TRUE(sharePm->Marshalling(genericParcel));
+    EXPECT_FALSE(sharePm->IsPurgeable());
+    EXPECT_EQ(sharePm->GetPixels()[0], pattern);
 }
 } // namespace Media
 } // namespace OHOS

@@ -2261,6 +2261,45 @@ HWTEST_F(PixelMapNdk2Test, OH_PixelmapNative_DisableFailure, TestSize.Level3)
 }
 
 /**
+ * @tc.name: OH_PixelmapNative_AccessPixelsDisablesPurgeable
+ * @tc.desc: AccessPixels disables purgeable before locking modifiability and returns lock error on disable failure
+ * @tc.type: FUNC
+ */
+HWTEST_F(PixelMapNdk2Test, OH_PixelmapNative_AccessPixelsDisablesPurgeable, TestSize.Level3)
+{
+    InitializationOptions opts;
+    opts.size = {4, 4};
+    opts.pixelFormat = PixelFormat::RGBA_8888;
+    opts.allocatorType = AllocatorType::HEAP_ALLOC;
+    opts.editable = true;
+    std::shared_ptr<PixelMap> inner = PixelMap::Create(opts);
+    ASSERT_NE(inner, nullptr);
+    auto memory = std::make_shared<NativeTestPurgeableMemory>(0);
+    auto state = std::make_shared<PixelMapRebuildState>();
+    inner->SetPurgeableMemPtr(memory, state);
+    OH_PixelmapNative pixelmap(inner);
+
+    void *addr = nullptr;
+    memory->pinFails_ = true;
+    EXPECT_EQ(OH_PixelmapNative_AccessPixels(&pixelmap, &addr), IMAGE_LOCK_UNLOCK_FAILED);
+    EXPECT_EQ(addr, nullptr);
+    EXPECT_TRUE(inner->IsModifiable());
+    bool associated = false;
+    EXPECT_EQ(OH_PixelmapNative_IsPurgeable(&pixelmap, &associated), IMAGE_SUCCESS);
+    EXPECT_TRUE(associated);
+
+    memory->pinFails_ = false;
+    EXPECT_EQ(OH_PixelmapNative_AccessPixels(&pixelmap, &addr), IMAGE_SUCCESS);
+    EXPECT_NE(addr, nullptr);
+    EXPECT_FALSE(inner->IsModifiable());
+    EXPECT_EQ(OH_PixelmapNative_IsPurgeable(&pixelmap, &associated), IMAGE_SUCCESS);
+    EXPECT_FALSE(associated);
+    EXPECT_EQ(OH_PixelmapNative_PinPurgeableMemory(&pixelmap), IMAGE_UNSUPPORTED_OPERATION);
+    EXPECT_EQ(OH_PixelmapNative_UnaccessPixels(&pixelmap), IMAGE_SUCCESS);
+    EXPECT_TRUE(inner->IsModifiable());
+}
+
+/**
  * @tc.name: OH_PixelmapNative_PurgeableReentry
  * @tc.desc: reentrant execution is unsupported without changing association or pin count
  * @tc.type: FUNC

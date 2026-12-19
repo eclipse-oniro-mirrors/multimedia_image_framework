@@ -1817,6 +1817,10 @@ Image_ErrorCode OH_PixelmapNative_GetNativeBuffer(OH_PixelmapNative *pixelmap, O
         return IMAGE_DMA_NOT_EXIST;
     }
 
+    if (!pixelmap->GetInnerPixelmap()->DisablePurgeableForRawAccess(__func__)) {
+        return IMAGE_DMA_OPERATION_FAILED;
+    }
+
     OHOS::SurfaceBuffer *buffer = reinterpret_cast<OHOS::SurfaceBuffer*>(pixelmap->GetInnerPixelmap()->GetFd());
     if (buffer == nullptr) {
         return IMAGE_BAD_PARAMETER;
@@ -1917,6 +1921,9 @@ Image_ErrorCode OH_PixelmapNative_AccessPixels(OH_PixelmapNative *pixelmap, void
     }
 
     auto innerPixelmap = pixelmap->GetInnerPixelmap();
+    if (!innerPixelmap->DisablePurgeableForRawAccess(__func__)) {
+        return IMAGE_LOCK_UNLOCK_FAILED;
+    }
     bool origModifiability = innerPixelmap->IsModifiable();
     innerPixelmap->SetModifiable(false);
 

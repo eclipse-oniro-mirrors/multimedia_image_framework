@@ -15,6 +15,8 @@
 #ifndef FRAMEWORKS_INNERKITSIMPL_UTILS_INCLUDE_IMAGE_SYSTEM_PROPERTIES_H
 #define FRAMEWORKS_INNERKITSIMPL_UTILS_INCLUDE_IMAGE_SYSTEM_PROPERTIES_H
 
+#include <cstdint>
+
 namespace OHOS {
 namespace Media {
 class ImageSystemProperties {
@@ -24,6 +26,8 @@ public:
     static bool GetDmaEnabled();
     static bool GetDecodeDmaEnabled();
     static bool GetPurgeablePixelMapEnabled();
+    // 进程内 purgeable 文件重建可同时持有的 fd 上限，0 表示关闭文件重建、全部使用内存快照。
+    static uint32_t GetPurgeableFileBackingLimit();
     static bool GetAstcEnabled();
     static bool GetAntiAliasingEnabled();
     static bool GetDumpImageEnabled();

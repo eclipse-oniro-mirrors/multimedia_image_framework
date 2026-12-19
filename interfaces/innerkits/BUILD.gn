@@ -317,6 +317,8 @@ if (use_clang_android) {
       defines += [ "IMAGE_PURGEABLE_PIXELMAP" ]
       sources += [
         "${image_subsystem}/frameworks/innerkitsimpl/codec/src/image_purgeable_pixelmap_builder.cpp",
+        "${image_subsystem}/frameworks/innerkitsimpl/common/src/pixel_map_purgeable_mmap_stream.cpp",
+        "${image_subsystem}/frameworks/innerkitsimpl/common/src/pixel_map_purgeable_source_backing.cpp",
         "${image_subsystem}/frameworks/innerkitsimpl/common/src/pixel_map_utils.cpp",
       ]
       external_deps += [ 

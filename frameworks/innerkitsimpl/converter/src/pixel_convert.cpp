@@ -28,6 +28,7 @@
 #include "pixel_convert_adapter.h"
 #include "image_utils.h"
 #include "pixel_map.h"
+#include "pixel_map_purgeable_guard.h"
 
 #include "image_log.h"
 #include "media_errors.h"
@@ -2066,6 +2067,7 @@ static void InitAstcInfo(AstcInfo &astcInfo, PixelMap *source)
 std::unique_ptr<PixelMap> PixelConvert::AstcToRgba(PixelMap *source, uint32_t &errorCode, PixelFormat destFormat)
 {
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
+    ScopedPurgeableReadPin readPin(source, "AstcToRgba");
     auto colorSpace = source->InnerGetGrColorSpace();
     AstcInfo astcInfo;
     if (memset_s(&astcInfo, sizeof(AstcInfo), 0, sizeof(AstcInfo)) != 0) {
@@ -2098,7 +2100,6 @@ std::unique_ptr<PixelMap> PixelConvert::AstcToRgba(PixelMap *source, uint32_t &e
         errorCode = ERR_IMAGE_DECODE_FAILED;
         return nullptr;
     }
-
     InitializationOptions opts = { astcInfo.astcSize, PixelFormat::RGBA_8888 };
     std::unique_ptr<PixelMap> result = PixelMap::Create(opts);
     if (result == nullptr) {

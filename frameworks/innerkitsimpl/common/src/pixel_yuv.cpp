@@ -31,6 +31,7 @@
 #include "image_log.h"
 #include "image_mdk_common.h"
 #include "image_system_properties.h"
+#include "pixel_map_purgeable_guard.h"
 #ifdef IMAGE_PURGEABLE_PIXELMAP
 #include "pixel_map_utils.h"
 #endif
@@ -365,6 +366,7 @@ uint32_t PixelYuv::Rotate(float degrees)
         IMAGE_LOGI("rotate degress is invalid, don't need rotate");
         return SUCCESS;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     YUVStrideInfo dstStrides;
     auto dstMemory = CreateMemory(imageInfo_.pixelFormat, "Rotate ImageData",
                                   dstSize.width, dstSize.height, dstStrides);
@@ -411,6 +413,7 @@ uint32_t PixelYuv::Crop(const Rect &rect)
         IMAGE_LOGE("crop invalid param");
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     YUVStrideInfo dstStrides;
     auto dstMemory = CreateMemory(imageInfo_.pixelFormat, "crop ImageData", rect.width, rect.height, dstStrides);
     if (dstMemory == nullptr) {
@@ -532,6 +535,7 @@ uint32_t PixelYuv::Scale(float xAxis, float yAxis, AntiAliasingOption option)
     // xAxis/yAxis come from the application; validate the scaled size before narrowing it to int32_t.
     uint32_t sizeRet = PixelYuvUtils::CalcScaleSize(imageInfo, xAxis, yAxis, dstW, dstH);
     CHECK_ERROR_RETURN_RET_LOG(sizeRet != SUCCESS, sizeRet, "Invalid scale ratio");
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     YUVStrideInfo dstStrides;
     auto dstMemory = CreateMemory(imageInfo.pixelFormat, "scale ImageData", dstW, dstH, dstStrides);
     CHECK_ERROR_RETURN_RET_LOG(dstMemory == nullptr, ERR_IMAGE_MALLOC_ABNORMAL, "scale CreateMemory failed");
@@ -587,6 +591,7 @@ uint32_t PixelYuv::Scale(int32_t dstW, int32_t dstH, AntiAliasingOption option)
     if (imageInfo.size.width == dstW && imageInfo.size.height == dstH && option == AntiAliasingOption::NONE) {
         return SUCCESS;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     YUVStrideInfo dstStrides;
     auto dstMemory = CreateMemory(imageInfo.pixelFormat, "scale ImageData", dstW, dstH, dstStrides);
     CHECK_ERROR_RETURN_RET_LOG(dstMemory == nullptr, ERR_IMAGE_MALLOC_ABNORMAL, "scale CreateMemory failed");
@@ -639,6 +644,7 @@ uint32_t PixelYuv::Flip(bool xAxis, bool yAxis)
     if (xAxis == false && yAxis == false) {
         return SUCCESS;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     int32_t srcW = imageInfo_.size.width;
     int32_t srcH = imageInfo_.size.height;
     PixelFormat format = imageInfo_.pixelFormat;
@@ -699,6 +705,7 @@ uint32_t PixelYuv::WritePixels(const uint8_t *source, const uint64_t &bufferSize
         IMAGE_LOGE("write pixel by rect get bytes by per pixel fail.");
         return ERR_IMAGE_WRITE_PIXELMAP_FAILED;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 #if !defined(CROSS_PLATFORM)
     // Keep yuvDataInfo_ in sync with the current PixelMap layout, like the other YUV consumers in this file.
     ImageUtils::UpdateYUVDataInfo(*this);
@@ -755,6 +762,7 @@ uint32_t PixelYuv::WritePixels(const uint8_t *source, const uint64_t &bufferSize
         IMAGE_LOGE("PixelYuv write pixels by buffer current pixelmap image info is invalid.");
         return ERR_IMAGE_WRITE_PIXELMAP_FAILED;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 #if !defined(CROSS_PLATFORM)
     ImageUtils::UpdateYUVDataInfo(*this);
 #endif
@@ -797,6 +805,7 @@ uint32_t PixelYuv::ReadPixels(const uint64_t &bufferSize, const uint32_t &offset
         IMAGE_LOGE("read pixels by rect this pixel data is null.");
         return ERR_IMAGE_READ_PIXELMAP_FAILED;
     }
+    ScopedPurgeableReadPin readPin(this, __func__);
     ImageInfo dstImageInfo;
     dstImageInfo.size.width = region.width;
     dstImageInfo.size.height = region.height;
@@ -849,6 +858,7 @@ uint32_t PixelYuv::ReadPixels(const uint64_t &bufferSize, uint8_t *dst)
             static_cast<unsigned long long>(bufferSize), requiredBufferSize);
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    ScopedPurgeableReadPin readPin(this, __func__);
 #if !defined(CROSS_PLATFORM)
     ImageUtils::UpdateYUVDataInfo(*this);
 #endif
@@ -895,6 +905,7 @@ uint32_t PixelYuv::Translate(float xAxis, float yAxis)
     if (!PixelYuvUtils::IsLegalAxis(xAxis, yAxis, imageInfo_)) {
         return ERR_IMAGE_INVALID_PARAMETER;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     int32_t width = imageInfo_.size.width + xAxis;
     int32_t height = imageInfo_.size.height + yAxis;
     PixelFormat format = imageInfo_.pixelFormat;
@@ -942,6 +953,7 @@ uint32_t PixelYuv::ReadPixel(const Position &pos, uint32_t &dst)
         IMAGE_LOGE("read pixel by pos source data is null.");
         return ERR_IMAGE_READ_PIXELMAP_FAILED;
     }
+    ScopedPurgeableReadPin readPin(this, __func__);
     ColorYuv420 colorYuv = GetYuv420Color(abs(pos.x), abs(pos.y));
     dst = (colorYuv.colorY << Y_SHIFT) | (colorYuv.colorU << U_SHIFT) | (colorYuv.colorV << V_SHIFT);
     return SUCCESS;
@@ -953,6 +965,7 @@ bool PixelYuv::WritePixels(const uint32_t &color)
         IMAGE_LOGE("erase pixels by color current pixel map data is null.");
         return false;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 #if !defined(CROSS_PLATFORM)
     ImageUtils::UpdateYUVDataInfo(*this);
 #endif
@@ -974,6 +987,7 @@ uint32_t PixelYuv::WritePixel(const Position &pos, const uint32_t &color)
         IMAGE_LOGE("write pixel by pos but current pixelmap data is nullptr.");
         return ERR_IMAGE_WRITE_PIXELMAP_FAILED;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 #if !defined(CROSS_PLATFORM)
     if (GetAllocatorType() == AllocatorType::DMA_ALLOC) {
         ImageUtils::UpdateYUVDataInfo(*this);
@@ -984,6 +998,7 @@ uint32_t PixelYuv::WritePixel(const Position &pos, const uint32_t &color)
 
 ColorYuv420 PixelYuv::GetYuv420Color(uint32_t x, uint32_t y)
 {
+    ScopedPurgeableReadPin readPin(this, __func__);
     ColorYuv420 colorYuv;
     ImageInfo imageInfo;
     GetImageInfo(imageInfo);
@@ -1225,6 +1240,7 @@ int32_t PixelYuv::ColorSpaceBGRAToYuv(uint8_t *bgraData, SkTransYuvInfo &dst, Im
 uint32_t PixelYuv::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grColorSpace)
 {
     CHECK_ERROR_RETURN_RET(CheckColorSpace(grColorSpace), SUCCESS);
+    EnsurePixelMapWritableForPurgeable(this, "ApplyColorSpace");
     PixelFormat format = imageInfo_.pixelFormat;
     imageInfo_.pixelFormat = PixelFormat::BGRA_8888;
     SkTransYuvInfo src;
@@ -1304,6 +1320,7 @@ static bool CopyYuvPlaneRows(const YUVPlaneCopyInfo &copyInfo)
 
 static bool CopyYuvPlanes(PixelMap &source, PixelMap &dstPixelMap)
 {
+    ScopedPurgeableReadPin srcPin(&source, __func__);
     ImageInfo srcInfo;
     ImageInfo dstInfo;
     source.GetImageInfo(srcInfo);
@@ -1560,23 +1577,23 @@ std::unique_ptr<PixelMap> PixelYuv::CreateThumbnailPixelMap(PixelMap &source, in
         errorCode = ERR_IMAGE_MALLOC_ABNORMAL;
         return nullptr;
     }
- 
     YUVDataInfo yuvDataInfo;
 #if !defined(CROSS_PLATFORM)
     ImageUtils::UpdateYUVDataInfo(source);
 #endif
     source.GetImageYUVInfo(yuvDataInfo);
     GetYuvDataInfo(source, yuvDataInfo);
- 
+
     YUVDataInfo dstYuvDataInfo = yuvDataInfo;
     SetDstYuvDataInfo(targetSize, dstStrides, dstYuvDataInfo);
- 
+
     YuvImageInfo srcInfo = {PixelYuvUtils::ConvertFormat(imageInfo.pixelFormat),
         imageInfo.size.width, imageInfo.size.height, imageInfo.pixelFormat, yuvDataInfo};
     YuvImageInfo dstInfo = {PixelYuvUtils::ConvertFormat(imageInfo.pixelFormat),
         targetSize.width, targetSize.height, imageInfo.pixelFormat, dstYuvDataInfo};
- 
+
     uint8_t *dstData = reinterpret_cast<uint8_t *>(dstMemory->data.data);
+    ScopedPurgeableReadPin srcPin(&source, "CreateThumbnailPixelMap");
     int32_t ret = PixelYuvUtils::YuvScale(const_cast<uint8_t *>(source.GetPixels()), srcInfo, dstData, dstInfo,
         PixelYuvUtils::YuvConvertOption(AntiAliasingOption::HIGH));
     if (ret != SUCCESS) {

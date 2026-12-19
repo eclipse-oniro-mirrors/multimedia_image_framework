@@ -30,6 +30,7 @@
 #include "memory_manager.h"
 #include "pixel_convert_adapter.h"
 #include "pixel_map.h"
+#include "pixel_map_purgeable_guard.h"
 
 namespace OHOS {
 namespace Media {
