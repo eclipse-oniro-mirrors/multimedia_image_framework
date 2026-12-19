@@ -348,5 +348,52 @@ HWTEST_F(HeifStreamTest, ReadStringTest001, TestSize.Level3)
 
     GTEST_LOG_(INFO) << "HeifStreamTest: ReadStringTest001 end";
 }
+
+/**
+ * @tc.name: GetRemainSizeTest001
+ * @tc.desc: GetRemainSize returns 0 when the reader has no stream or an invalid end position.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifStreamTest, GetRemainSizeTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifStreamTest: GetRemainSizeTest001 start";
+    std::shared_ptr<HeifInputStream> nullStream;
+    HeifStreamReader nullReader(nullStream, 0, STREAM_LEN_DEFAULT);
+    EXPECT_EQ(nullReader.GetRemainSize(), 0);
+
+    uint8_t data[STREAM_LEN_DEFAULT] = {0};
+    std::shared_ptr<HeifInputStream> stream = std::make_shared<HeifBufferInputStream>(data, sizeof(data), false);
+    // A negative start makes the reader build an invalid end position.
+    HeifStreamReader invalidEndReader(stream, SEEK_POS_NEG1, STREAM_LEN_DEFAULT);
+    EXPECT_EQ(invalidEndReader.GetRemainSize(), 0);
+    GTEST_LOG_(INFO) << "HeifStreamTest: GetRemainSizeTest001 end";
+}
+
+/**
+ * @tc.name: GetRemainSizeTest002
+ * @tc.desc: GetRemainSize never underflows when the position is negative or at/past the end.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifStreamTest, GetRemainSizeTest002, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifStreamTest: GetRemainSizeTest002 start";
+    uint8_t data[STREAM_LEN_DEFAULT] = {0};
+    auto bufferStream = std::make_shared<HeifBufferInputStream>(data, sizeof(data), false);
+    std::shared_ptr<HeifInputStream> stream = bufferStream;
+    HeifStreamReader reader(stream, 0, STREAM_LEN_DEFAULT);
+
+    bufferStream->pos_ = SEEK_POS_VALID;
+    EXPECT_EQ(reader.GetRemainSize(), STREAM_LEN_DEFAULT - static_cast<size_t>(SEEK_POS_VALID));
+
+    bufferStream->pos_ = static_cast<int64_t>(STREAM_LEN_DEFAULT);
+    EXPECT_EQ(reader.GetRemainSize(), 0);
+
+    bufferStream->pos_ = static_cast<int64_t>(STREAM_LEN_DEFAULT) + SEEK_POS_OVER;
+    EXPECT_EQ(reader.GetRemainSize(), 0);
+
+    bufferStream->pos_ = SEEK_POS_NEG1;
+    EXPECT_EQ(reader.GetRemainSize(), 0);
+    GTEST_LOG_(INFO) << "HeifStreamTest: GetRemainSizeTest002 end";
+}
 } // namespace ImagePlugin
 } // namespace OHOS

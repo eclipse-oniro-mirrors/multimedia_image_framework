@@ -158,6 +158,10 @@ bool PixelMapParcel::WriteToParcel(PixelMap* pixelMap, OHOS::MessageParcel& data
     }
     if (pixelMap->GetAllocatorType() == AllocatorType::SHARE_MEM_ALLOC) {
 #if !defined(_WIN32) && !defined(_APPLE)
+        if (!pixelMap->DisablePurgeableForRawAccess(__func__)) {
+            IMAGE_LOGE("write pixel map failed to disable purgeable.");
+            return false;
+        }
         int *fd = static_cast<int *>(pixelMap->GetFd());
         if (fd == nullptr || *fd < 0) {
             IMAGE_LOGE("write pixel map failed, fd < 0.");
@@ -169,6 +173,7 @@ bool PixelMapParcel::WriteToParcel(PixelMap* pixelMap, OHOS::MessageParcel& data
         }
 #endif
     } else {
+        ScopedPurgeableReadPin readPin(pixelMap, __func__);
         const uint8_t *addr = pixelMap->GetPixels();
         if (addr == nullptr) {
             IMAGE_LOGE("write to parcel failed, pixel memory is null.");

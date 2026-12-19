@@ -3186,10 +3186,10 @@ HWTEST_F(PixelMapTest, PurgeableBuilderRejectsCallbackReentry, TestSize.Level3)
     auto state = std::make_shared<PixelMapRebuildState>();
     bool checked = false;
     state->current = std::make_unique<ReentrantRebuilder>(*pixelMap, checked);
-    pixelMap->SetPurgeableMemPtr(memory, state);
-    PurgeablePixelMapBuilder builder(state, *pixelMap);
     auto destination = pixelMap->GetWritablePixels();
     ASSERT_NE(destination, nullptr);
+    pixelMap->SetPurgeableMemPtr(memory, state);
+    PurgeablePixelMapBuilder builder(state, *pixelMap);
     EXPECT_FALSE(builder.Build(destination, pixelMap->GetAllocationByteCount()));
     EXPECT_TRUE(checked);
     EXPECT_EQ(memory->pinCount_.load(), 1);

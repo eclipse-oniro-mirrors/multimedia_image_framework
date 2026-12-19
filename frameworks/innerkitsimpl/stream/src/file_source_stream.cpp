@@ -57,6 +57,7 @@ FileSourceStream::FileSourceStream(std::FILE *file, size_t size, size_t offset, 
     useMmap_(useMmap)
 {
     originalFd_ = originalFd;
+    hasSnapshot_ = filePtr_ != nullptr && GetFileSnapshot(fileno(filePtr_), snapshot_);
 }
 
 FileSourceStream::FileSourceStream(std::FILE *file, size_t size, size_t offset, size_t original,
@@ -65,6 +66,7 @@ FileSourceStream::FileSourceStream(std::FILE *file, size_t size, size_t offset, 
     useMmap_(useMmap)
 {
     originalPath_ = originalPath;
+    hasSnapshot_ = filePtr_ != nullptr && GetFileSnapshot(fileno(filePtr_), snapshot_);
 }
 
 FileSourceStream::~FileSourceStream()
@@ -504,6 +506,37 @@ int FileSourceStream::GetMMapFd()
 {
     mmapFdPassedOn_ = true;
     return mmapFd_;
+}
+
+bool FileSourceStream::GetFileSnapshot(int fd, FileSnapshot &snapshot)
+{
+#ifdef SUPPORT_MMAP
+    CHECK_ERROR_RETURN_RET(fd < 0, false);
+    struct stat st = {};
+    CHECK_ERROR_RETURN_RET(fstat(fd, &st) != 0, false);
+    snapshot.dev = static_cast<uint64_t>(st.st_dev);
+    snapshot.ino = static_cast<uint64_t>(st.st_ino);
+    snapshot.size = static_cast<int64_t>(st.st_size);
+    snapshot.mtimeSec = static_cast<int64_t>(st.st_mtim.tv_sec);
+    snapshot.mtimeNsec = static_cast<int64_t>(st.st_mtim.tv_nsec);
+    return true;
+#else
+    (void)fd;
+    (void)snapshot;
+    return false;
+#endif
+}
+
+bool FileSourceStream::GetFileBackingInfo(FileBackingInfo &info) const
+{
+    CHECK_ERROR_RETURN_RET(!hasSnapshot_ || filePtr_ == nullptr || fileSize_ <= fileOriginalOffset_, false);
+    int fd = fileno(filePtr_);
+    CHECK_ERROR_RETURN_RET(fd < 0, false);
+    info.fd = fd;
+    info.offset = fileOriginalOffset_;
+    info.length = fileSize_ - fileOriginalOffset_;
+    info.snapshot = snapshot_;
+    return true;
 }
 
 bool FileSourceStream::ShouldUseMmap(int fd)

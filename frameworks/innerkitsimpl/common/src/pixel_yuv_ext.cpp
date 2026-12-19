@@ -33,6 +33,7 @@
 #include "image_log.h"
 #include "image_mdk_common.h"
 #include "image_system_properties.h"
+#include "pixel_map_purgeable_guard.h"
 #if !(defined CROSS_PLATFORM || defined _WIN32 || defined _APPLE || defined IOS_PLATFORM || defined ANDROID_PLATFORM)
 #include "surface_buffer.h"
 #endif
@@ -205,6 +206,7 @@ uint32_t PixelYuvExt::Scale(float xAxis, float yAxis, AntiAliasingOption option)
     // xAxis/yAxis come from the application; validate the scaled size before narrowing it to int32_t.
     uint32_t sizeRet = PixelYuvUtils::CalcScaleSize(imageInfo, xAxis, yAxis, dstW, dstH);
     CHECK_ERROR_RETURN_RET_LOG(sizeRet != SUCCESS, sizeRet, "Invalid scale ratio");
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     YUVStrideInfo dstStrides;
     auto m = CreateMemory(imageInfo.pixelFormat, "Trans ImageData", dstW, dstH, dstStrides);
     CHECK_ERROR_RETURN_RET_LOG(m == nullptr, ERR_IMAGE_MALLOC_ABNORMAL, "scale CreateMemory failed");
@@ -259,6 +261,7 @@ uint32_t PixelYuvExt::Scale(int32_t dstW, int32_t dstH, AntiAliasingOption optio
         IMAGE_LOGI("No need to scale.");
         return SUCCESS;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 
     YUVStrideInfo dstStrides;
     auto m = CreateMemory(imageInfo.pixelFormat, "Trans ImageData", dstW, dstH, dstStrides);
@@ -331,6 +334,7 @@ uint32_t PixelYuvExt::Rotate(float degrees)
         IMAGE_LOGI("Rotate degress is invalid, don't need rotate");
         return SUCCESS;
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
 
     IMAGE_LOGD("PixelYuvExt::rotate dstWidth=%{public}d dstHeight=%{public}d", dstWidth, dstHeight);
     YUVStrideInfo dstStrides;
@@ -380,6 +384,7 @@ uint32_t PixelYuvExt::Flip(bool xAxis, bool yAxis)
         IMAGE_LOGD("P010 use PixelYuv flip");
         return PixelYuv::Flip(xAxis, yAxis);
     }
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     ImageUtils::DumpPixelMapIfDumpEnabled(*this, std::string("before_") + __func__);
 #if !defined(CROSS_PLATFORM)
     ImageUtils::UpdateYUVDataInfo(*this);
@@ -468,6 +473,7 @@ uint32_t PixelYuvExt::ApplyColorSpace(const OHOS::ColorManager::ColorSpace &grCo
     CHECK_ERROR_RETURN_RET(cond, ERR_IMAGE_COLOR_CONVERT);
     cond = CheckColorSpace(grColorSpace);
     CHECK_ERROR_RETURN_RET(cond, SUCCESS);
+    EnsurePixelMapWritableForPurgeable(this, __func__);
     ImageUtils::DumpPixelMapIfDumpEnabled(*this, std::string("before_") + __func__);
     /*convert yuV420 to·BRGA */
     PixelFormat format = imageInfo_.pixelFormat;

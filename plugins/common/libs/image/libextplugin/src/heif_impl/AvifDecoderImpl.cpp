@@ -288,13 +288,12 @@ bool Dav1dDecoder::DecodeFrame(uint32_t index, const std::vector<uint8_t> &frame
 
 bool AvifDecoderImpl::init(HeifStream *stream, HeifFrameInfo *frameInfo)
 {
+    // The decoder takes over the ownership of stream, so it must be released on every early return.
+    std::unique_ptr<HeifStream> streamOwner(stream);
     CHECK_ERROR_RETURN_RET_LOG(!frameInfo, false, "%{public}s frameInfo is nullptr.", __func__);
     size_t len = 0;
-    bool copyRet = CopySrcMemory(stream, len);
-    if (stream) {
-        delete stream;
-        stream = nullptr;
-    }
+    bool copyRet = CopySrcMemory(streamOwner.get(), len);
+    streamOwner.reset();
     CHECK_ERROR_RETURN_RET(!copyRet, false);
     heif_error err = HeifParser::MakeFromMemory(srcMemory_.get(), len, false, &parser_);
     bool cond = (parser_ == nullptr || err != heif_error_ok);

@@ -31,6 +31,8 @@ public:
     static std::unique_ptr<FileSourceStream> CreateSourceStream(
         const int fd, int32_t offset, int32_t size);
     static bool ShouldUseMmap(int fd);
+    // 读取 fd 当前的文件状态；不支持的平台或 fstat 失败时返回 false。
+    static bool GetFileSnapshot(int fd, FileSnapshot &snapshot);
     FileSourceStream(std::FILE *file, size_t size, size_t offset, size_t original,
                      bool useMmap = false, int originalFd = SOURCE_STREAM_INVALID_FD);
     FileSourceStream(std::FILE *file, size_t size, size_t offset, size_t original,
@@ -50,6 +52,8 @@ public:
     ReadState GetReadState() override;
     std::string GetReadMode() override;
     int GetMMapFd();
+    // 返回流创建时的文件快照与有效数据范围；未取得快照或范围无效时返回 false。不移动读取游标。
+    bool GetFileBackingInfo(FileBackingInfo &info) const override;
 
 private:
     DISALLOW_COPY_AND_MOVE(FileSourceStream);
@@ -73,6 +77,9 @@ private:
     bool readStarted_ = false;
     // 读取到达流尾（含读全后的流尾探测读），仅作诊断，不参与完整性判定。
     bool readExhausted_ = false;
+    // 流创建时的文件快照，用于识别解码前后文件被改写。
+    FileSnapshot snapshot_;
+    bool hasSnapshot_ = false;
 };
 } // namespace Media
 } // namespace OHOS

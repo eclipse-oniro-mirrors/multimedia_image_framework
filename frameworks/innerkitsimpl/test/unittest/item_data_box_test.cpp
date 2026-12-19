@@ -374,6 +374,37 @@ HWTEST_F(ItemDataBoxTest, ReadData003, TestSize.Level3)
 }
 
 /**
+ * @tc.name: ReadDataRejectsDestAppendOverflowTest001
+ * @tc.desc: Test the destination buffer already holds a full grid, so appending one more extent must
+ *           be refused before the allocation instead of growing the buffer past the limit.
+ * @tc.type: FUNC
+ */
+HWTEST_F(ItemDataBoxTest, ReadDataRejectsDestAppendOverflowTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "ItemDataBoxTest: ReadDataRejectsDestAppendOverflowTest001 start";
+    HeifIlocBox::Item item;
+    item.constructionMethod = CONSTRUCTION_METHOD_FILE_OFFSET;
+    item.baseOffset = 0;
+    HeifIlocBox::Extent extent;
+    extent.index = 0;
+    extent.offset = 0;
+    extent.length = EXTENT_LENGTH_5;
+    item.extents.push_back(extent);
+    uint8_t data[DATA_SIZE_100] = {0};
+    size_t size = sizeof(data);
+    bool needCopy = false;
+    std::shared_ptr<HeifInputStream> stream = std::make_shared<HeifBufferInputStream>(data, size, needCopy);
+    std::shared_ptr<HeifIdatBox> idat = std::make_shared<HeifIdatBox>();
+    // The per item total is still small, only the already filled destination pushes the append over.
+    std::vector<uint8_t> dest(MAX_HEIF_IMAGE_GRID_SIZE);
+    std::shared_ptr<HeifIlocBox> heifIlocBox = std::make_shared<HeifIlocBox>();
+    auto ret = heifIlocBox->ReadData(item, stream, idat, &dest);
+    EXPECT_EQ(ret, heif_error_grid_too_large);
+    EXPECT_EQ(dest.size(), static_cast<size_t>(MAX_HEIF_IMAGE_GRID_SIZE));
+    GTEST_LOG_(INFO) << "ItemDataBoxTest: ReadDataRejectsDestAppendOverflowTest001 end";
+}
+
+/**
  * @tc.name: AppendData001
  * @tc.desc: Test existing itemId, expect success.
  * @tc.type: FUNC

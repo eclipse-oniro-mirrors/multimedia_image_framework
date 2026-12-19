@@ -136,9 +136,9 @@ public:
 
     void ReadGolombCodesForSizeId(std::vector<uint8_t> &nalUnits, uint32_t sizeId);
 
-    void ParseStRefPicSet(std::vector<uint8_t> &nalUnits, uint32_t stRpsIdx, uint32_t numShortTermResPicSets);
+    bool ParseStRefPicSet(std::vector<uint8_t> &nalUnits, uint32_t stRpsIdx, uint32_t numShortTermResPicSets);
     void ParseInterRefPicSet(std::vector<uint8_t> &nalUnits, bool hasDeltaIdx, RefPicSet &rps);
-    void ParseNonInterRefPicSet(std::vector<uint8_t> &nalUnits, RefPicSet &rps);
+    bool ParseNonInterRefPicSet(std::vector<uint8_t> &nalUnits, RefPicSet &rps);
 
 protected:
     heif_error ParseContent(HeifStreamReader& reader) override;

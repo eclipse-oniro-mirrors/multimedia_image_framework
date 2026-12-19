@@ -1434,6 +1434,8 @@ Image_ErrorCode OH_PixelmapNative_SetMetadata(OH_PixelmapNative *pixelmap, OH_Pi
 
 /**
  * @brief Get the native buffer from the PixelMap.
+ *        If the PixelMap is associated with purgeable memory, calling this API restores reclaimed content and
+ *        permanently disables purgeable memory for the PixelMap.
  *
  * @param pixelmap The PixelMap to get the native buffer from.
  * @param nativeBuffer The native buffer to retrieve.
@@ -1519,6 +1521,8 @@ Image_ErrorCode OH_PixelmapNative_GetAllocationByteCount(OH_PixelmapNative *pixe
  * @brief Obtains the memory address of a PixelMap and locks the memory.
  *        When the memory is locked, any operation that modifies or releases the PixelMap will fail and return
  *        {@link IMAGE_BAD_PARAMETER}.
+ *        If the PixelMap is associated with purgeable memory, calling this API restores reclaimed content and
+ *        permanently disables purgeable memory for the PixelMap.
  *
  * @param pixelmap The PixelMap pointer to be operated.
  * @param addr The double pointer to the memory address of the PixelMap.
@@ -1556,9 +1560,14 @@ Image_ErrorCode OH_PixelmapNative_UnaccessPixels(OH_PixelmapNative *pixelmap);
  * This synchronous operation can block the UI thread during rebuilding; use it with care.
  *
  * Calling this API on a PixelMap not associated with purgeable memory, or when purgeable support is disabled, returns
- * IMAGE_UNSUPPORTED_OPERATION. During a rebuild callback, the same thread must not call Pin, Unpin, or
+ * IMAGE_UNSUPPORTED_OPERATION. Calling {@link OH_PixelmapNative_AccessPixels} or
+ * {@link OH_PixelmapNative_GetNativeBuffer} permanently disables purgeable memory for the PixelMap, so subsequent Pin
+ * calls return IMAGE_UNSUPPORTED_OPERATION. During a rebuild callback, the same thread must not call Pin, Unpin, or
  * DisablePurgeable on the PixelMap being rebuilt; such calls return IMAGE_UNSUPPORTED_OPERATION.
  * Other pin failures return IMAGE_PURGEABLE_PIN_FAILED.
+ * When the PixelMap was decoded from a file path or file descriptor, reclaimed content may be rebuilt from the
+ * source file. If that file has been modified, truncated, or become unreadable since decoding, rebuilding fails
+ * with IMAGE_PURGEABLE_PIN_FAILED on every later call; release the PixelMap and decode the file again.
  *
  * @param pixelmap Input pointer to a valid, unreleased PixelMap. Must not be NULL.
  *        This function does not take ownership of or release the PixelMap.
@@ -1585,8 +1594,10 @@ Image_ErrorCode OH_PixelmapNative_PinPurgeableMemory(OH_PixelmapNative *pixelmap
  * Do not read or write unprotected pixel content. This operation does not release the PixelMap object.
  *
  * Calling this API on a PixelMap not associated with purgeable memory, or when purgeable support is disabled, returns
- * IMAGE_UNSUPPORTED_OPERATION. During a rebuild callback, the same thread must not call Pin, Unpin, or
- * DisablePurgeable on the PixelMap being rebuilt; such calls return IMAGE_UNSUPPORTED_OPERATION.
+ * IMAGE_UNSUPPORTED_OPERATION. Calling {@link OH_PixelmapNative_AccessPixels} or
+ * {@link OH_PixelmapNative_GetNativeBuffer} permanently disables purgeable memory for the PixelMap, so subsequent
+ * Unpin calls return IMAGE_UNSUPPORTED_OPERATION. During a rebuild callback, the same thread must not call Pin, Unpin,
+ * or DisablePurgeable on the PixelMap being rebuilt; such calls return IMAGE_UNSUPPORTED_OPERATION.
  * An invalid or zero pin count returns IMAGE_PURGEABLE_UNPIN_FAILED.
  *
  * @param pixelmap Input pointer to a valid, unreleased PixelMap. Must not be NULL.
@@ -1639,7 +1650,9 @@ Image_ErrorCode OH_PixelmapNative_IsPurgeable(OH_PixelmapNative *pixelmap, bool 
  * During a rebuild callback, the same thread must not call Pin, Unpin, or DisablePurgeable on the PixelMap
  * being rebuilt; such calls return IMAGE_UNSUPPORTED_OPERATION.
  * If the internal Pin or pixel restoration fails, this API returns IMAGE_PURGEABLE_PIN_FAILED (7600307).
- * The purgeable association and rebuilding resources are retained, allowing the caller to retry.
+ * The purgeable association and rebuilding resources are retained, allowing the caller to retry. A retry cannot
+ * succeed when rebuilding depends on a source file that has been modified, truncated, or become unreadable since
+ * decoding; in that case, release the PixelMap and decode the file again.
  *
  * @param pixelmap Input pointer to a valid, unreleased PixelMap. Must not be NULL.
  *        This function does not take ownership of or release the PixelMap.

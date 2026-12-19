@@ -25,6 +25,7 @@
 #include "image_utils.h"
 #include "media_errors.h"
 #include "ostream_packer_stream.h"
+#include "pixel_map_purgeable_guard.h"
 #include "plugin_server.h"
 #include "string_ex.h"
 #if defined(SUPPORT_LIBTIFF)
@@ -128,6 +129,7 @@ uint32_t ImagePacker::GetSupportedFormats(std::set<std::string> &formats)
 
 uint32_t ImagePacker::StartPackingImpl(const PackOption &option)
 {
+    ClearDeferredPurgeablePins(this);
     if (packerStream_ == nullptr || packerStream_.get() == nullptr) {
         IMAGE_LOGE("make buffer packer stream failed.");
         ReportEncodeFault(0, 0, option.format, "packer stream is nullptr");
@@ -233,6 +235,7 @@ uint32_t ImagePacker::StartPackingAdapter(PackerStream &outputStream, const Pack
 
 uint32_t ImagePacker::AddImage(PixelMap &pixelMap)
 {
+    ScopedPurgeableReadPin readPin(&pixelMap, __func__);
     ImageUtils::DumpPixelMapBeforeEncode(pixelMap);
     ImageTrace imageTrace("ImagePacker::AddImage by pixelMap");
 
@@ -240,9 +243,13 @@ uint32_t ImagePacker::AddImage(PixelMap &pixelMap)
     CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_INVALID_PARAMETER,
         "Y8 format only supported via TIFF plugin.");
 
-    return DoEncodingFunc([this, &pixelMap](ImagePlugin::AbsImageEncoder* encoder) {
+    uint32_t ret = DoEncodingFunc([this, &pixelMap](ImagePlugin::AbsImageEncoder* encoder) {
         return encoder->AddImage(pixelMap);
     });
+    if (ret == SUCCESS) {
+        RecordDeferredPurgeablePin(this, &pixelMap);
+    }
+    return ret;
 }
 
 uint32_t ImagePacker::AddImage(ImageSource &source)
@@ -293,15 +300,38 @@ uint32_t ImagePacker::AddPicture(Picture &picture)
     CHECK_ERROR_PRINT_LOG(!isSupportedFormat,
         "Picture encoding only supports image/jpeg, image/heic, or image/heif, requested format: %{public}s",
         format_.c_str());
+    auto mainPixel = picture.GetMainPixel();
+    std::vector<std::shared_ptr<PixelMap>> auxPixels;
+    for (auto type : picture.GetAuxiliaryPictureTypes()) {
+        auxPixels.push_back(picture.GetAuxPicturePixelMap(type));
+    }
+#ifdef IMAGE_PURGEABLE_PIXELMAP
+    ScopedPurgeableReadPin mainPin(mainPixel.get(), __func__);
+    std::vector<std::unique_ptr<ScopedPurgeableReadPin>> auxPins;
+    auxPins.reserve(auxPixels.size());
+    for (const auto &auxPixel : auxPixels) {
+        if (HasPixelMapPurgeableFast(auxPixel.get())) {
+            auxPins.push_back(std::make_unique<ScopedPurgeableReadPin>(auxPixel.get(), __func__));
+        }
+    }
+#endif
     Picture::DumpPictureIfDumpEnabled(picture, "picture_encode_before");
-    return DoEncodingFunc([this, &picture](ImagePlugin::AbsImageEncoder* encoder) {
+    uint32_t ret = DoEncodingFunc([this, &picture](ImagePlugin::AbsImageEncoder* encoder) {
         return encoder->AddPicture(picture);
     });
+    if (ret == SUCCESS) {
+        RecordDeferredPurgeablePin(this, mainPixel.get());
+        for (const auto &auxPixel : auxPixels) {
+            RecordDeferredPurgeablePin(this, auxPixel.get());
+        }
+    }
+    return ret;
 }
 #endif
 
 uint32_t ImagePacker::FinalizePacking()
 {
+    ScopedDeferredPurgeablePins encodePins(this, __func__);
     return DoEncodingFunc([](ImagePlugin::AbsImageEncoder* encoder) {
         auto res = encoder->FinalizeEncode();
         if (res != SUCCESS) {
@@ -571,6 +601,8 @@ ImagePacker::ImagePacker()
 {}
 
 ImagePacker::~ImagePacker()
-{}
+{
+    ClearDeferredPurgeablePins(this);
+}
 } // namespace Media
 } // namespace OHOS

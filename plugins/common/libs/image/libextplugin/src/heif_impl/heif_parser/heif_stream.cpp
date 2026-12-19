@@ -233,6 +233,19 @@ bool HeifStreamReader::CheckSize(size_t size)
     return res;
 }
 
+size_t HeifStreamReader::GetRemainSize() const
+{
+    // end_ may be invalid (-1) when the reader was built with an illegal start/length, and the
+    // stream position may be moved past end_. Never let the signed difference underflow into a
+    // huge size_t, otherwise every remaining-length check and loop condition becomes useless.
+    CHECK_ERROR_RETURN_RET(!inputStream_ || end_ < 0, 0);
+    const int64_t pos = inputStream_->Tell();
+    CHECK_ERROR_RETURN_RET(pos < 0 || pos >= end_, 0);
+    const uint64_t remain = static_cast<uint64_t>(end_ - pos);
+    constexpr uint64_t maxSizeT = std::numeric_limits<size_t>::max();
+    return remain > maxSizeT ? static_cast<size_t>(maxSizeT) : static_cast<size_t>(remain);
+}
+
 void HeifStreamWriter::CheckSize(size_t size)
 {
     size_t posAfterMove = position_ + size;

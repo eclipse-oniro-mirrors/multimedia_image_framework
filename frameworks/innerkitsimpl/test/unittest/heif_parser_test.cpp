@@ -20,6 +20,7 @@
 #include "heif_stream.h"
 #include "heif_parser.h"
 #include "heif_utils.h"
+#include "item_property_aux_box.h"
 #include "item_property_transform_box.h"
 
 #include <securec.h>
@@ -2360,6 +2361,400 @@ HWTEST_F(HeifParserTest, AssembleImagesIdenSpsSizeTest006, TestSize.Level3)
     EXPECT_EQ(gridParser.GetPrimaryImage()->GetOriginalHeight(), SMALL_DECLARED_SIZE);
     EXPECT_EQ(gridParser.GetImage(INDEX_2)->GetOriginalWidth(), SMALL_DECLARED_SIZE);
     EXPECT_EQ(gridParser.GetImage(INDEX_2)->GetOriginalHeight(), SMALL_DECLARED_SIZE);
+}
+
+/**
+ * @tc.name: AddImageRejectsInvalidReferenceTest001
+ * @tc.desc: HeifImage must reject null and self references for thumbnail, aux and gainmap edges.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, AddImageRejectsInvalidReferenceTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: AddImageRejectsInvalidReferenceTest001 start";
+    auto image = std::make_shared<HeifImage>(IT35_TRUE_ID);
+    auto other = std::make_shared<HeifImage>(IT35_MOCK_ID);
+
+    image->AddThumbnailImage(nullptr);
+    ASSERT_TRUE(image->GetThumbnailImages().empty());
+    image->AddThumbnailImage(image);
+    ASSERT_TRUE(image->GetThumbnailImages().empty());
+    image->AddThumbnailImage(other);
+    ASSERT_EQ(image->GetThumbnailImages().size(), 1);
+
+    image->AddAuxImage(nullptr);
+    ASSERT_TRUE(image->GetAuxImages().empty());
+    image->AddAuxImage(image);
+    ASSERT_TRUE(image->GetAuxImages().empty());
+    image->AddAuxImage(other);
+    ASSERT_EQ(image->GetAuxImages().size(), 1);
+
+    std::shared_ptr<HeifImage> nullGainmap;
+    image->AddGainmapImage(nullGainmap);
+    ASSERT_EQ(image->GetGainmapImage(), nullptr);
+    std::shared_ptr<HeifImage> selfGainmap = image;
+    image->AddGainmapImage(selfGainmap);
+    ASSERT_EQ(image->GetGainmapImage(), nullptr);
+    std::shared_ptr<HeifImage> otherGainmap = other;
+    image->AddGainmapImage(otherGainmap);
+    ASSERT_EQ(image->GetGainmapImage(), other);
+    GTEST_LOG_(INFO) << "HeifParserTest: AddImageRejectsInvalidReferenceTest001 end";
+}
+
+/**
+ * @tc.name: ExtractThumbnailImageRejectsCyclicReferenceTest001
+ * @tc.desc: ExtractThumbnailImage must not add an edge that closes a reference cycle.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractThumbnailImageRejectsCyclicReferenceTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractThumbnailImageRejectsCyclicReferenceTest001 start";
+    HeifParser heifParser;
+    const heif_item_id thumbId = IT35_TRUE_ID;
+    const heif_item_id masterId = IT35_MOCK_ID;
+    const heif_item_id bridgeId = TMAP_TRUE_ID;
+    auto thumbnailImage = std::make_shared<HeifImage>(thumbId);
+    auto masterImage = std::make_shared<HeifImage>(masterId);
+    auto bridgeImage = std::make_shared<HeifImage>(bridgeId);
+    heifParser.images_.insert(std::make_pair(masterId, masterImage));
+
+    // thumbnail -> aux bridge -> gainmap master, so master -> thumbnail would close a cycle.
+    thumbnailImage->AddAuxImage(bridgeImage);
+    std::shared_ptr<HeifImage> gainmapRef = masterImage;
+    bridgeImage->AddGainmapImage(gainmapRef);
+
+    HeifIrefBox::Reference ref;
+    ref.fromItemId = thumbId;
+    ref.toItemIds.push_back(masterId);
+    ref.box.SetBoxType(BOX_TYPE_THMB);
+    heifParser.ExtractThumbnailImage(thumbnailImage, ref);
+    ASSERT_TRUE(masterImage->GetThumbnailImages().empty());
+    ASSERT_FALSE(thumbnailImage->IsThumbnailImage());
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractThumbnailImageRejectsCyclicReferenceTest001 end";
+}
+
+/**
+ * @tc.name: ExtractThumbnailImageSkipsNullAndSharedNodesTest001
+ * @tc.desc: The reachability walk must skip null entries and visit a shared node only once.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractThumbnailImageSkipsNullAndSharedNodesTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractThumbnailImageSkipsNullAndSharedNodesTest001 start";
+    HeifParser heifParser;
+    const heif_item_id thumbId = IT35_TRUE_ID;
+    const heif_item_id masterId = IT35_MOCK_ID;
+    const heif_item_id sharedId = TMAP_TRUE_ID;
+    auto thumbnailImage = std::make_shared<HeifImage>(thumbId);
+    auto masterImage = std::make_shared<HeifImage>(masterId);
+    auto sharedImage = std::make_shared<HeifImage>(sharedId);
+    heifParser.images_.insert(std::make_pair(masterId, masterImage));
+
+    // A null entry can only come from a corrupted graph, it must be skipped and never dereferenced.
+    thumbnailImage->m_thumbnails.push_back(nullptr);
+    // The same node reached twice must only be walked once.
+    thumbnailImage->AddAuxImage(sharedImage);
+    thumbnailImage->AddAuxImage(sharedImage);
+
+    HeifIrefBox::Reference ref;
+    ref.fromItemId = thumbId;
+    ref.toItemIds.push_back(masterId);
+    ref.box.SetBoxType(BOX_TYPE_THMB);
+    heifParser.ExtractThumbnailImage(thumbnailImage, ref);
+    ASSERT_EQ(masterImage->GetThumbnailImages().size(), 1);
+    ASSERT_EQ(masterImage->GetThumbnailImages()[0], thumbnailImage);
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractThumbnailImageSkipsNullAndSharedNodesTest001 end";
+}
+
+/**
+ * @tc.name: ExtractThumbnailImageRejectsOversizedGraphTest001
+ * @tc.desc: A graph larger than the node limit must be refused instead of walked to the end.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractThumbnailImageRejectsOversizedGraphTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractThumbnailImageRejectsOversizedGraphTest001 start";
+    HeifParser heifParser;
+    const heif_item_id thumbId = IT35_TRUE_ID;
+    const heif_item_id masterId = IT35_MOCK_ID;
+    auto thumbnailImage = std::make_shared<HeifImage>(thumbId);
+    auto masterImage = std::make_shared<HeifImage>(masterId);
+    heifParser.images_.insert(std::make_pair(masterId, masterImage));
+
+    const uint32_t chainLength = 5000;
+    std::shared_ptr<HeifImage> current = thumbnailImage;
+    for (uint32_t index = 0; index < chainLength; index++) {
+        auto next = std::make_shared<HeifImage>(index + INDEX_2);
+        current->AddThumbnailImage(next);
+        current = next;
+    }
+
+    HeifIrefBox::Reference ref;
+    ref.fromItemId = thumbId;
+    ref.toItemIds.push_back(masterId);
+    ref.box.SetBoxType(BOX_TYPE_THMB);
+    heifParser.ExtractThumbnailImage(thumbnailImage, ref);
+    ASSERT_TRUE(masterImage->GetThumbnailImages().empty());
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractThumbnailImageRejectsOversizedGraphTest001 end";
+}
+
+/**
+ * @tc.name: ExtractAuxImageRejectsCyclicReferenceTest001
+ * @tc.desc: ExtractAuxImage must not add an edge that closes a reference cycle.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractAuxImageRejectsCyclicReferenceTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractAuxImageRejectsCyclicReferenceTest001 start";
+    HeifParser heifParser;
+    const heif_item_id auxId = IT35_TRUE_ID;
+    const heif_item_id masterId = IT35_MOCK_ID;
+    auto auxImage = std::make_shared<HeifImage>(auxId);
+    auto masterImage = std::make_shared<HeifImage>(masterId);
+    heifParser.images_.insert(std::make_pair(masterId, masterImage));
+    heifParser.ipcoBox_ = std::make_shared<HeifIpcoBox>();
+    heifParser.ipmaBox_ = std::make_shared<HeifIpmaBox>();
+    heifParser.ipcoBox_->AddChild(std::make_shared<HeifAuxcBox>());
+    PropertyAssociation association {true, 1};
+    heifParser.ipmaBox_->AddProperty(auxId, association);
+
+    // aux -> thumbnail master, so master -> aux would close a cycle.
+    auxImage->AddThumbnailImage(masterImage);
+
+    HeifIrefBox::Reference ref;
+    ref.fromItemId = auxId;
+    ref.toItemIds.push_back(masterId);
+    ref.box.SetBoxType(BOX_TYPE_AUXL);
+    heifParser.ExtractAuxImage(auxImage, ref);
+    ASSERT_TRUE(masterImage->GetAuxImages().empty());
+    ASSERT_FALSE(auxImage->IsAuxImage());
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractAuxImageRejectsCyclicReferenceTest001 end";
+}
+
+/**
+ * @tc.name: ExtractGainmapImageRejectsSelfReferenceTest001
+ * @tc.desc: A tmap that points at the primary image as its own gainmap must be refused.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractGainmapImageRejectsSelfReferenceTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractGainmapImageRejectsSelfReferenceTest001 start";
+    HeifParser heifParser;
+    const heif_item_id tmapId = IT35_TRUE_ID;
+    const heif_item_id baseId = TMAP_TRUE_ID;
+    auto primaryImage = std::make_shared<HeifImage>(baseId);
+    primaryImage->SetPrimaryImage(true);
+    heifParser.primaryImage_ = primaryImage;
+    heifParser.images_.insert(std::make_pair(baseId, primaryImage));
+    heifParser.infeBoxes_.insert(std::make_pair(tmapId, std::make_shared<HeifInfeBox>(tmapId, "tmap", false)));
+    heifParser.irefBox_ = std::make_shared<HeifIrefBox>();
+    HeifIrefBox::Reference ref;
+    ref.fromItemId = tmapId;
+    ref.toItemIds.push_back(baseId);
+    ref.toItemIds.push_back(baseId);
+    ref.box.SetBoxType(BOX_TYPE_DIMG);
+    heifParser.irefBox_->references_.push_back(ref);
+
+    heifParser.ExtractGainmapImage(tmapId);
+    ASSERT_EQ(primaryImage->GetGainmapImage(), nullptr);
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractGainmapImageRejectsSelfReferenceTest001 end";
+}
+
+/**
+ * @tc.name: ExtractMetadataRejectsOversizedItemTest001
+ * @tc.desc: A metadata item larger than the per item limit must be dropped instead of kept alive.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractMetadataRejectsOversizedItemTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractMetadataRejectsOversizedItemTest001 start";
+    HeifParser heifParser;
+    const heif_item_id metadataItemId = IT35_TRUE_ID;
+    const heif_item_id masterImageId = IT35_MOCK_ID;
+    std::vector<heif_item_id> allItemIds {metadataItemId};
+    heifParser.irefBox_ = std::make_shared<HeifIrefBox>();
+    HeifIrefBox::Reference ref;
+    ref.fromItemId = metadataItemId;
+    ref.toItemIds.push_back(masterImageId);
+    ref.box.SetBoxType(BOX_TYPE_CDSC);
+    heifParser.irefBox_->references_.push_back(ref);
+
+    auto masterImage = std::make_shared<HeifImage>(masterImageId);
+    heifParser.images_.insert(std::make_pair(masterImageId, masterImage));
+    heifParser.infeBoxes_.insert(std::make_pair(metadataItemId,
+        std::make_shared<HeifInfeBox>(metadataItemId, "mime", false)));
+
+    // 16MB + 1 byte, one byte above the per item metadata limit.
+    const size_t oversizedSize = 16 * 1024 * 1024 + 1;
+    std::vector<uint8_t> payload(oversizedSize, MOCK_FILL_BYTE);
+    heifParser.inputStream_ = std::make_shared<HeifBufferInputStream>(payload.data(), payload.size(), false);
+    heifParser.ilocBox_ = std::make_shared<HeifIlocBox>();
+    HeifIlocBox::Item item;
+    item.itemId = metadataItemId;
+    item.constructionMethod = 0;
+    HeifIlocBox::Extent extent;
+    extent.offset = 0;
+    extent.length = payload.size();
+    item.extents.push_back(extent);
+    heifParser.ilocBox_->items_.push_back(item);
+
+    heifParser.ExtractMetadata(allItemIds);
+    ASSERT_TRUE(masterImage->GetAllMetadata().empty());
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractMetadataRejectsOversizedItemTest001 end";
+}
+
+/**
+ * @tc.name: ExtractAuxImageAcceptsAcyclicReferenceTest001
+ * @tc.desc: An aux image that cannot reach its master must still be linked.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractAuxImageAcceptsAcyclicReferenceTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractAuxImageAcceptsAcyclicReferenceTest001 start";
+    HeifParser heifParser;
+    const heif_item_id auxId = IT35_TRUE_ID;
+    const heif_item_id masterId = IT35_MOCK_ID;
+    auto auxImage = std::make_shared<HeifImage>(auxId);
+    auto masterImage = std::make_shared<HeifImage>(masterId);
+    heifParser.images_.insert(std::make_pair(masterId, masterImage));
+    heifParser.ipcoBox_ = std::make_shared<HeifIpcoBox>();
+    heifParser.ipmaBox_ = std::make_shared<HeifIpmaBox>();
+    heifParser.ipcoBox_->AddChild(std::make_shared<HeifAuxcBox>());
+    PropertyAssociation association {true, 1};
+    heifParser.ipmaBox_->AddProperty(auxId, association);
+
+    HeifIrefBox::Reference ref;
+    ref.fromItemId = auxId;
+    ref.toItemIds.push_back(masterId);
+    ref.box.SetBoxType(BOX_TYPE_AUXL);
+    heifParser.ExtractAuxImage(auxImage, ref);
+    ASSERT_EQ(masterImage->GetAuxImages().size(), 1);
+    ASSERT_EQ(masterImage->GetAuxImages()[0], auxImage);
+    ASSERT_TRUE(auxImage->IsAuxImage());
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractAuxImageAcceptsAcyclicReferenceTest001 end";
+}
+
+/**
+ * @tc.name: ExtractGainmapImageAcceptsAcyclicReferenceTest001
+ * @tc.desc: A tmap whose gainmap cannot reach the primary image must still be linked.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractGainmapImageAcceptsAcyclicReferenceTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractGainmapImageAcceptsAcyclicReferenceTest001 start";
+    HeifParser heifParser;
+    const heif_item_id tmapId = IT35_TRUE_ID;
+    const heif_item_id baseId = TMAP_TRUE_ID;
+    const heif_item_id gainmapId = TMAP_MOCK_ID;
+    auto primaryImage = std::make_shared<HeifImage>(baseId);
+    primaryImage->SetPrimaryImage(true);
+    heifParser.primaryImage_ = primaryImage;
+    auto gainmapImage = std::make_shared<HeifImage>(gainmapId);
+    heifParser.images_.insert(std::make_pair(gainmapId, gainmapImage));
+    heifParser.infeBoxes_.insert(std::make_pair(tmapId, std::make_shared<HeifInfeBox>(tmapId, "tmap", false)));
+    heifParser.irefBox_ = std::make_shared<HeifIrefBox>();
+    HeifIrefBox::Reference ref;
+    ref.fromItemId = tmapId;
+    ref.toItemIds.push_back(baseId);
+    ref.toItemIds.push_back(gainmapId);
+    ref.box.SetBoxType(BOX_TYPE_DIMG);
+    heifParser.irefBox_->references_.push_back(ref);
+
+    heifParser.ExtractGainmapImage(tmapId);
+    ASSERT_EQ(primaryImage->GetGainmapImage(), gainmapImage);
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractGainmapImageAcceptsAcyclicReferenceTest001 end";
+}
+
+/**
+ * @tc.name: ExtractMetadataKeepsSmallItemTest001
+ * @tc.desc: A metadata item inside both the per item and the accumulated limit must be kept.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractMetadataKeepsSmallItemTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractMetadataKeepsSmallItemTest001 start";
+    HeifParser heifParser;
+    const heif_item_id metadataItemId = IT35_TRUE_ID;
+    const heif_item_id masterImageId = IT35_MOCK_ID;
+    std::vector<heif_item_id> allItemIds {metadataItemId};
+    heifParser.irefBox_ = std::make_shared<HeifIrefBox>();
+    HeifIrefBox::Reference ref;
+    ref.fromItemId = metadataItemId;
+    ref.toItemIds.push_back(masterImageId);
+    ref.box.SetBoxType(BOX_TYPE_CDSC);
+    heifParser.irefBox_->references_.push_back(ref);
+
+    auto masterImage = std::make_shared<HeifImage>(masterImageId);
+    heifParser.images_.insert(std::make_pair(masterImageId, masterImage));
+    heifParser.infeBoxes_.insert(std::make_pair(metadataItemId,
+        std::make_shared<HeifInfeBox>(metadataItemId, "mime", false)));
+
+    std::vector<uint8_t> payload(MOCK_DATA_SIZE, MOCK_FILL_BYTE);
+    heifParser.inputStream_ = std::make_shared<HeifBufferInputStream>(payload.data(), payload.size(), false);
+    heifParser.ilocBox_ = std::make_shared<HeifIlocBox>();
+    HeifIlocBox::Item item;
+    item.itemId = metadataItemId;
+    item.constructionMethod = 0;
+    HeifIlocBox::Extent extent;
+    extent.offset = 0;
+    extent.length = payload.size();
+    item.extents.push_back(extent);
+    heifParser.ilocBox_->items_.push_back(item);
+
+    heifParser.ExtractMetadata(allItemIds);
+    ASSERT_EQ(masterImage->GetAllMetadata().size(), 1);
+    ASSERT_EQ(masterImage->GetAllMetadata()[0]->itemId, metadataItemId);
+    ASSERT_EQ(masterImage->GetAllMetadata()[0]->mData.size(), payload.size());
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractMetadataKeepsSmallItemTest001 end";
+}
+
+/**
+ * @tc.name: ExtractMetadataRejectsAccumulatedSizeTest001
+ * @tc.desc: Items that each stay inside the per item limit but together cross the accumulated
+ *           limit must be dropped once the budget is used up.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifParserTest, ExtractMetadataRejectsAccumulatedSizeTest001, TestSize.Level3)
+{
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractMetadataRejectsAccumulatedSizeTest001 start";
+    HeifParser heifParser;
+    const heif_item_id masterImageId = IT35_MOCK_ID;
+    // Four items of exactly the per item limit fill the 64MB accumulated budget, the last one byte
+    // then crosses it.
+    const size_t itemSize = 16 * 1024 * 1024;
+    const uint32_t itemNum = 5;
+    std::vector<uint8_t> payload(itemSize, MOCK_FILL_BYTE);
+    heifParser.inputStream_ = std::make_shared<HeifBufferInputStream>(payload.data(), payload.size(), false);
+    heifParser.ilocBox_ = std::make_shared<HeifIlocBox>();
+    heifParser.irefBox_ = std::make_shared<HeifIrefBox>();
+    auto masterImage = std::make_shared<HeifImage>(masterImageId);
+    heifParser.images_.insert(std::make_pair(masterImageId, masterImage));
+
+    std::vector<heif_item_id> allItemIds;
+    const heif_item_id firstMetadataId = 10;
+    for (uint32_t index = 0; index < itemNum; index++) {
+        heif_item_id metadataItemId = firstMetadataId + index;
+        allItemIds.push_back(metadataItemId);
+        heifParser.infeBoxes_.insert(std::make_pair(metadataItemId,
+            std::make_shared<HeifInfeBox>(metadataItemId, "mime", false)));
+        HeifIrefBox::Reference ref;
+        ref.fromItemId = metadataItemId;
+        ref.toItemIds.push_back(masterImageId);
+        ref.box.SetBoxType(BOX_TYPE_CDSC);
+        heifParser.irefBox_->references_.push_back(ref);
+
+        HeifIlocBox::Item item;
+        item.itemId = metadataItemId;
+        item.constructionMethod = 0;
+        HeifIlocBox::Extent extent;
+        extent.offset = 0;
+        extent.length = (index + 1 == itemNum) ? 1 : itemSize;
+        item.extents.push_back(extent);
+        heifParser.ilocBox_->items_.push_back(item);
+    }
+
+    heifParser.ExtractMetadata(allItemIds);
+    ASSERT_EQ(masterImage->GetAllMetadata().size(), itemNum - 1);
+    GTEST_LOG_(INFO) << "HeifParserTest: ExtractMetadataRejectsAccumulatedSizeTest001 end";
 }
 }
 }

@@ -38,21 +38,21 @@ const char ASTCCL_6X6_SRC[] = R"ASTCCL6x6(
 
 typedef enum
 {
-	QUANT_2 = 0,
-	QUANT_3 = 1,
-	QUANT_4 = 2,
-	QUANT_5 = 3,
-	QUANT_6 = 4,
-	QUANT_8 = 5,
-	QUANT_10 = 6,
-	QUANT_12 = 7,
-	QUANT_16 = 8,
-	QUANT_20 = 9,
-	QUANT_24 = 10,
-	QUANT_32 = 11,
-	QUANT_40 = 12,
-	QUANT_48 = 13,
-	QUANT_64 = 14,
+    QUANT_2 = 0,
+    QUANT_3 = 1,
+    QUANT_4 = 2,
+    QUANT_5 = 3,
+    QUANT_6 = 4,
+    QUANT_8 = 5,
+    QUANT_10 = 6,
+    QUANT_12 = 7,
+    QUANT_16 = 8,
+    QUANT_20 = 9,
+    QUANT_24 = 10,
+    QUANT_32 = 11,
+    QUANT_40 = 12,
+    QUANT_48 = 13,
+    QUANT_64 = 14,
 } QuantMethod;
 
 #define EP_INTEGER (3)
@@ -69,21 +69,25 @@ typedef struct {
     QuantMethod epQuant;
 } Mode;
 
-#define NUM_PREDEF_BM_1PART (6)
+#define NUM_PREDEF_BM_1PART (7)
 __constant Mode PREDEF_BM_1PART[NUM_PREDEF_BM_1PART] = {
     {111, 5, 6, 30, QUANT_6, 78, 33, 4, QUANT_40},
     {737, 5, 5, 25, QUANT_10, 84, 27, 4, QUANT_20},
     {355, 6, 5, 30, QUANT_6, 78, 33, 4, QUANT_40},
     {280, 6, 6, 36, QUANT_5, 84, 27, 4, QUANT_20},
     {589, 4, 6, 24, QUANT_10, 80, 31, 4, QUANT_32},
-    {833, 6, 4, 24, QUANT_10, 80, 31, 4, QUANT_32}
+    {833, 6, 4, 24, QUANT_10, 80, 31, 4, QUANT_32},
+    {268, 6, 6, 36, QUANT_6, 94, 17, 4, QUANT_6},
 };
 
-#define NUM_PREDEF_BM_2PART (3)
+#define NUM_PREDEF_BM_2PART (6)
 __constant Mode PREDEF_BM_2PART[NUM_PREDEF_BM_2PART] = {
     {125, 5, 6, 30, QUANT_3, 48, 51, 6, QUANT_16},
     {241, 5, 5, 25, QUANT_3, 40, 59, 6, QUANT_24},
     {369, 6, 5, 30, QUANT_3, 48, 51, 6, QUANT_16},
+    {93, 4, 6, 24, QUANT_3, 39, 60, 6, QUANT_32},
+    {78, 4, 6, 24, QUANT_4, 48, 51, 6, QUANT_16},
+    {290, 6, 3, 18, QUANT_4, 36, 63, 6, QUANT_32},
 };
 
 #define NUM_PREDEF_BM_3PART (3)
@@ -101,24 +105,40 @@ typedef struct {
 
 __constant PartitionInfo PREDEF_PARTITION_INFO_1PART = {1, 0, {0}};
 
-#define NUM_PARTITIONING_2PART (8)
+#define NUM_PARTITIONING_2PART (16)
 __constant PartitionInfo PREDEF_PARTITION_INFO_2PART[NUM_PARTITIONING_2PART] = {
     {2, 132,
         {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-    {2, 19,
-        {0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1}},
-    {2, 136,
-        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
-    {2, 78,
-        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
-    {2, 28,
-        {0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1}},
     {2, 67,
         {0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1}},
+    {2, 78,
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {2, 136,
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {2, 19,
+        {0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1}},
+    {2, 28,
+        {0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1}},
+    {2, 452,
+        {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}},
+    {2, 415,
+        {1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {2, 210,
+        {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1}},
+    {2, 572,
+        {0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {2, 137,
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1}},
+    {2, 458,
+        {0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
     {2, 116,
         {0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 0}},
-    {2, 210,
-        {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1}}
+    {2, 740,
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {2, 77,
+        {0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0}},
+    {2, 2,
+        {1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0}},
 };
 
 #define NUM_PARTITIONING_3PART (10)
@@ -625,9 +645,9 @@ void PackCEM8(const float4 ep0, const float4 ep1, int cq, uchar4* qEP0, uchar4* 
     // direct
     float4 e0 = ep0;
     float4 e1 = ep1;
-    uchar4 qe0;
-    uchar4 qe1;
-    for (int guard = 0; guard < 32; ++guard) {
+    uchar4 qe0 = (uchar4)(0, 0, 0, 0);
+    uchar4 qe1 = (uchar4)(0, 0, 0, 0);
+    for (int guard = 0; guard < 4096; ++guard) {
         qe0 = (uchar4)(QuantizeColorLevel(e0.x, cq), QuantizeColorLevel(e0.y, cq), QuantizeColorLevel(e0.z, cq), 0);
         qe1 = (uchar4)(QuantizeColorLevel(e1.x, cq), QuantizeColorLevel(e1.y, cq), QuantizeColorLevel(e1.z, cq), 0);
         float s0 = (float)(cqUnquantArr[qe0.x] + cqUnquantArr[qe0.y] + cqUnquantArr[qe0.z]);
@@ -662,8 +682,8 @@ void PackCEM8(const float4 ep0, const float4 ep1, int cq, uchar4* qEP0, uchar4* 
         if (s1 > s0) {
             float4 u0 = (float4)(cqUnquantArr[bq1.x], cqUnquantArr[bq1.y], cqUnquantArr[bq1.z], 0.0f);
             float4 u1 = (float4)(cqUnquantArr[bq0.x], cqUnquantArr[bq0.y], cqUnquantArr[bq0.z], 0.0f);
-            float4 d0 = (float4)((u0.x + u0.z) * 0.5f, (u0.y + u0.z) * 0.5f, u0.z, 0.0f);
-            float4 d1 = (float4)((u1.x + u1.z) * 0.5f, (u1.y + u1.z) * 0.5f, u1.z, 0.0f);
+            float4 d0 = (float4)((u1.x + u1.z) * 0.5f, (u1.y + u1.z) * 0.5f, u1.z, 0.0f);
+            float4 d1 = (float4)((u0.x + u0.z) * 0.5f, (u0.y + u0.z) * 0.5f, u0.z, 0.0f);
             float4 diff0 = ep0 - d0;
             float4 diff1 = ep1 - d1;
             float bcErr = dot(diff0.xyz, diff0.xyz) + dot(diff1.xyz, diff1.xyz);
@@ -986,7 +1006,7 @@ bool ShouldSkipPartitionSearch(const float4 clusterCenters[BLOCK_MAX_PARTITIONS]
         clusterCounts[texelCluster[i]]++;
     }
 
-    float minClusterRatio = (partitionCount == 3) ? 0.08f : 0.10f;
+    float minClusterRatio = (partitionCount == 3) ? 0.08f : 0.00f;
     for (uint i = 0; i < partitionCount; ++i) {
         float ratio = (float)(clusterCounts[i]) / (float)(BLOCK_SIZE);
         if (ratio < minClusterRatio) {
@@ -995,6 +1015,7 @@ bool ShouldSkipPartitionSearch(const float4 clusterCenters[BLOCK_MAX_PARTITIONS]
     }
 
     float minCenterDistance = LARGE_FLOAT;
+    const float kMinCenterDistSq = 20.0f * 20.0f;
     for (uint i = 0; i < partitionCount; ++i) {
         for (uint j = i + 1; j < partitionCount; ++j) {
             float4 diff = clusterCenters[i] - clusterCenters[j];
@@ -1002,7 +1023,7 @@ bool ShouldSkipPartitionSearch(const float4 clusterCenters[BLOCK_MAX_PARTITIONS]
         }
     }
 
-    return minCenterDistance < 400.0f;
+    return minCenterDistance < kMinCenterDistSq;
 }
 
 void ScorePartitionCandidate(const float4 blk[BLOCK_SIZE], __constant const PartitionInfo* pi, float* uncorCError)
@@ -1266,11 +1287,11 @@ void EncodeOneCandidate(const float4 blk[BLOCK_SIZE], __constant const Mode* mod
                         const float weightErrScale[BLOCK_SIZE],
                         BestState* best)
 {
-    float gridIdealWeights[MAX_GRID];
+    float gridIdealWeights[MAX_GRID] = {0.0f};
     ComputeGridIdealWeights(idealWeights, mode->gridW, mode->gridH, weightErrScale, gridIdealWeights);
 
-    uchar gridQuantWeights[MAX_GRID];
-    float gridUnquantWeights[MAX_GRID];
+    uchar gridQuantWeights[MAX_GRID] = {0};
+    float gridUnquantWeights[MAX_GRID] = {0.0f};
     QuantAndIUnquantGridWeights(gridIdealWeights, mode->gridNum, mode->wQuant, gridQuantWeights, gridUnquantWeights);
 
     float recWeights[BLOCK_SIZE];
@@ -1279,6 +1300,12 @@ void EncodeOneCandidate(const float4 blk[BLOCK_SIZE], __constant const Mode* mod
     uint gridPointTexelCount[MAX_GRID] = {0};
     uint gridPointTexelList[MAX_GRID][MAX_GRID_POINT_TEXEL_2D];
     float gridPointTexelContribList[MAX_GRID][MAX_GRID_POINT_TEXEL_2D];
+    for (uint gz = 0; gz < MAX_GRID; ++gz) {
+        for (uint sz = 0; sz < MAX_GRID_POINT_TEXEL_2D; ++sz) {
+            gridPointTexelList[gz][sz] = 0;
+            gridPointTexelContribList[gz][sz] = 0.0f;
+        }
+    }
     BuildGridMap(mode->gridW, mode->gridH, gridPointTexelCount, gridPointTexelList, gridPointTexelContribList);
 
     float4 ep0[BLOCK_MAX_PARTITIONS] = {idealEP0[0], idealEP0[1], idealEP0[2]};
@@ -1286,10 +1313,10 @@ void EncodeOneCandidate(const float4 blk[BLOCK_SIZE], __constant const Mode* mod
     int iterations = (pi->partitionCount == 1) ? REFINE_ITERS_1PART : REFINE_ITERS_PART;
     for (int iter = 0; iter < iterations; ++iter) {
         RecomputeIdealColors(blk, pi, recWeights, ep0, ep1);
-        uchar4 qep0[BLOCK_MAX_PARTITIONS];
-        uchar4 qep1[BLOCK_MAX_PARTITIONS];
-        float4 uqEP0[BLOCK_MAX_PARTITIONS];
-        float4 uqEP1[BLOCK_MAX_PARTITIONS];
+        uchar4 qep0[BLOCK_MAX_PARTITIONS] = {(uchar4)(0), (uchar4)(0), (uchar4)(0)};
+        uchar4 qep1[BLOCK_MAX_PARTITIONS] = {(uchar4)(0), (uchar4)(0), (uchar4)(0)};
+        float4 uqEP0[BLOCK_MAX_PARTITIONS] = {(float4)(0.0f), (float4)(0.0f), (float4)(0.0f)};
+        float4 uqEP1[BLOCK_MAX_PARTITIONS] = {(float4)(0.0f), (float4)(0.0f), (float4)(0.0f)};
         for (uint p = 0; p < pi->partitionCount; ++p) {
             PackCEM8(ep0[p], ep1[p], CqIndex(mode->epQuant), &qep0[p], &qep1[p], &uqEP0[p], &uqEP1[p]);
         }
@@ -1313,10 +1340,10 @@ float CompressBlock1Plane(const float4 blk[BLOCK_SIZE], __constant const Partiti
     BestState best;
     InitBestState(&best);
 
-    float idealWeights[BLOCK_SIZE];
-    float4 idealEP0[BLOCK_MAX_PARTITIONS];
-    float4 idealEP1[BLOCK_MAX_PARTITIONS];
-    float weightErrScale[BLOCK_SIZE];
+    float idealWeights[BLOCK_SIZE] = {0.0f};
+    float4 idealEP0[BLOCK_MAX_PARTITIONS] = {(float4)(0.0f), (float4)(0.0f), (float4)(0.0f)};
+    float4 idealEP1[BLOCK_MAX_PARTITIONS] = {(float4)(0.0f), (float4)(0.0f), (float4)(0.0f)};
+    float weightErrScale[BLOCK_SIZE] = {0.0f};
     ComputeIdealColorsAndWeights3Comp(blk, pi, idealWeights, idealEP0, idealEP1, weightErrScale);
 
     uint numBM = NUM_PREDEF_BM_1PART;
@@ -1329,6 +1356,8 @@ float CompressBlock1Plane(const float4 blk[BLOCK_SIZE], __constant const Partiti
         numBM = NUM_PREDEF_BM_3PART;
         modeArr = PREDEF_BM_3PART;
     }
+    best.mode = &modeArr[0];
+    best.pi = pi;
 
     for (uint m = 0; m < numBM; ++m) {
         EncodeOneCandidate(blk, &modeArr[m], pi, idealWeights, idealEP0, idealEP1, weightErrScale, &best);
@@ -1341,8 +1370,46 @@ float CompressBlock1Plane(const float4 blk[BLOCK_SIZE], __constant const Partiti
 
 void CopyPhysicalBlk(uchar* src, uchar* dst)
 {
-    uint4 temp = vload4(0, (uint*)(src));
-    vstore4(temp, 0, (uint*)(dst));
+    uchar16 temp = vload16(0, src);
+    vstore16(temp, 0, dst);
+}
+
+float EvalConstantBlock(const float4 blk[BLOCK_SIZE], float4* constColor)
+{
+    float4 acc = (float4)(0.0f, 0.0f, 0.0f, 0.0f);
+    for (uint t = 0; t < BLOCK_SIZE; ++t) {
+        acc += blk[t];
+    }
+    float inv = 1.0f / (float)BLOCK_SIZE;
+    *constColor = clamp(round(acc * inv), 0.0f, PIXEL_MAX_VALUE);
+
+    float err = 0.0f;
+    for (uint t = 0; t < BLOCK_SIZE; ++t) {
+        float4 d = *constColor - blk[t];
+        err += dot(d.xyz, d.xyz);
+    }
+    return err;
+}
+
+void WriteConstantBlock(const float4 constColor, uchar out[PHYSICAL_BLOCK_BYTES])
+{
+    for (uint i = 0; i < PHYSICAL_BLOCK_BYTES; ++i) {
+        out[i] = 0;
+    }
+
+    WriteBits(out, 0x1FC, 9, 0);
+    WriteBits(out, 3, 2, 10);
+    WriteBits(out, 0x1FFF, 13, 12);
+    WriteBits(out, 0x1FFF, 13, 25);
+    WriteBits(out, 0x1FFF, 13, 38);
+    WriteBits(out, 0x1FFF, 13, 51);
+
+    int cols[4] = {(int)round(constColor.x), (int)round(constColor.y), (int)round(constColor.z), 255};
+    for (uint i = 0; i < 4; ++i) {
+        uint v16 = (uint)cols[i] * 257u;
+        out[8 + 2 * i] = (uchar)(v16 & 0xFF);
+        out[9 + 2 * i] = (uchar)(v16 >> 8);
+    }
 }
 
 void CompressBlock(const float4 blkIn[BLOCK_SIZE], uchar outBest[PHYSICAL_BLOCK_BYTES], float* errBest)
@@ -1351,6 +1418,13 @@ void CompressBlock(const float4 blkIn[BLOCK_SIZE], uchar outBest[PHYSICAL_BLOCK_
 
     *errBest = CompressBlock1Plane(blkIn, &PREDEF_PARTITION_INFO_1PART, outTemp);
     CopyPhysicalBlk(outTemp, outBest);
+
+    float4 constColor;
+    float constErr = EvalConstantBlock(blkIn, &constColor);
+    if (constErr < *errBest) {
+        *errBest = constErr;
+        WriteConstantBlock(constColor, outBest);
+    }
 
 #if (ENABLE_2PART)
     do {
@@ -1432,7 +1506,7 @@ __kernel void AstcCl6x6(read_only image2d_t inputImage, __global uint4* astcArr,
 
     CompressBlock(texels, best, &bestErr);
 
-    astcArr[blkIdx] = *(uint4*)(best);
+    vstore4(vload4(0, (const uint*)best), 0, (__global uint*)(astcArr + blkIdx));
     errs[blkIdx] = (bestErr < 1.0e9f) ? (uint)bestErr : 0u;
 }
 

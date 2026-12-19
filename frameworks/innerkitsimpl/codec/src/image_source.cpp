@@ -661,70 +661,40 @@ bool ImageSource::IsPurgeableRequested(const DecodeOptions &opts) const
         (opts.purgeableMode == PurgeableMode::NONE && ImageSystemProperties::GetPurgeablePixelMapEnabled()));
 }
 
-bool ImageSource::ShouldMakePurgeable(const DecodeOptions &opts, PixelMap &pixelMap, bool isPartialOutput) const
+bool ImageSource::ShouldMakePurgeable(const DecodeOptions &opts, PixelMap &pixelMap, bool isPartialOutput,
+    uint32_t index) const
 {
     AllocatorType allocatorType = pixelMap.GetAllocatorType();
     size_t sourceSize = sourceStreamPtr_ == nullptr ? 0 : sourceStreamPtr_->GetStreamSize();
-    return IsPurgeableRequested(opts) && opts.reusePixelmap == nullptr &&
-        !isIncrementalSource_ && !isPartialOutput && !pixelMap.IsPurgeable() &&
+    return IsPurgeableRequested(opts) && index == 0 && sourceInfo_.encodedFormat != IMAGE_GIF_FORMAT &&
+        opts.reusePixelmap == nullptr && !isIncrementalSource_ && !isPartialOutput && !pixelMap.IsPurgeable() &&
         (allocatorType == AllocatorType::SHARE_MEM_ALLOC || allocatorType == AllocatorType::DMA_ALLOC) &&
         sourceSize > 0 && sourceSize <= UINT32_MAX;
 }
 
-std::unique_ptr<ImageSource> ImageSource::CreateBackupImageSource()
+std::unique_ptr<ImageSource> ImageSource::CreatePurgeableRebuildSource(std::unique_ptr<SourceStream> &&stream,
+    const SourceOptions &opts, MemoryUsagePreference preference)
 {
-    if (sourceStreamPtr_ == nullptr) {
+    if (stream == nullptr) {
         return nullptr;
     }
-    size_t sourceSize = sourceStreamPtr_->GetStreamSize();
-    if (sourceSize == 0 || sourceSize > UINT32_MAX) {
-        IMAGE_LOGE("CreateBackupImageSource failed: source is not replayable");
-        return nullptr;
-    }
-
-    uint8_t *sourceData = sourceStreamPtr_->GetDataPtr();
-    std::unique_ptr<uint8_t[]> sourceCopy;
-    if (sourceData == nullptr) {
-        sourceCopy = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[sourceSize]);
-        if (sourceCopy == nullptr) {
-            IMAGE_LOGE("CreateBackupImageSource failed to allocate source snapshot");
-            return nullptr;
-        }
-        uint32_t savedPosition = sourceStreamPtr_->Tell();
-        if (savedPosition > sourceSize) {
-            IMAGE_LOGE("CreateBackupImageSource failed: invalid source stream position");
-            return nullptr;
-        }
-        if (!sourceStreamPtr_->Seek(0)) {
-            IMAGE_LOGE("CreateBackupImageSource failed to seek to stream start");
-            return nullptr;
-        }
-        uint32_t readSize = 0;
-        bool readResult = sourceStreamPtr_->Read(static_cast<uint32_t>(sourceSize), sourceCopy.get(),
-            static_cast<uint32_t>(sourceSize), readSize);
-        bool restoreResult = sourceStreamPtr_->Seek(savedPosition);
-        if (!readResult || readSize != sourceSize || !restoreResult) {
-            IMAGE_LOGE("CreateBackupImageSource failed to copy source stream");
-            return nullptr;
-        }
-        sourceData = sourceCopy.get();
-    }
-
     uint32_t errorCode = SUCCESS;
-    auto backup = CreateImageSource(sourceData, static_cast<uint32_t>(sourceSize), sourceOptions_, errorCode, false);
-    if (backup == nullptr || errorCode != SUCCESS) {
-        IMAGE_LOGE("CreateBackupImageSource failed: %{public}u", errorCode);
+    auto rebuildSource = DoImageSourceCreate(
+        [&stream]() -> std::unique_ptr<SourceStream> { return std::move(stream); },
+        opts, errorCode, "CreatePurgeableRebuildSource");
+    if (rebuildSource == nullptr || errorCode != SUCCESS) {
+        IMAGE_LOGE("CreatePurgeableRebuildSource failed: %{public}u", errorCode);
         return nullptr;
     }
-    backup->isPurgeableBackup_ = true;
-    backup->SetMemoryUsagePreference(preference_);
-    return backup;
+    rebuildSource->isPurgeableBackup_ = true;
+    rebuildSource->SetMemoryUsagePreference(preference);
+    return rebuildSource;
 }
 
 bool ImageSource::TryMakePurgeable(uint32_t index, const DecodeOptions &opts, std::unique_ptr<PixelMap> &pixelMap,
     bool isPartialOutput)
 {
-    if (pixelMap == nullptr || !ShouldMakePurgeable(opts, *pixelMap, isPartialOutput)) {
+    if (pixelMap == nullptr || !ShouldMakePurgeable(opts, *pixelMap, isPartialOutput, index)) {
         return false;
     }
 
@@ -735,22 +705,16 @@ bool ImageSource::TryMakePurgeable(uint32_t index, const DecodeOptions &opts, st
         return false;
     }
 
-    const size_t sourceSize = GetSourceSize();
-    // Reject before copying the encoded source; exactly half the pixel allocation is allowed.
-    if (sourceSize > allocationSize / 2) {
-        IMAGE_LOGD("Skip purgeable: source size %{public}zu exceeds half of pixel allocation %{public}u",
-            sourceSize, allocationSize);
+    auto backing = PurgeableSourceBacking::Acquire(*sourceStreamPtr_, allocationSize, MAX_SOURCE_SIZE);
+    if (backing == nullptr) {
         return false;
     }
-
-    auto backup = CreateBackupImageSource();
-    if (backup == nullptr) {
-        return false;
-    }
-    const size_t rebuildBytes = backup->GetSourceSize();
+    const size_t rebuildBytes = backing->GetResidentHeapBytes();
+    const char *memoryNameSuffix = backing->GetMemoryNameSuffix();
 
     auto rebuildState = std::make_shared<PixelMapRebuildState>();
-    rebuildState->current = std::make_unique<DecodeRebuilder>(std::move(backup), index, opts);
+    rebuildState->current = std::make_unique<DecodeRebuilder>(std::move(backing), sourceOptions_, preference_,
+        index, opts);
     auto builder = std::make_unique<PurgeablePixelMapBuilder>(rebuildState, *pixelMap);
 
     std::shared_ptr<PurgeableMem::PurgeableMemBase> purgeableMemory;
@@ -803,7 +767,7 @@ bool ImageSource::TryMakePurgeable(uint32_t index, const DecodeOptions &opts, st
 
     pixelMap->SetPurgeableMemPtr(std::move(purgeableMemory), std::move(rebuildState));
     (void)pixelMap->SetMemoryName(GetPixelMapName(pixelMap.get()) + "-rebuildBytes-" +
-        std::to_string(rebuildBytes));
+        std::to_string(rebuildBytes) + memoryNameSuffix);
     if (ImageSystemProperties::GetPurgeablePixelMapEnabled()) {
         auto purgeablePtr = pixelMap->GetPurgeableMemPtr();
         if (purgeablePtr != nullptr) {
