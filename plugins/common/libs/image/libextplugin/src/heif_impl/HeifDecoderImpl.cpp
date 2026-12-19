@@ -1928,10 +1928,8 @@ void HeifDecoderImpl::GetStaticAllocSize(uint32_t &width, uint32_t &height)
     height = std::max(height, animationImageInfo_.mHeight);
 }
 
-bool HeifDecoderImpl::AllocateBufferSize(HevcSoftDecodeParam &param, bool isStatic)
+bool HeifDecoderImpl::CheckTotalBufferSize(bool isStatic)
 {
-    bool missingStaticPrimaryImage = isStatic && !primaryImage_;
-    CHECK_ERROR_RETURN_RET(missingStaticPrimaryImage, false);
     bool paramsSizeOverflow = !params_.empty() &&
         ImageUtils::CheckMulOverflow<uint64_t>(dstBufferSize_, params_.size());
     CHECK_ERROR_RETURN_RET_LOG(paramsSizeOverflow, false,
@@ -1949,27 +1947,30 @@ bool HeifDecoderImpl::AllocateBufferSize(HevcSoftDecodeParam &param, bool isStat
     CHECK_ERROR_RETURN_RET_LOG(isStatic && curBufferSize > static_cast<uint64_t>(INT32_MAX), false,
         "%{public}s heif static image buffer size too large: %{public}llu", __func__,
         static_cast<unsigned long long>(curBufferSize));
-#if defined(CROSS_PLATFORM)
-    IMAGE_LOGE("Unsupport dma mem alloc");
-    return false;
-#else
-    uint32_t allocWidth = dstWidth_;
-    uint32_t allocHeight = dstHeight_;
-    if (isStatic) {
-        GetStaticAllocSize(allocWidth, allocHeight);
-        // The dimensions are derived from the file, so validate them before they are narrowed to the
-        // width/height of BufferRequestConfig and before DMA memory is requested: never request a
-        // zero sized buffer and never exceed the limit the static path already enforces on bytes.
-        bool invalidAllocSize = allocWidth == 0 || allocHeight == 0 ||
-            allocWidth > static_cast<uint32_t>(INT32_MAX) || allocHeight > static_cast<uint32_t>(INT32_MAX);
-        CHECK_ERROR_RETURN_RET_LOG(invalidAllocSize, false, "%{public}s invalid static alloc size", __func__);
-        // RGBA8888 is the largest pixel format requested here, so 4 bytes per pixel is an upper
-        // bound and the product cannot overflow uint64_t once both dimensions fit int32_t.
-        uint64_t allocByteCount = static_cast<uint64_t>(allocWidth) * allocHeight * 4;
-        CHECK_ERROR_RETURN_RET_LOG(allocByteCount > static_cast<uint64_t>(INT32_MAX), false,
-            "%{public}s heif static alloc size too large: %{public}llu", __func__,
-            static_cast<unsigned long long>(allocByteCount));
-    }
+    return true;
+}
+
+bool HeifDecoderImpl::GetCheckedStaticAllocSize(uint32_t &width, uint32_t &height)
+{
+    GetStaticAllocSize(width, height);
+    // The dimensions are derived from the file, so validate them before they are narrowed to the
+    // width/height of BufferRequestConfig and before DMA memory is requested: never request a
+    // zero sized buffer and never exceed the limit the static path already enforces on bytes.
+    bool invalidAllocSize = width == 0 || height == 0 ||
+        width > static_cast<uint32_t>(INT32_MAX) || height > static_cast<uint32_t>(INT32_MAX);
+    CHECK_ERROR_RETURN_RET_LOG(invalidAllocSize, false, "%{public}s invalid static alloc size", __func__);
+    // RGBA8888 is the largest pixel format requested here, so 4 bytes per pixel is an upper
+    // bound and the product cannot overflow uint64_t once both dimensions fit int32_t.
+    uint64_t allocByteCount = static_cast<uint64_t>(width) * height * 4;
+    CHECK_ERROR_RETURN_RET_LOG(allocByteCount > static_cast<uint64_t>(INT32_MAX), false,
+        "%{public}s heif static alloc size too large: %{public}llu", __func__,
+        static_cast<unsigned long long>(allocByteCount));
+    return true;
+}
+
+#if !defined(CROSS_PLATFORM)
+bool HeifDecoderImpl::AllocSurfaceBuffer(HevcSoftDecodeParam &param, uint32_t allocWidth, uint32_t allocHeight)
+{
     BufferRequestConfig requestConfig = {
         .width = allocWidth,
         .height = allocHeight,
@@ -1993,6 +1994,26 @@ bool HeifDecoderImpl::AllocateBufferSize(HevcSoftDecodeParam &param, bool isStat
     param.hwBuffer = nativeBuffer;
     param.dstStride = static_cast<uint64_t>(sb->GetStride());
     return true;
+}
+#endif
+
+bool HeifDecoderImpl::AllocateBufferSize(HevcSoftDecodeParam &param, bool isStatic)
+{
+    bool missingStaticPrimaryImage = isStatic && !primaryImage_;
+    CHECK_ERROR_RETURN_RET(missingStaticPrimaryImage, false);
+    bool totalBufferSizeValid = CheckTotalBufferSize(isStatic);
+    CHECK_ERROR_RETURN_RET(!totalBufferSizeValid, false);
+#if defined(CROSS_PLATFORM)
+    IMAGE_LOGE("Unsupport dma mem alloc");
+    return false;
+#else
+    uint32_t allocWidth = dstWidth_;
+    uint32_t allocHeight = dstHeight_;
+    if (isStatic) {
+        bool allocSizeValid = GetCheckedStaticAllocSize(allocWidth, allocHeight);
+        CHECK_ERROR_RETURN_RET(!allocSizeValid, false);
+    }
+    return AllocSurfaceBuffer(param, allocWidth, allocHeight);
 #endif
 }
 

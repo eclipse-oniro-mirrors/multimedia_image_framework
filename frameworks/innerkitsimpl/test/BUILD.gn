@@ -1328,6 +1328,7 @@ ohos_unittest("heif_parser_test") {
 
   sources = [
     "${image_subsystem}/frameworks/innerkitsimpl/test/unittest/heif_parser_box_test.cpp",
+    "${image_subsystem}/frameworks/innerkitsimpl/test/unittest/heif_parser_size_test.cpp",
     "${image_subsystem}/frameworks/innerkitsimpl/test/unittest/heif_parser_test.cpp",
   ]
 
