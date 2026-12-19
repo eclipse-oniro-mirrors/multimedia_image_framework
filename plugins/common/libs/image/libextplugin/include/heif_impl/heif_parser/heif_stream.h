@@ -16,6 +16,8 @@
 #ifndef PLUGINS_COMMON_LIBS_IMAGE_LIBEXTPLUGIN_INCLUDE_HEIF_PARSER_HEIF_STREAM_H
 #define PLUGINS_COMMON_LIBS_IMAGE_LIBEXTPLUGIN_INCLUDE_HEIF_PARSER_HEIF_STREAM_H
 
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -104,7 +106,9 @@ public:
 
     std::shared_ptr<HeifInputStream> GetStream() { return inputStream_; }
 
-    [[nodiscard]] size_t GetRemainSize() const { return end_ - inputStream_->Tell(); }
+    // Defined in heif_stream.cpp: the bounds checks use the CHECK_ERROR_RETURN_RET guards of
+    // image_log.h, which must not be pulled into this widely included header.
+    [[nodiscard]] size_t GetRemainSize() const;
 
 private:
     std::shared_ptr<HeifInputStream> inputStream_;

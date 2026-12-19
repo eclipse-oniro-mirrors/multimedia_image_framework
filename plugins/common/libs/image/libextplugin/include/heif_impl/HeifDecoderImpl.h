@@ -19,6 +19,8 @@
 #include "HeifDecoder.h"
 
 #ifdef HEIF_HW_DECODE_ENABLE
+#include <set>
+
 #include "heif_parser.h"
 #include "hevc_sw_decode_param.h"
 #include "image_type.h"
@@ -207,7 +209,7 @@ private:
 
     void SetHardwareDecodeErrMsg(const uint32_t width, const uint32_t height);
 
-    bool CreateHeifsSwDecoder(HevcSoftDecodeParam &refParam);
+    bool CreateHeifsSwDecoder(HevcSoftDecodeParam &refParam, HeifsSoftwareCreateDecoderFunc createDecoderFunc);
 
     void DeleteHeifsSwDecoder();
 
@@ -288,6 +290,8 @@ private:
     uint32_t dstHeight_ = 0;
     uint64_t dstBufferSize_ = 0;
     uint64_t dstPrimaryImageBufferSize_ = 0;
+    // Item ids of the iden chain currently being walked, used to reject a cyclic iden reference.
+    std::set<heif_item_id> activeIdenIds_;
 };
 } // namespace ImagePlugin
 } // namespace OHOS

@@ -402,12 +402,12 @@ void ImageCreatorImpl::OffImageRelease(::taihe::optional_view<::taihe::callback<
 
 ImageCreator CreateImageCreator(Size const& size, ImageFormat format, int32_t capacity)
 {
-    // The kit layer is the trust boundary for the native creator: zero/negative dimensions and a
+    // The kit layer is the trust boundary for the native creator: negative dimensions and a
     // negative capacity would otherwise be forwarded as-is and wrap when converted to unsigned
-    // (SetQueueSize) or drive absurd graphics allocations. The media layer does no validation, and it
-    // does not document an upper bound either, so only the non-positive values are rejected here.
-    bool invalidSize = size.width <= 0 || size.height <= 0;
-    bool invalidCapacity = capacity <= 0;
+    // (SetQueueSize); zero is allowed and forwarded unchanged. The media layer does no validation,
+    // and it does not document an upper bound either, so only negative values are rejected here.
+    bool invalidSize = size.width < 0 || size.height < 0;
+    bool invalidCapacity = capacity < 0;
     if (invalidSize || invalidCapacity) {
         IMAGE_LOGE("%{public}s invalid size %{public}d-%{public}d or capacity %{public}d", __func__,
             size.width, size.height, capacity);

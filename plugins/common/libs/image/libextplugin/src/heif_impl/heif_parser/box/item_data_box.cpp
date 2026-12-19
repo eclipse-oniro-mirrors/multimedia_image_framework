@@ -192,6 +192,12 @@ heif_error HeifIlocBox::ReadData(const Item &item, const std::shared_ptr<HeifInp
             }
 
             size_t oldSize = dest->size();
+            // dest may already hold data from a previous extent, validate the resulting size before
+            // allocating instead of relying on the per-item total only.
+            CHECK_ERROR_RETURN_RET_LOG(HasOverflowed64(oldSize, extent.length) ||
+                oldSize + extent.length > MAX_HEIF_IMAGE_GRID_SIZE, heif_error_grid_too_large,
+                "%{public}s extent append overflow or exceed, old=%{public}zu, len=%{public}llu", __func__,
+                oldSize, static_cast<unsigned long long>(extent.length));
             dest->resize(static_cast<size_t>(oldSize + extent.length));
             ret = stream->Read(reinterpret_cast<char*>(dest->data()) + oldSize, static_cast<size_t>(extent.length));
             CHECK_ERROR_RETURN_RET(!ret, heif_error_eof);

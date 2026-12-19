@@ -331,6 +331,9 @@ void HeifHvccBox::ProfileTierLevel(std::vector<uint8_t> &nalUnits, uint32_t prof
 
 bool HeifHvccBox::ParseNalUnitAnalysisSps(std::vector<uint8_t> &nalUnits)
 {
+    // The same hvcC box instance can be parsed more than once (several items share one property
+    // index), so the bit position must be rewound together with the bit length.
+    pos_ = 0;
     boxBitLength_ = nalUnits.size() * BIT_DEPTH_DIFF;
     spsConfig_.forbiddenZeroBit = GetWord(nalUnits, READ_BIT_NUM_FLAG);
     spsConfig_.nalUnitType = GetWord(nalUnits, NALU_TYPE_ID_SIZE);
@@ -471,14 +474,16 @@ void HeifHvccBox::ParseInterRefPicSet(std::vector<uint8_t> &nalUnits, bool hasDe
 }
 
 // H.265 non-predicted st_ref_pic_set(): explicit negative/positive picture lists.
-void HeifHvccBox::ParseNonInterRefPicSet(std::vector<uint8_t> &nalUnits, RefPicSet &rps)
+// Returns false when the declared picture counts exceed the DPB limit: the following
+// delta_poc_s0/s1 arrays are then absent from the bitstream, so the caller must stop parsing instead
+// of continuing with a desynchronized bit position.
+bool HeifHvccBox::ParseNonInterRefPicSet(std::vector<uint8_t> &nalUnits, RefPicSet &rps)
 {
     rps.numNegativePics = GetGolombCode(nalUnits);
     rps.numPositivePics = GetGolombCode(nalUnits);
-    if (rps.numNegativePics > HEIF_MAX_IMAGE_DPB_SIZE || rps.numPositivePics > HEIF_MAX_IMAGE_DPB_SIZE) {
-        IMAGE_LOGE("HeifParser:: RPS pics-Buffering more than max");
-        return;
-    }
+    CHECK_ERROR_RETURN_RET_LOG(rps.numNegativePics > HEIF_MAX_IMAGE_DPB_SIZE ||
+        rps.numPositivePics > HEIF_MAX_IMAGE_DPB_SIZE, false,
+        "HeifParser:: RPS pics-Buffering more than max");
     rps.deltaPocS0Minus1.resize(rps.numNegativePics);
     rps.usedBycurrPicS0Flag.resize(rps.numNegativePics);
     for (uint32_t i = 0; i < rps.numNegativePics; i++) {
@@ -491,17 +496,18 @@ void HeifHvccBox::ParseNonInterRefPicSet(std::vector<uint8_t> &nalUnits, RefPicS
         rps.deltaPocS1Minus1[i] = GetGolombCode(nalUnits);
         rps.usedBycurrPicS1Flag[i] = GetWord(nalUnits, READ_BIT_NUM_FLAG);
     }
+    return true;
 }
 
-void HeifHvccBox::ParseStRefPicSet(std::vector<uint8_t> &nalUnits, uint32_t stRpsIdx, uint32_t numShortTermRefPicSets)
+bool HeifHvccBox::ParseStRefPicSet(std::vector<uint8_t> &nalUnits, uint32_t stRpsIdx, uint32_t numShortTermRefPicSets)
 {
     RefPicSet rps;
     rps.interRefPicSetPredictionFlag = (stRpsIdx != 0) ? GetWord(nalUnits, READ_BIT_NUM_FLAG) : 0;
     if (rps.interRefPicSetPredictionFlag) {
         ParseInterRefPicSet(nalUnits, stRpsIdx == numShortTermRefPicSets, rps);
-    } else {
-        ParseNonInterRefPicSet(nalUnits, rps);
+        return true;
     }
+    return ParseNonInterRefPicSet(nalUnits, rps);
 }
 
 bool HeifHvccBox::ParseSpsSyntaxScalingList(std::vector<uint8_t> &nalUnits)
@@ -526,7 +532,9 @@ bool HeifHvccBox::ParseSpsSyntaxScalingList(std::vector<uint8_t> &nalUnits)
     spsConfig_.numShortTermRefPicSets = GetGolombCode(nalUnits);
     IMAGE_LOGD("HeifParser:: SPS numShortTermRefPicSets : %{public}d", spsConfig_.numShortTermRefPicSets);
     for (uint32_t i = 0; i <= MAX_NUM_SHORT_TERM_REF_PIC_SETS && i < spsConfig_.numShortTermRefPicSets; i++) {
-        ParseStRefPicSet(nalUnits, i, spsConfig_.numShortTermRefPicSets);
+        // A failed RPS means the bit position is no longer trustworthy, stop instead of parsing the
+        // remaining SPS fields from an arbitrary offset.
+        CHECK_ERROR_RETURN_RET(!ParseStRefPicSet(nalUnits, i, spsConfig_.numShortTermRefPicSets), false);
     }
     spsConfig_.longTermRefPicsPresentFlag = GetWord(nalUnits, READ_BIT_NUM_FLAG);
     if (spsConfig_.longTermRefPicsPresentFlag == READ_BIT_NUM_FLAG) {

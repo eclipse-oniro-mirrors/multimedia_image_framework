@@ -37,6 +37,13 @@ namespace {
     const uint32_t MAX_STSC_ENTRYCOUNT = 1024 * 1024;
     const uint32_t MAX_STCO_ENTRYCOUNT = 1024 * 1024;
     const uint32_t MAX_STSS_ENTRYCOUNT = 1024 * 1024;
+    // Fixed on-disk size of one sample table entry, used to cross-check the declared entry count
+    // against the bytes that are actually left in the box.
+    const uint64_t STTS_ENTRY_SIZE = 8;
+    const uint64_t STSC_ENTRY_SIZE = 12;
+    const uint64_t STCO_ENTRY_SIZE = 4;
+    const uint64_t STSZ_ENTRY_SIZE = 4;
+    const uint64_t STSS_ENTRY_SIZE = 4;
     static constexpr uint32_t RESERVED1_SIZE = 6;
     static constexpr uint32_t RESERVED2_SIZE = 2;
     static constexpr uint32_t RESERVED3_SIZE = 4;
@@ -413,7 +420,11 @@ heif_error HeifSttsBox::ParseContent(HeifStreamReader &reader)
     if (entryCount_ > MAX_STTS_ENTRYCOUNT) {
         return heif_error_invalid_stts;
     }
-    for (uint32_t i = 0; i < entryCount_; i++) {
+    // The declared entry count must be covered by the bytes left in the box, otherwise a truncated
+    // box would spin the whole loop and allocate the full table before the error is noticed.
+    CHECK_ERROR_RETURN_RET(static_cast<uint64_t>(entryCount_) * STTS_ENTRY_SIZE > reader.GetRemainSize(),
+        heif_error_invalid_stts);
+    for (uint32_t i = 0; i < entryCount_ && !reader.HasError() && !reader.IsAtEnd(); i++) {
         TimeToSampleEntry entry;
         entry.sampleCount = reader.Read32();
         entry.sampleDelta = reader.Read32();
@@ -437,10 +448,12 @@ heif_error HeifSttsBox::Write(HeifStreamWriter &writer) const
 heif_error HeifSttsBox::GetSampleDelta(uint32_t index, uint32_t &value) const
 {
     CHECK_ERROR_RETURN_RET(entries_.empty(), heif_error_invalid_stts);
-    uint32_t preCount = 0;
+    // sampleCount comes from the file and may sum up beyond uint32_t, accumulate in 64 bit so the
+    // index comparison cannot be fooled by a wrap-around.
+    uint64_t preCount = 0;
     for (const auto &entry : entries_) {
         preCount += entry.sampleCount;
-        if (index < preCount) {
+        if (static_cast<uint64_t>(index) < preCount) {
             value = entry.sampleDelta;
             return heif_error_ok;
         }
@@ -455,7 +468,9 @@ heif_error HeifStscBox::ParseContent(HeifStreamReader &reader)
     if (entryCount_ > MAX_STSC_ENTRYCOUNT) {
         return heif_error_invalid_stsc;
     }
-    for (uint32_t i = 0; i < entryCount_; i++) {
+    CHECK_ERROR_RETURN_RET(static_cast<uint64_t>(entryCount_) * STSC_ENTRY_SIZE > reader.GetRemainSize(),
+        heif_error_invalid_stsc);
+    for (uint32_t i = 0; i < entryCount_ && !reader.HasError() && !reader.IsAtEnd(); i++) {
         SampleToChunkEntry entry;
         entry.firstChunk = reader.Read32();
         entry.samplesPerChunk = reader.Read32();
@@ -485,7 +500,9 @@ heif_error HeifStcoBox::ParseContent(HeifStreamReader &reader)
     if (entryCount_ > MAX_STCO_ENTRYCOUNT) {
         return heif_error_invalid_stco;
     }
-    for (uint32_t i = 0; i < entryCount_; i++) {
+    CHECK_ERROR_RETURN_RET(static_cast<uint64_t>(entryCount_) * STCO_ENTRY_SIZE > reader.GetRemainSize(),
+        heif_error_invalid_stco);
+    for (uint32_t i = 0; i < entryCount_ && !reader.HasError() && !reader.IsAtEnd(); i++) {
         chunkOffsets_.push_back(reader.Read32());
     }
     return reader.GetError();
@@ -518,7 +535,9 @@ heif_error HeifStszBox::ParseContent(HeifStreamReader &reader)
     sampleCount_ = reader.Read32();
     CHECK_ERROR_RETURN_RET(sampleCount_ > MAX_STSZ_ENTRYCOUNT, heif_error_invalid_stsz);
     if (sampleSize_ == 0) {
-        for (uint32_t i = 0; i < sampleCount_; i++) {
+        CHECK_ERROR_RETURN_RET(static_cast<uint64_t>(sampleCount_) * STSZ_ENTRY_SIZE > reader.GetRemainSize(),
+            heif_error_invalid_stsz);
+        for (uint32_t i = 0; i < sampleCount_ && !reader.HasError() && !reader.IsAtEnd(); i++) {
             entrySizes_.push_back(reader.Read32());
         }
     }
@@ -532,6 +551,12 @@ uint32_t HeifStszBox::GetSampleCount()
 
 heif_error HeifStszBox::GetSampleSize(uint32_t sampleIndex, uint32_t &sampleSize)
 {
+    CHECK_ERROR_RETURN_RET(sampleIndex >= sampleCount_, heif_error_invalid_index);
+    // A non-zero sample_size means every sample has the same length and the file carries no table.
+    if (sampleSize_ != 0) {
+        sampleSize = sampleSize_;
+        return heif_error_ok;
+    }
     if (sampleIndex >= entrySizes_.size()) {
         return heif_error_invalid_index;
     }
@@ -585,7 +610,9 @@ heif_error HeifStssBox::ParseContent(HeifStreamReader &reader)
     if (entryCount_ > MAX_STSS_ENTRYCOUNT) {
         return heif_error_invalid_stss;
     }
-    for (uint32_t i = 0; i < entryCount_; i++) {
+    CHECK_ERROR_RETURN_RET(static_cast<uint64_t>(entryCount_) * STSS_ENTRY_SIZE > reader.GetRemainSize(),
+        heif_error_invalid_stss);
+    for (uint32_t i = 0; i < entryCount_ && !reader.HasError() && !reader.IsAtEnd(); i++) {
         sampleNumbers_.push_back(reader.Read32());
     }
     return reader.GetError();
