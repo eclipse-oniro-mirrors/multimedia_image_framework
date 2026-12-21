@@ -232,6 +232,38 @@ HWTEST_F(HeifDecoderImplTest, HwSetColorSpaceDataTest001, TestSize.Level3) {
     EXPECT_EQ(ret, GSERROR_NO_BUFFER);
     GTEST_LOG_(INFO) << "HeifDecoderImplTest: HwSetColorSpaceDataTest001 end";
 }
+/**
+ * @tc.name: GetStaticAllocSizeTest001
+ * @tc.desc: Verify the static frame buffer covers both the primary item size and the canvas size.
+ * @tc.type: FUNC
+ */
+HWTEST_F(HeifDecoderImplTest, GetStaticAllocSizeTest001, TestSize.Level3) {
+    GTEST_LOG_(INFO) << "HeifDecoderImplTest: GetStaticAllocSizeTest001 start";
+    std::shared_ptr<HeifDecoderImpl> heifDecoderImpl = std::make_shared<HeifDecoderImpl>();
+    uint32_t width = 1;
+    uint32_t height = 1;
+    heifDecoderImpl->primaryImage_ = nullptr;
+    heifDecoderImpl->GetStaticAllocSize(width, height);
+    EXPECT_EQ(width, 0);
+    EXPECT_EQ(height, 0);
+
+    heif_item_id itemId = 0;
+    heifDecoderImpl->primaryImage_ = std::make_shared<HeifImage>(itemId);
+    heifDecoderImpl->primaryImage_->SetOriginalSize(64, 64);
+    heifDecoderImpl->animationImageInfo_.mWidth = 1280;
+    heifDecoderImpl->animationImageInfo_.mHeight = 720;
+    heifDecoderImpl->GetStaticAllocSize(width, height);
+    EXPECT_EQ(width, 1280);
+    EXPECT_EQ(height, 720);
+
+    // Only enlarge: a canvas narrower than the primary item must not shrink the allocated width.
+    heifDecoderImpl->animationImageInfo_.mWidth = 32;
+    heifDecoderImpl->animationImageInfo_.mHeight = 4096;
+    heifDecoderImpl->GetStaticAllocSize(width, height);
+    EXPECT_EQ(width, 64);
+    EXPECT_EQ(height, 4096);
+    GTEST_LOG_(INFO) << "HeifDecoderImplTest: GetStaticAllocSizeTest001 end";
+}
 } // namespace ImagePlugin
 } // namespace OHOS
 #endif

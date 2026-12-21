@@ -116,6 +116,10 @@ public:
 
     bool ParserHvccColorRangeFlag(const std::vector<HvccNalArray> &nalArrays);
 
+    // Parses every SPS NAL carried by the box and appends the parsed configs to outConfigs.
+    // Returns true when at least one SPS NAL was parsed. GetSpsConfig() is left unchanged.
+    bool ParseAllSpsConfigs(std::vector<HvccSpsConfig> &outConfigs);
+
     std::vector<HvccNalArray> GetNalArrays() const { return nalArrays_; };
 
     std::vector<uint8_t> GetNaluData(const std::vector<HvccNalArray>& nalArrays, uint8_t naluId);

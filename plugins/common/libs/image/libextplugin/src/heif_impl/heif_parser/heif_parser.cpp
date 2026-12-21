@@ -111,16 +111,40 @@ static bool CalcSpsImageSize(const HvccSpsConfig &spsConfig, uint32_t &width, ui
     return true;
 }
 
-static void UpdateImageSizeFromSps(const std::shared_ptr<HeifImage> &image, const HvccSpsConfig &spsConfig)
+// The software decoder receives every NAL of the hvcC box and may activate any of the SPS NALs it
+// carries, so the destination buffer must cover the largest one instead of the first one only.
+static bool CalcMaxSpsImageSize(const std::shared_ptr<HeifHvccBox> &hvcc, uint32_t &width, uint32_t &height)
 {
-    uint32_t spsWidth = 0;
-    uint32_t spsHeight = 0;
-    bool needSpsSize = CalcSpsImageSize(spsConfig, spsWidth, spsHeight) &&
-        (spsWidth > image->GetOriginalWidth() || spsHeight > image->GetOriginalHeight());
+    width = 0;
+    height = 0;
+    CHECK_ERROR_RETURN_RET(!hvcc, false);
+    std::vector<HvccSpsConfig> spsConfigs;
+    CHECK_ERROR_RETURN_RET(!hvcc->ParseAllSpsConfigs(spsConfigs), false);
+    bool found = false;
+    for (const auto &spsConfig : spsConfigs) {
+        uint32_t spsWidth = 0;
+        uint32_t spsHeight = 0;
+        if (!CalcSpsImageSize(spsConfig, spsWidth, spsHeight)) {
+            continue;
+        }
+        width = found ? std::max(width, spsWidth) : spsWidth;
+        height = found ? std::max(height, spsHeight) : spsHeight;
+        found = true;
+    }
+    return found;
+}
+
+static void UpdateImageSizeFromSps(const std::shared_ptr<HeifImage> &image, uint32_t spsWidth, uint32_t spsHeight)
+{
+    uint32_t width = image->GetOriginalWidth();
+    uint32_t height = image->GetOriginalHeight();
+    bool needSpsSize = spsWidth > width || spsHeight > height;
     CHECK_ERROR_RETURN(!needSpsSize);
     IMAGE_LOGW("ispe size (%{public}u x %{public}u) < sps size (%{public}u x %{public}u), using sps size",
-        image->GetOriginalWidth(), image->GetOriginalHeight(), spsWidth, spsHeight);
-    image->SetOriginalSize(spsWidth, spsHeight);
+        width, height, spsWidth, spsHeight);
+    // Only enlarge: a smaller SPS dimension must never shrink the size declared by ispe, otherwise
+    // the buffer allocated from it gets smaller than the frame the decoder may write.
+    image->SetOriginalSize(std::max(width, spsWidth), std::max(height, spsHeight));
 }
 
 HeifParser::HeifParser() = default;
@@ -678,13 +702,17 @@ void HeifParser::ExtractHvccImageProperties(std::shared_ptr<HeifImage> &image)
 
     auto nalArrays = hvcc->GetNalArrays();
     hvcc->ParserHvccColorRangeFlag(nalArrays);
-    const HvccSpsConfig &spsConfig = hvcc->GetSpsConfig();
+    const HvccSpsConfig spsConfig = hvcc->GetSpsConfig();
     image->SetColorRangeFlag(static_cast<int>(spsConfig.videoRangeFlag));
 
     // The static image decode allocates its buffer from the primary item size. Use the cropped
     // SPS size when ispe declares a smaller size, otherwise the software decoder writes past it.
     if (image->IsPrimaryImage()) {
-        UpdateImageSizeFromSps(image, spsConfig);
+        uint32_t spsWidth = 0;
+        uint32_t spsHeight = 0;
+        if (CalcMaxSpsImageSize(hvcc, spsWidth, spsHeight)) {
+            UpdateImageSizeFromSps(image, spsWidth, spsHeight);
+        }
     }
 }
 
@@ -703,10 +731,13 @@ void HeifParser::ExtractPrimaryIdenImageSize()
     CHECK_ERROR_RETURN(!image || GetItemType(image->GetItemId()) != "hvc1");
     auto hvcc = GetProperty<HeifHvccBox>(image->GetItemId());
     CHECK_ERROR_RETURN(!hvcc);
-    // Properties of every item are already extracted. Reuse the parsed SPS instead of parsing it again.
-    // Both allocation (primary item) and tile geometry (coded item) must cover the decoder output.
-    UpdateImageSizeFromSps(primaryImage_, hvcc->GetSpsConfig());
-    UpdateImageSizeFromSps(image, hvcc->GetSpsConfig());
+    // Both allocation (primary item) and tile geometry (coded item) must cover the decoder output,
+    // which is driven by any of the SPS NALs carried by the hvcC box.
+    uint32_t spsWidth = 0;
+    uint32_t spsHeight = 0;
+    CHECK_ERROR_RETURN(!CalcMaxSpsImageSize(hvcc, spsWidth, spsHeight));
+    UpdateImageSizeFromSps(primaryImage_, spsWidth, spsHeight);
+    UpdateImageSizeFromSps(image, spsWidth, spsHeight);
 }
 
 void HeifParser::ExtractDerivedImageProperties()
@@ -1567,8 +1598,7 @@ heif_error HeifParser::GetHeifsDecoderImageSize(uint32_t &width, uint32_t &heigh
     CHECK_ERROR_RETURN_RET(!stsdBox_, heif_error_no_stsd);
     auto hvcc = std::dynamic_pointer_cast<HeifHvccBox>(stsdBox_->GetHvccBox(0));
     CHECK_ERROR_RETURN_RET(!hvcc, heif_error_no_hvcc);
-    hvcc->ParserHvccColorRangeFlag(hvcc->GetNalArrays());
-    CHECK_ERROR_RETURN_RET(!CalcSpsImageSize(hvcc->GetSpsConfig(), width, height), heif_error_invalid_data);
+    CHECK_ERROR_RETURN_RET(!CalcMaxSpsImageSize(hvcc, width, height), heif_error_invalid_data);
     return heif_error_ok;
 }
 
