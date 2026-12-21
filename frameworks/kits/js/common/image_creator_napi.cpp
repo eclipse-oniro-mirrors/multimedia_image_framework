@@ -39,7 +39,7 @@ using std::make_unique;
 namespace OHOS {
 namespace Media {
 static const std::string CLASS_NAME = "ImageCreator";
-shared_ptr<ImageCreator> ImageCreatorNapi::staticInstance_ = nullptr;
+thread_local shared_ptr<ImageCreator> ImageCreatorNapi::staticInstance_ = nullptr;
 thread_local napi_ref ImageCreatorNapi::sConstructor_ = nullptr;
 
 const int ARGS0 = 0;

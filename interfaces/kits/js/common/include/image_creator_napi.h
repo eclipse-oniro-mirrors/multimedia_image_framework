@@ -82,7 +82,7 @@ private:
     bool isRelease = false;
 
     static thread_local napi_ref sConstructor_;
-    static std::shared_ptr<ImageCreator> staticInstance_;
+    static thread_local std::shared_ptr<ImageCreator> staticInstance_;
 
     napi_env env_ = nullptr;
     std::shared_ptr<ImageCreator> imageCreator_;
