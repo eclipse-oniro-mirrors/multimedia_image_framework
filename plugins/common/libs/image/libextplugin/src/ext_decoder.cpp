@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <new>
 #include <sstream>
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
 #include <sys/ioctl.h>
@@ -543,16 +544,11 @@ ExtDecoder::ExtDecoder() : codec_(nullptr), frameCount_(ZERO)
     dstSubset_.fTop = 0;
 }
 
-ExtDecoder::~ExtDecoder()
-{
-    if (gifCache_ != nullptr) {
-        free(gifCache_);
-        gifCache_ = nullptr;
-    }
-}
+ExtDecoder::~ExtDecoder() = default;
 
 void ExtDecoder::SetSource(InputDataStream &sourceStream)
 {
+    gifCacheIndex_ = SkCodec::kNoFrame;
     stream_ = &sourceStream;
     streamOff_ = sourceStream.Tell();
     if (streamOff_ >= sourceStream.GetStreamSize()) {
@@ -565,6 +561,11 @@ void ExtDecoder::Reset()
     stream_ = nullptr;
     previewStream_.reset();
     codec_ = nullptr;
+    frameCount_ = 0;
+    gifCache_.reset();
+    gifCacheIndex_ = SkCodec::kNoFrame;
+    gifCacheInfo_.reset();
+    gifCacheStride_ = 0;
     dstInfo_.reset();
     dstSubset_ = SkIRect::MakeEmpty();
     info_.reset();
@@ -2928,96 +2929,113 @@ uint32_t ExtDecoder::HandleGifCache(uint8_t* src, uint8_t* dst, uint64_t rowStri
     return SUCCESS;
 }
 
-ExtDecoder::FrameCacheInfo ExtDecoder::InitFrameCacheInfo(const uint64_t rowStride, SkImageInfo info)
+bool ExtDecoder::GetGifDependencies(int index, int required, int& priorFrame, std::vector<int>& dependencies)
 {
-    FrameCacheInfo cacheInfo = {0, 0, 0, 0};
-    int width = info.width();
-    int height = info.height();
-    bool cond = width < 0 || height < 0;
-    CHECK_ERROR_RETURN_RET_LOG(cond, cacheInfo,
-                               "InitFrameCacheInfo failed, width:[%{public}d<0], height:[%{public}d<0]",
-                               width, height);
-    cacheInfo.width = width;
-    cacheInfo.height = height;
-    cacheInfo.rowStride = rowStride;
-    cacheInfo.byteCount = rowStride * static_cast<uint64_t>(cacheInfo.height);
-    return cacheInfo;
-}
-
-bool ExtDecoder::FrameCacheInfoIsEqual(ExtDecoder::FrameCacheInfo& src, ExtDecoder::FrameCacheInfo& dst)
-{
-    bool cond = src.byteCount == 0 || src.rowStride == 0 || src.height == 0 || src.width == 0;
-    CHECK_ERROR_RETURN_RET_LOG(cond, false, "FrameCacheInfoIsEqual, incorrect info");
-    return (src.byteCount == dst.byteCount) && (src.rowStride == dst.rowStride) &&
-        (src.height == dst.height) && (src.width == dst.width);
-}
-
-uint32_t ExtDecoder::GetFramePixels(SkImageInfo& info, uint8_t* buffer, uint64_t rowStride, SkCodec::Options options)
-{
-    bool cond = buffer == nullptr;
-    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_DECODE_ABNORMAL, "get pixels failed, buffer is nullptr");
-    SkCodec::Result ret = codec_->getPixels(info, buffer, rowStride, &options);
-    if (ret == SkCodec::kIncompleteInput || ret == SkCodec::kErrorInInput) {
-        LogIncompleteDecodeInput(ret, stream_);
-        return SUCCESS;
-    } else if (ret == SkCodec::kSuccess) {
-        return SUCCESS;
+    // Follow exactly the same links as SkCodec::handleFrameIndex, without decoding pixels here.
+    while (required != SkCodec::kNoFrame) {
+        CHECK_ERROR_RETURN_RET(required < 0 || required >= index, false);
+        // Any complete, stable canvas in [required, index) can seed this frame.
+        if (priorFrame >= required && priorFrame < index) {
+            return true;
+        }
+        SkCodec::FrameInfo info {};
+        CHECK_ERROR_RETURN_RET(!codec_->getFrameInfo(required, &info), false);
+        CHECK_ERROR_RETURN_RET(info.fDisposalMethod == SkCodecAnimation::DisposalMethod::kRestorePrevious, false);
+        dependencies.push_back(required);
+        index = required;
+        required = info.fRequiredFrame;
     }
-    // Try again
-    ResetCodec();
-    CHECK_ERROR_RETURN_RET_LOG(codec_ == nullptr, ERR_IMAGE_DECODE_FAILED, "codec_ is nullptr");
-    ret = codec_->getPixels(info, buffer, rowStride, &options);
-    LogIncompleteDecodeInput(ret, stream_);
-    cond = (ret != SkCodec::kSuccess && ret != SkCodec::kIncompleteInput && ret != SkCodec::kErrorInInput);
-    CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_DECODE_ABNORMAL,
-                               "Gif decode failed, get pixels failed, ret=%{public}d", ret);
-    return SUCCESS;
+    priorFrame = SkCodec::kNoFrame;
+    return true;
+}
+
+SkCodec::Result ExtDecoder::DecodeGifPixels(int index, uint8_t* buffer, uint64_t rowStride,
+    int priorFrame, const std::vector<int>& dependencies)
+{
+    SkCodec::Options options = dstOptions_;
+    options.fZeroInitialized = SkCodec::kNo_ZeroInitialized;
+    options.fPriorFrame = priorFrame;
+    for (auto it = dependencies.rbegin(); it != dependencies.rend(); ++it) {
+        options.fFrameIndex = *it;
+        SkCodec::Result result = codec_->getPixels(dstInfo_, buffer, rowStride, &options);
+        CHECK_ERROR_RETURN_RET(result != SkCodec::kSuccess, result);
+        options.fPriorFrame = *it;
+    }
+    options.fFrameIndex = index;
+    return codec_->getPixels(dstInfo_, buffer, rowStride, &options);
+}
+
+uint32_t ExtDecoder::DecodeGifFrame(int index, uint8_t* dstBuffer, uint64_t rowStride)
+{
+    const bool cacheMatches = gifCache_ && gifCacheStride_ == rowStride && gifCacheInfo_ == dstInfo_;
+    int priorFrame = cacheMatches ? gifCacheIndex_ : SkCodec::kNoFrame;
+    if (priorFrame == index) {
+        return HandleGifCache(gifCache_.get(), dstBuffer, rowStride, dstInfo_.height());
+    }
+
+    SkCodec::FrameInfo info {};
+    if (!codec_->getFrameInfo(index, &info)) {
+        // Static WebP has no animation metadata. Frame zero is always independent.
+        CHECK_ERROR_RETURN_RET(index != 0, ERR_IMAGE_DECODE_ABNORMAL);
+        info.fRequiredFrame = SkCodec::kNoFrame;
+        info.fDisposalMethod = SkCodecAnimation::DisposalMethod::kKeep;
+    }
+    std::vector<int> dependencies;
+    CHECK_ERROR_RETURN_RET(!GetGifDependencies(index, info.fRequiredFrame, priorFrame, dependencies),
+        ERR_IMAGE_DECODE_ABNORMAL);
+
+    const bool temporary = info.fDisposalMethod == SkCodecAnimation::DisposalMethod::kRestorePrevious;
+    if (!temporary) {
+        gifCacheIndex_ = SkCodec::kNoFrame;
+        if (!cacheMatches) {
+            const uint64_t byteCount = rowStride * static_cast<uint64_t>(dstInfo_.height());
+            CHECK_ERROR_RETURN_RET(byteCount >= MALLOC_LIMIT, ERR_IMAGE_DECODE_ABNORMAL);
+            gifCache_.reset();
+            gifCache_.reset(new (std::nothrow) uint8_t[byteCount]());
+            CHECK_ERROR_RETURN_RET(gifCache_ == nullptr, ERR_IMAGE_DECODE_ABNORMAL);
+            gifCacheInfo_ = dstInfo_;
+            gifCacheStride_ = rowStride;
+        }
+    } else if (priorFrame != SkCodec::kNoFrame) {
+        // A restore-previous frame must leave the stable cache untouched.
+        uint32_t ret = HandleGifCache(gifCache_.get(), dstBuffer, rowStride, dstInfo_.height());
+        CHECK_ERROR_RETURN_RET(ret != SUCCESS, ret);
+    }
+
+    uint8_t* buffer = temporary ? dstBuffer : gifCache_.get();
+    SkCodec::Result result = DecodeGifPixels(index, buffer, rowStride, priorFrame, dependencies);
+    if (result == SkCodec::kIncompleteInput || result == SkCodec::kErrorInInput) {
+        // Preserve partial-image output, but never reuse partial pixels as a prior frame.
+        LogIncompleteDecodeInput(result, stream_);
+    } else if (result != SkCodec::kSuccess) {
+        return ERR_IMAGE_DECODE_FAILED;
+    } else if (!temporary) {
+        gifCacheIndex_ = index;
+    }
+    return temporary ? SUCCESS : HandleGifCache(buffer, dstBuffer, rowStride, dstInfo_.height());
 }
 
 uint32_t ExtDecoder::GifDecode(uint32_t index, DecodeContext &context, const uint64_t rowStride)
 {
-    IMAGE_LOGD("In GifDecoder, frame index %{public}d", index);
-    SkCodec::FrameInfo curInfo {};
-    int signedIndex = static_cast<int>(index);
-    codec_->getFrameInfo(signedIndex, &curInfo);
-    if (signedIndex == 0 || gifCache_ == nullptr) {
-        dstOptions_.fPriorFrame = SkCodec::kNoFrame;
-    } else {
-        int preIndex = signedIndex - 1;
-        SkCodec::FrameInfo preInfo {};
-        codec_->getFrameInfo(preIndex, &preInfo);
-        if (preInfo.fDisposalMethod == SkCodecAnimation::DisposalMethod::kRestorePrevious) {
-            dstOptions_.fPriorFrame = gifCacheIndex_;
-        } else {
-            dstOptions_.fPriorFrame = gifCacheIndex_ == preIndex ? preIndex : SkCodec::kNoFrame;
-        }
+    auto* dstBuffer = static_cast<uint8_t*>(context.pixelsBuffer.buffer);
+    CHECK_ERROR_RETURN_RET(codec_ == nullptr || dstBuffer == nullptr || frameCount_ <= 0 ||
+        index >= static_cast<uint32_t>(frameCount_), ERR_IMAGE_DECODE_ABNORMAL);
+    CHECK_ERROR_RETURN_RET(dstInfo_.isEmpty() || rowStride == 0 || rowStride < dstInfo_.minRowBytes64() ||
+        rowStride > SIZE_MAX / static_cast<uint64_t>(dstInfo_.height()), ERR_IMAGE_DECODE_ABNORMAL);
+
+    uint32_t ret = DecodeGifFrame(static_cast<int>(index), dstBuffer, rowStride);
+    if (ret != ERR_IMAGE_DECODE_FAILED) {
+        return ret;
     }
-    ExtDecoder::FrameCacheInfo dstFrameCacheInfo = InitFrameCacheInfo(rowStride, dstInfo_);
-    uint8_t* dstBuffer = static_cast<uint8_t *>(context.pixelsBuffer.buffer);
-    if (curInfo.fDisposalMethod != SkCodecAnimation::DisposalMethod::kRestorePrevious) {
-        if (gifCache_ == nullptr) {
-            frameCacheInfo_ = InitFrameCacheInfo(rowStride, dstInfo_);
-            uint64_t memorySize = frameCacheInfo_.byteCount;
-            bool cond = memorySize == 0 || memorySize >= MALLOC_LIMIT;
-            CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_DECODE_ABNORMAL,
-                "%{public}s memorySize invalid: %{public}llu", __func__,
-                static_cast<unsigned long long>(memorySize));
-            gifCache_ = static_cast<uint8_t *>(calloc(frameCacheInfo_.byteCount, 1));
-        }
-        bool cond = !FrameCacheInfoIsEqual(frameCacheInfo_, dstFrameCacheInfo);
-        CHECK_ERROR_RETURN_RET_LOG(cond, ERR_IMAGE_DECODE_ABNORMAL, "Frame info is not equal");
-        uint32_t ret = GetFramePixels(dstInfo_, gifCache_, rowStride, dstOptions_);
-        cond = ret != SUCCESS;
-        CHECK_ERROR_RETURN_RET(cond, ret);
-        gifCacheIndex_ = signedIndex;
-        return HandleGifCache(gifCache_, dstBuffer, dstFrameCacheInfo.rowStride, dstFrameCacheInfo.height);
-    }
-    if (gifCache_ != nullptr && FrameCacheInfoIsEqual(frameCacheInfo_, dstFrameCacheInfo)) {
-        HandleGifCache(gifCache_, dstBuffer, dstFrameCacheInfo.rowStride, dstFrameCacheInfo.height);
-    } else {
-        dstOptions_.fPriorFrame = SkCodec::kNoFrame;
-    }
-    return GetFramePixels(dstInfo_, dstBuffer, rowStride, dstOptions_);
+    // A failed in-place decode may have changed the canvas. Rebuild the chain on retry.
+    gifCacheIndex_ = SkCodec::kNoFrame;
+    CHECK_ERROR_RETURN_RET(stream_ == nullptr || !ResetCodec(), ERR_IMAGE_DECODE_FAILED);
+    frameCount_ = codec_->getFrameCount();
+    CHECK_ERROR_RETURN_RET(static_cast<int>(index) >= frameCount_, ERR_IMAGE_DECODE_ABNORMAL);
+    ret = DecodeGifFrame(static_cast<int>(index), dstBuffer, rowStride);
+    CHECK_ERROR_RETURN_RET_LOG(ret == ERR_IMAGE_DECODE_FAILED, ERR_IMAGE_DECODE_ABNORMAL,
+        "Gif frame %{public}u decode failed after retry", index);
+    return ret;
 }
 
 uint32_t ExtDecoder::PromoteIncrementalDecode(uint32_t index, ProgDecodeContext &context)

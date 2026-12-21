@@ -17,7 +17,9 @@
 #define PLUGINS_COMMON_LIBS_IMAGE_LIBEXTPLUGIN_INCLUDE_EXT_DECODER_H
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "abs_image_decoder.h"
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
@@ -93,13 +95,6 @@ public:
     OHOS::Media::Size GetAnimationImageSize() override;
 
 private:
-    typedef struct FrameCacheInfo {
-        int width;
-        int height;
-        uint64_t rowStride;
-        uint64_t byteCount;
-    } FrameCacheInfo;
-
     typedef struct PlaneCopyInfo {
         uint8_t* buffer;
         int32_t stride;
@@ -183,9 +178,10 @@ private:
     uint32_t HandleGifCache(uint8_t* src, uint8_t* dst, uint64_t rowStride, int dstHeight);
     uint32_t ParseGifMetadata();
     uint32_t GetGifHasGlobalColorMapInt(int32_t &value);
-    uint32_t GetFramePixels(SkImageInfo& info, uint8_t* buffer, uint64_t rowStride, SkCodec::Options options);
-    FrameCacheInfo InitFrameCacheInfo(const uint64_t rowStride, SkImageInfo info);
-    bool FrameCacheInfoIsEqual(FrameCacheInfo& src, FrameCacheInfo& dst);
+    bool GetGifDependencies(int index, int required, int& priorFrame, std::vector<int>& dependencies);
+    SkCodec::Result DecodeGifPixels(int index, uint8_t* buffer, uint64_t rowStride,
+        int priorFrame, const std::vector<int>& dependencies);
+    uint32_t DecodeGifFrame(int index, uint8_t* dstBuffer, uint64_t rowStride);
     void UpdateHardWareDecodeInfo(DecodeContext &context, const SkImageInfo& info);
     uint32_t ExtractHeifRegion(const PixelDecodeOptions &opts);
     bool IsHeifValidCrop(OHOS::Media::Rect &crop, SkImageInfo &info, int32_t gridInfoCols, int32_t gridInfoRows);
@@ -261,9 +257,10 @@ private:
     SkCodec::Options dstOptions_;
     SkIRect dstSubset_;
     int32_t frameCount_ = 0;
-    uint8_t *gifCache_ = nullptr;
-    int gifCacheIndex_ = 0;
-    FrameCacheInfo frameCacheInfo_ = {0, 0, 0, 0};
+    std::unique_ptr<uint8_t[]> gifCache_;
+    int gifCacheIndex_ = SkCodec::kNoFrame;
+    SkImageInfo gifCacheInfo_;
+    uint64_t gifCacheStride_ = 0;
     bool gifMetadataParsed_ = false;
     bool gifHasGlobalColorMap_ = false;
     uint32_t heifParseErr_ = 0;
