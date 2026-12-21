@@ -16,6 +16,7 @@
 #include "image_packer_mdk.h"
 
 #include "common_utils.h"
+#include "image_log.h"
 #include "image_packer_mdk_kits.h"
 
 using namespace OHOS::Media;
@@ -42,6 +43,7 @@ ImagePacker_Native* OH_ImagePacker_InitNative(napi_env env, napi_value packer)
     std::unique_ptr<ImagePacker_Native> result = std::make_unique<ImagePacker_Native>();
     result->napi = ImagePackerNapi_Unwrap(env, packer);
     if (result->napi == nullptr) {
+        IMAGE_LOGE("OH_ImagePacker_InitNative: packer is not a valid ImagePackerNapi object.");
         return nullptr;
     }
     result->env = env;
