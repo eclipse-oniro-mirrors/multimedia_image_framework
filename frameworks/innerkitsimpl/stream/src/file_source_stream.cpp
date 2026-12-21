@@ -60,6 +60,7 @@ constexpr uint32_t FUSE_SUPER_MAGIC = 0x65735546;
 constexpr const char *CLOUD_LOCATION_XATTR = "user.cloud.location";
 constexpr char CLOUD_LOCATION_LOCAL = '1';
 constexpr char CLOUD_LOCATION_BOTH = '3';
+constexpr ssize_t CLOUD_ATTR_NUL_TERMINATED_LEN = 2;
 #endif
 const static uint64_t FILE_SOURCE_FDSAN_TAG = LOG_TAG_DOMAIN_ID_IMAGE;
 
@@ -552,12 +553,12 @@ bool FileSourceStream::GetFileBackingInfo(FileBackingInfo &info) const
 static bool HasLocalCopy(int fd, bool hmdfsLocal)
 {
     // CloudDisk returns the location as a single digit, optionally followed by a terminator.
-    char value[2] = {};
+    char value[CLOUD_ATTR_NUL_TERMINATED_LEN] = {};
     const ssize_t len = fgetxattr(fd, CLOUD_LOCATION_XATTR, value, sizeof(value));
     if (len < 0) {
         return hmdfsLocal && errno == ENODATA;
     }
-    if (len != 1 && !(len == 2 && value[1] == '\0')) {
+    if (len != 1 && !(len == CLOUD_ATTR_NUL_TERMINATED_LEN && value[1] == '\0')) {
         return false;
     }
     return value[0] == CLOUD_LOCATION_LOCAL || value[0] == CLOUD_LOCATION_BOTH;
