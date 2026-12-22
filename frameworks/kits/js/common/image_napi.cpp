@@ -880,12 +880,7 @@ static napi_status BuildHdrMetadataValue(napi_env env, napi_value argv[],
     std::shared_ptr<NativeImage> nativeImage, napi_value &metadataValue)
 {
     uint32_t metadataKey = 0;
-    if (argv == nullptr || argv[NUM0] == nullptr ||
-        ImageNapiUtils::getType(env, argv[NUM0]) != napi_number ||
-        napi_get_value_uint32(env, argv[NUM0], &metadataKey) != napi_ok) {
-        IMAGE_LOGE("BuildHdrMetadataValue invalid metadata key argument");
-        return napi_invalid_arg;
-    }
+    napi_get_value_uint32(env, argv[NUM0], &metadataKey);
     OHOS::sptr<OHOS::SurfaceBuffer> surfaceBuffer = nativeImage->GetBuffer();
     switch (HdrMetadataKey(metadataKey)) {
         case HDR_METADATA_TYPE:
