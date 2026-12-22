@@ -16,6 +16,7 @@
 #include "image_receiver_mdk.h"
 
 #include "common_utils.h"
+#include "image_log.h"
 #include "image_receiver_mdk_kits.h"
 
 using namespace OHOS::Media;
@@ -32,6 +33,7 @@ ImageReceiverNative* OH_Image_Receiver_InitImageReceiverNative(napi_env env, nap
 {
     ImageReceiverNapi* napi = ImageReceiver_Unwrap(env, source);
     if (napi == nullptr) {
+        IMAGE_LOGE("OH_Image_Receiver_InitImageReceiverNative: source is not a valid ImageReceiverNapi object.");
         return nullptr;
     }
     std::unique_ptr<ImageReceiverNative> result = std::make_unique<ImageReceiverNative>();

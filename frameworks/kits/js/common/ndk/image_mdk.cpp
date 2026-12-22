@@ -16,6 +16,7 @@
 #include "image_mdk.h"
 
 #include "common_utils.h"
+#include "image_log.h"
 #include "image_mdk_kits.h"
 
 using namespace OHOS::Media;
@@ -33,12 +34,14 @@ ImageNative* OH_Image_InitImageNative(napi_env env, napi_value source)
 {
     ImageNapi* napi = ImageNapi_Unwrap(env, source);
     if (napi == nullptr) {
+        IMAGE_LOGE("OH_Image_InitImageNative: source is not a valid ImageNapi object.");
         return nullptr;
     }
     std::unique_ptr<ImageNative> result = std::make_unique<ImageNative>();
     result->napi = napi;
     result->env = env;
     if (napi_create_reference(env, source, 1, &result->jsRef) != napi_ok) {
+        IMAGE_LOGE("OH_Image_InitImageNative: napi_create_reference failed.");
         return nullptr;
     }
     return result.release();

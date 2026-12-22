@@ -49,6 +49,7 @@ ohos_shared_library("image_ndk") {
   external_deps = [
     "c_utils:utils",
     "graphic_surface:surface",
+    "hilog:libhilog",
     "ipc:ipc_single",
     "napi:ace_napi",
     "node:node_header_notice",
@@ -74,6 +75,7 @@ ohos_shared_library("image_receiver_ndk") {
     "c_utils:utils",
     "graphic_2d:color_manager",
     "graphic_surface:surface",
+    "hilog:libhilog",
     "napi:ace_napi",
     "ipc:ipc_single",
     "node:node_header_notice",
@@ -99,6 +101,7 @@ ohos_shared_library("image_source_ndk") {
 
   external_deps = [
     "c_utils:utils",
+    "hilog:libhilog",
     "ipc:ipc_single",
     "napi:ace_napi",
     "resource_management:librawfile",
@@ -132,6 +135,7 @@ ohos_shared_library("image_packer_ndk") {
 
   external_deps = [
     "c_utils:utils",
+    "hilog:libhilog",
     "ipc:ipc_single",
     "napi:ace_napi",
     "node:node_header_notice",

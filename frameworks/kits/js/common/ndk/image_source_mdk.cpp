@@ -16,6 +16,7 @@
 #include "image_source_mdk.h"
 
 #include "common_utils.h"
+#include "image_log.h"
 #include "image_source_mdk_kits.h"
 
 #ifdef HISTOGRAM_MANAGEMENT_ENABLE
@@ -60,6 +61,8 @@ ImageSourceNative* OH_ImageSource_InitNative(napi_env env, napi_value source)
     args.inVal = source;
     auto ret = ImageSourceNativeCall(ENV_FUNC_IMAGE_SOURCE_UNWRAP, &args);
     if (ret != IMAGE_RESULT_SUCCESS || args.napi == nullptr) {
+        IMAGE_LOGE("OH_ImageSource_InitNative: unwrap image source failed, ret: %{public}d, "
+            "napi is nullptr: %{public}s", ret, args.napi == nullptr ? "true" : "false");
         return nullptr;
     }
     std::unique_ptr<ImageSourceNative> result = std::make_unique<ImageSourceNative>();
