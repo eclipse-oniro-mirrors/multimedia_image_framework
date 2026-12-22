@@ -559,13 +559,14 @@ uint32_t PixelMapImpl::ConvertPixelMapFormat(PixelFormat& destFormat)
 {
     if (real_ == nullptr) {
         IMAGE_LOGE("pixelmap is nullptr");
-        return ERR_IMAGE_PIXELMAP_CREATE_FAILED;
+        return ERR_IMAGE_PIXELMAP_RELEASED;
     }
-    if (TypeFormat(destFormat) == FormatType::UNKNOWN) {
+    FormatType dstFormatType = TypeFormat(destFormat);
+    if (dstFormatType == FormatType::UNKNOWN) {
         IMAGE_LOGE("dstFormat is not support or invalid");
         return ERR_IMAGE_INVALID_PARAMETER;
     }
-    if (TypeFormat(destFormat) == FormatType::ASTC) {
+    if (dstFormatType == FormatType::ASTC) {
         IMAGE_LOGE("dstFormat is an unsupported target pixel format");
         return ERR_MEDIA_FORMAT_UNSUPPORT;
     }
@@ -573,7 +574,6 @@ uint32_t PixelMapImpl::ConvertPixelMapFormat(PixelFormat& destFormat)
     if (real_->GetPixelFormat() == PixelFormat::ASTC_4x4) {
         srcFormatType = FormatType::ASTC;
     }
-    FormatType dstFormatType = TypeFormat(destFormat);
     uint32_t result = SUCCESS;
     if (dstFormatType == FormatType::YUV &&
         (srcFormatType == FormatType::UNKNOWN || srcFormatType == FormatType::RGB)) {
