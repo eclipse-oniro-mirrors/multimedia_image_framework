@@ -203,29 +203,33 @@ constexpr char WHY_PIXELMAP_RELEASED[] =
 constexpr char WHY_PIXELMAP_CROSS_THREAD[] =
     "This PixelMap instance is no longer accessible in the current thread.";
 
-// Returns the standardized What phrase of the error code, which is the fixed leading segment of
-// the error message exposed to applications. Returns an empty string if the error code has no
-// standardized What phrase.
+// The standardized What phrase of each error code, which is the fixed leading segment of the error
+// message exposed to applications.
+struct ErrorWhat {
+    int32_t errCode;
+    const char *what;
+};
+
+constexpr ErrorWhat ERROR_WHAT_TABLE[] = {
+    {ERR_IMAGE_GET_IMAGE_DATA_FAILED, "Failed to get image data."},
+    {ERR_IMAGE_PIXELMAP_RELEASED, "The PixelMap has been released."},
+    {ERR_IMAGE_PIXELMAP_CROSS_THREAD, "The PixelMap has been passed to another thread."},
+    {ERR_MEDIA_UNSUPPORT_OPERATION, "Unsupported operation."},
+    {ERR_IMAGE_UNSUPPORTED_CONVERSION, "Unsupported conversion."},
+    {ERR_IMAGE_INVALID_PARAM, "Invalid parameter."},
+    {ERR_MEDIA_MEMORY_COPY_FAILED, "Memory copy failed."},
+};
+
+// Returns the standardized What phrase of the error code.
+// Returns an empty string if the error code has no standardized What phrase.
 inline const char *GetErrorWhat(int32_t errCode)
 {
-    switch (errCode) {
-        case ERR_IMAGE_GET_IMAGE_DATA_FAILED:
-            return "Failed to get image data.";
-        case ERR_IMAGE_PIXELMAP_RELEASED:
-            return "The PixelMap has been released.";
-        case ERR_IMAGE_PIXELMAP_CROSS_THREAD:
-            return "The PixelMap has been passed to another thread.";
-        case ERR_MEDIA_UNSUPPORT_OPERATION:
-            return "Unsupported operation.";
-        case ERR_IMAGE_UNSUPPORTED_CONVERSION:
-            return "Unsupported conversion.";
-        case ERR_IMAGE_INVALID_PARAM:
-            return "Invalid parameter.";
-        case ERR_MEDIA_MEMORY_COPY_FAILED:
-            return "Memory copy failed.";
-        default:
-            return "";
+    for (const auto &entry : ERROR_WHAT_TABLE) {
+        if (entry.errCode == errCode) {
+            return entry.what;
+        }
     }
+    return "";
 }
 
 // Builds the error message exposed to applications: the standardized What phrase of the error code,
