@@ -1878,7 +1878,7 @@ Image_ErrorCode OH_PixelmapNative_SetMemoryName(OH_PixelmapNative *pixelmap, cha
     } else if (ret == ERR_MEMORY_NOT_SUPPORT) {
         return IMAGE_UNSUPPORTED_MEMORY_FORMAT;
     }
-    return IMAGE_SUCCESS;
+    return IMAGE_UNSUPPORTED_MEMORY_FORMAT;
 }
 
 MIDK_EXPORT

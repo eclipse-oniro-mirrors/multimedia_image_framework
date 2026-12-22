@@ -648,32 +648,34 @@ void PixelMapImpl::WriteAllPixelsFromBufferWithSourcePixelFormatImpl(array_view<
     PixelMapFormat const& sourcePixelFormat)
 {
     if (nativePixelMap_ == nullptr) {
-        ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_PIXELMAP_RELEASED, "The PixelMap has been released.");
+        ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_PIXELMAP_RELEASED, Media::WHY_PIXELMAP_RELEASED, true);
         return;
     }
 
     Media::PixelFormat srcFormat = ParsePixelFormat(sourcePixelFormat);
     if (!IsSupportedWriteSourceFormat(srcFormat)) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_INVALID_PARAM,
-            "The source pixel format is not supported.");
+            "The source pixel format is not supported.", true);
         return;
     }
     uint32_t status = nativePixelMap_->WritePixels(src.data(), src.size(), srcFormat);
     if (status == Media::ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_MEDIA_UNSUPPORT_OPERATION,
-            "The PixelMap is not editable or is locked.");
+            "The PixelMap is not editable or is locked by the C API OH_PixelmapNative_AccessPixels().", true);
     } else if (status == Media::ERR_IMAGE_INVALID_PARAMETER) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_INVALID_PARAM,
-            "Invalid parameter: Buffer size is too small or sourcePixelFormat is not supported.");
+            "Buffer size is too small or sourcePixelFormat is not supported.", true);
     } else if (status == Media::ERR_IMAGE_COLOR_CONVERT) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_UNSUPPORTED_CONVERSION,
-            "Unsupported conversion between the source pixel format and the PixelMap pixel format.");
+            "Conversion from the source pixel format " + std::to_string(static_cast<int32_t>(srcFormat)) +
+            " to the PixelMap pixel format " +
+            std::to_string(static_cast<int32_t>(nativePixelMap_->GetPixelFormat())) + " is not supported.", true);
     } else if (status == Media::ERR_IMAGE_WRITE_PIXELMAP_FAILED) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_MEDIA_MEMORY_COPY_FAILED,
-            "Failed to copy or convert the pixel data.");
+            "Failed to copy or convert the pixel data.", true);
     } else if (status != Media::SUCCESS) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_GET_IMAGE_DATA_FAILED,
-            "Failed to write the pixel data. (" + std::to_string(status) + ")");
+            "Failed to write the pixel data. (" + std::to_string(status) + ")", true);
     }
 }
 
@@ -735,11 +737,11 @@ void PixelMapImpl::WritePixelsFromAreaWithSourcePixelFormatImpl(weak::PositionAr
     PixelMapFormat const& sourcePixelFormat)
 {
     if (nativePixelMap_ == nullptr) {
-        ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_PIXELMAP_RELEASED, "The PixelMap has been released.");
+        ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_PIXELMAP_RELEASED, Media::WHY_PIXELMAP_RELEASED, true);
         return;
     }
     if (!ImageTaiheUtils::IsValidPtr(area)) {
-        ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_INVALID_PARAM, "Invalid PositionArea.");
+        ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_INVALID_PARAM, "Invalid PositionArea.", true);
         return;
     }
 
@@ -749,7 +751,7 @@ void PixelMapImpl::WritePixelsFromAreaWithSourcePixelFormatImpl(weak::PositionAr
     Media::PixelFormat srcFormat = ParsePixelFormat(sourcePixelFormat);
     if (!IsSupportedWriteSourceFormat(srcFormat)) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_INVALID_PARAM,
-            "The source pixel format is not supported.");
+            "The source pixel format is not supported.", true);
         return;
     }
     Media::RWPixelsOptions opts{etsPixels.data(), static_cast<uint64_t>(etsPixels.size()),
@@ -757,19 +759,21 @@ void PixelMapImpl::WritePixelsFromAreaWithSourcePixelFormatImpl(weak::PositionAr
     uint32_t status = nativePixelMap_->WritePixelsWithSourceFormat(opts);
     if (status == Media::ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_MEDIA_UNSUPPORT_OPERATION,
-            "The PixelMap is not editable or is locked.");
+            "The PixelMap is not editable or is locked by the C API OH_PixelmapNative_AccessPixels().", true);
     } else if (status == Media::ERR_IMAGE_INVALID_PARAMETER) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_INVALID_PARAM,
-            "Invalid parameter. Ensure the offset, stride, region, and sourcePixelFormat are valid.");
+            "Ensure the offset, stride, region, and sourcePixelFormat are valid.", true);
     } else if (status == Media::ERR_IMAGE_COLOR_CONVERT) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_UNSUPPORTED_CONVERSION,
-            "Unsupported conversion between the source pixel format and the PixelMap pixel format.");
+            "Conversion from the source pixel format " + std::to_string(static_cast<int32_t>(srcFormat)) +
+            " to the PixelMap pixel format " +
+            std::to_string(static_cast<int32_t>(nativePixelMap_->GetPixelFormat())) + " is not supported.", true);
     } else if (status == Media::ERR_IMAGE_WRITE_PIXELMAP_FAILED) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_MEDIA_MEMORY_COPY_FAILED,
-            "Failed to copy or convert the pixel data.");
+            "Failed to copy or convert the pixel data.", true);
     } else if (status != Media::SUCCESS) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_GET_IMAGE_DATA_FAILED,
-            "Failed to write the area pixel data. (" + std::to_string(status) + ")");
+            "Failed to write the area pixel data. (" + std::to_string(status) + ")", true);
     }
 }
 

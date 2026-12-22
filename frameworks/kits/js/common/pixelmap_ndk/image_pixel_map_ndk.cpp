@@ -17,6 +17,7 @@
 #include "image_pixel_map_napi_kits.h"
 #include "native_pixel_map.h"
 #include "common_utils.h"
+#include "image_log.h"
 
 using namespace OHOS::Media;
 #ifdef __cplusplus
@@ -32,6 +33,7 @@ NativePixelMap* OH_PixelMap_InitNativePixelMap(napi_env env, napi_value source)
 {
     PixelMapNapi* napi = PixelMapNapi_Unwrap(env, source);
     if (napi == nullptr) {
+        IMAGE_LOGE("OH_PixelMap_InitNativePixelMap failed, source is not a valid PixelMap object");
         return nullptr;
     }
     std::unique_ptr<NativePixelMap> result = std::make_unique<NativePixelMap>();

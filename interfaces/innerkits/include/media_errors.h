@@ -17,6 +17,7 @@
 #define INTERFACES_INNERKITS_INCLUDE_MEDIA_ERRORS_H
 
 #include <cstdint>
+#include <string>
 #include "errors.h"
 #include "modules.h"
 
@@ -195,6 +196,48 @@ const int32_t ERR_IMAGE_PURGEABLE_UNPIN_FAILED = 7600308; // Failed to unpin pur
 const int32_t ERR_IMAGE_PURGEABLE_QUERY_FAILED = 7600309;
 const int32_t ERR_IMAGE_UNKNOWN_ERROR = 7600901; // Internal unknown error
 const int32_t ERR_IMAGE_WRITE_PROPERTY_FAILED = 7700304; // Failed to write image properties to the file
+
+// The Why phrases of the error messages that describe the state of the PixelMap instance.
+constexpr char WHY_PIXELMAP_RELEASED[] =
+    "The pixel data of this PixelMap instance is no longer available after release().";
+constexpr char WHY_PIXELMAP_CROSS_THREAD[] =
+    "This PixelMap instance is no longer accessible in the current thread.";
+
+// Returns the standardized What phrase of the error code, which is the fixed leading segment of
+// the error message exposed to applications. Returns an empty string if the error code has no
+// standardized What phrase.
+inline const char *GetErrorWhat(int32_t errCode)
+{
+    switch (errCode) {
+        case ERR_IMAGE_GET_IMAGE_DATA_FAILED:
+            return "Failed to get image data.";
+        case ERR_IMAGE_PIXELMAP_RELEASED:
+            return "The PixelMap has been released.";
+        case ERR_IMAGE_PIXELMAP_CROSS_THREAD:
+            return "The PixelMap has been passed to another thread.";
+        case ERR_MEDIA_UNSUPPORT_OPERATION:
+            return "Unsupported operation.";
+        case ERR_IMAGE_UNSUPPORTED_CONVERSION:
+            return "Unsupported conversion.";
+        case ERR_IMAGE_INVALID_PARAM:
+            return "Invalid parameter.";
+        case ERR_MEDIA_MEMORY_COPY_FAILED:
+            return "Memory copy failed.";
+        default:
+            return "";
+    }
+}
+
+// Builds the error message exposed to applications: the standardized What phrase of the error code,
+// followed by the detailed reason.
+inline std::string BuildErrorMessage(int32_t errCode, const std::string &why)
+{
+    const char *what = GetErrorWhat(errCode);
+    if (what == nullptr || what[0] == '\0') {
+        return why;
+    }
+    return std::string(what) + " " + why;
+}
 }  // namespace Media
 }  // namespace OHOS
 
