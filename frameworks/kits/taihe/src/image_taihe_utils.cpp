@@ -16,6 +16,7 @@
 #include "image_taihe_utils.h"
 #include "image_system_properties.h"
 #include "image_common.h"
+#include "media_errors.h"
 
 #include "image_log.h"
 #if !defined(CROSS_PLATFORM)
@@ -53,10 +54,11 @@ void ImageTaiheUtils::ThrowExceptionError(const std::string &errMsg)
     taihe::set_error(errMsg);
 }
 
-void ImageTaiheUtils::ThrowExceptionError(const int32_t errCode, const std::string &errMsg)
+void ImageTaiheUtils::ThrowExceptionError(const int32_t errCode, const std::string &errMsg, bool withWhat)
 {
-    IMAGE_LOGE("errCode: %{public}d, errMsg: %{public}s", errCode, errMsg.c_str());
-    taihe::set_business_error(errCode, errMsg);
+    const std::string message = withWhat ? OHOS::Media::BuildErrorMessage(errCode, errMsg) : errMsg;
+    IMAGE_LOGE("errCode: %{public}d, errMsg: %{public}s", errCode, message.c_str());
+    taihe::set_business_error(errCode, message);
 }
 
 bool ImageTaiheUtils::GetPropertyInt(ani_env *env, ani_object obj, const std::string &name, int32_t &value)

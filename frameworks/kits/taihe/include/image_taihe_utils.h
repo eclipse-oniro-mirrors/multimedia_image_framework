@@ -38,7 +38,8 @@ class ImageTaiheUtils {
 public:
     static void HicheckerReport();
     static void ThrowExceptionError(const std::string &errMsg);
-    static void ThrowExceptionError(const int32_t errCode, const std::string &errMsg);
+    // Set withWhat to true to prepend the standardized What phrase of errCode to errMsg.
+    static void ThrowExceptionError(const int32_t errCode, const std::string &errMsg, bool withWhat = false);
     struct ImagePropertyOptions {
         uint32_t index = 0;
         std::string defaultValueStr;

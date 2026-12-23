@@ -164,6 +164,8 @@ struct PixelMapAsyncContext {
     bool transformEnabled = false;
     int32_t errCode = SUCCESS;
     std::string errMsg;
+    // Prepend the standardized What phrase of errCode to errMsg when the error is thrown or rejected.
+    bool prependWhat = false;
 };
 using PixelMapAsyncContextPtr = std::unique_ptr<PixelMapAsyncContext>;
 std::shared_ptr<PixelMap> srcPixelMap = nullptr;
@@ -1068,15 +1070,18 @@ static void BuildContextError(napi_env env, napi_ref &error, const std::string e
 
 // Create a pending error with error code as number type, if error is absent (nullptr).
 // The error should be thrown at some later point after calling this function.
+// Set withWhat to true to prepend the standardized What phrase of errCode to errMsg.
 // DO NOT use in Exec functions in async threads.
-static void CreatePendingErrorIfAbsent(napi_env env, napi_ref &error, const int32_t errCode, const std::string errMsg)
+static void CreatePendingErrorIfAbsent(napi_env env, napi_ref &error, const int32_t errCode, const std::string errMsg,
+    bool withWhat = false)
 {
-    IMAGE_LOGE("%{public}s", errMsg.c_str());
     if (error != nullptr) {
         return;
     }
+    const std::string message = withWhat ? BuildErrorMessage(errCode, errMsg) : errMsg;
+    IMAGE_LOGE("errCode: %{public}d, errMsg: %{public}s", errCode, message.c_str());
     napi_value errorObj;
-    ImageNapiUtils::CreateErrorObj(env, errorObj, errCode, errMsg, true);
+    ImageNapiUtils::CreateErrorObj(env, errorObj, errCode, message, true);
     napi_create_reference(env, errorObj, NUM_1, &error);
 }
 
@@ -1084,15 +1089,14 @@ static bool IsValidUnwrapResult(napi_env env, napi_status status, PixelMapNapi* 
 {
     if (!IMG_IS_OK(status) || instance == nullptr) {
         CreatePendingErrorIfAbsent(env, error, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
-            "Internal error: Failed to unwrap PixelMap instance. (" + std::to_string(status) + ")");
+            "Internal error: Failed to unwrap PixelMap instance. (" + std::to_string(status) + ")", true);
         return false;
     }
     if (instance->GetPixelNapiInner() == nullptr) {
-        CreatePendingErrorIfAbsent(env, error, ERR_IMAGE_PIXELMAP_RELEASED, "The PixelMap has been released.");
+        CreatePendingErrorIfAbsent(env, error, ERR_IMAGE_PIXELMAP_RELEASED, WHY_PIXELMAP_RELEASED, true);
     }
     if (!instance->GetPixelNapiEditable()) {
-        CreatePendingErrorIfAbsent(env, error, ERR_IMAGE_PIXELMAP_CROSS_THREAD,
-            "The PixelMap has been passed to another thread.");
+        CreatePendingErrorIfAbsent(env, error, ERR_IMAGE_PIXELMAP_CROSS_THREAD, WHY_PIXELMAP_CROSS_THREAD, true);
     }
     return error == nullptr;
 }
@@ -1111,7 +1115,7 @@ static void EmptyResultEnhancedComplete(napi_env env, napi_status status, void* 
 
     if (context->errCode != SUCCESS) {
         context->status = ERROR;
-        CreatePendingErrorIfAbsent(env, context->error, context->errCode, context->errMsg);
+        CreatePendingErrorIfAbsent(env, context->error, context->errCode, context->errMsg, context->prependWhat);
     }
 
     CommonCallbackRoutine(env, context, result);
@@ -1604,6 +1608,17 @@ static bool IsSupportedWriteSourceFormat(PixelFormat format)
            format == PixelFormat::RGBA_F16;
 }
 
+// Throw a BusinessError to JS and record the external error code and message in hilog,
+// so that the log can be matched with the BusinessError caught by the application.
+// Set withWhat to true to prepend the standardized What phrase of errCode to errMsg.
+static void ThrowExceptionErrorWithLog(napi_env env, const int32_t errCode, const std::string &errMsg,
+    bool withWhat = false)
+{
+    const std::string message = withWhat ? BuildErrorMessage(errCode, errMsg) : errMsg;
+    IMAGE_LOGE("errCode: %{public}d, errMsg: %{public}s", errCode, message.c_str());
+    ImageNapiUtils::ThrowExceptionError(env, errCode, message, true);
+}
+
 static void ParseSourcePixelFormat(napi_env env, napi_value arg, PixelMapAsyncContext &context)
 {
     napi_valuetype type = ImageNapiUtils::getType(env, arg);
@@ -1614,13 +1629,13 @@ static void ParseSourcePixelFormat(napi_env env, napi_value arg, PixelMapAsyncCo
     napi_status status = napi_get_value_int32(env, arg, &value);
     if (!IMG_IS_OK(status)) {
         CreatePendingErrorIfAbsent(env, context.error, ERR_IMAGE_INVALID_PARAM,
-            "The 2nd argument must be a PixelMapFormat. (" + std::to_string(status) + ")");
+            "The 2nd argument must be a PixelMapFormat. (" + std::to_string(status) + ")", true);
         return;
     }
     PixelFormat fmt = static_cast<PixelFormat>(value);
     if (!IsSupportedWriteSourceFormat(fmt)) {
         CreatePendingErrorIfAbsent(env, context.error, ERR_IMAGE_INVALID_PARAM,
-            "The source pixel format is not supported.");
+            "The source pixel format is not supported.", true);
         return;
     }
     context.sourcePixelFormat = fmt;
@@ -1635,6 +1650,7 @@ static void WriteAllPixelsFromBufferExec(napi_env env, void* data)
     }
 
     auto context = static_cast<PixelMapAsyncContext*>(data);
+    context->prependWhat = true;
     if (context->wPixelMap == nullptr) {
         context->errCode = ERR_IMAGE_GET_IMAGE_DATA_FAILED;
         context->errMsg = "Internal error: The PixelMap instance is null.";
@@ -1648,13 +1664,16 @@ static void WriteAllPixelsFromBufferExec(napi_env env, void* data)
     
     if (context->status == ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY) {
         context->errCode = ERR_MEDIA_UNSUPPORT_OPERATION;
-        context->errMsg = "The PixelMap is not editable or is locked.";
+        context->errMsg = "The PixelMap is not editable or is locked by the C API OH_PixelmapNative_AccessPixels().";
     } else if (context->status == ERR_IMAGE_INVALID_PARAMETER) {
         context->errCode = ERR_IMAGE_INVALID_PARAM;
-        context->errMsg = "Invalid parameter: Buffer size is too small. It must match the PixelMap's total byte count.";
+        context->errMsg = "Buffer size is too small. It must match the PixelMap's total byte count.";
     } else if (context->status == ERR_IMAGE_COLOR_CONVERT) {
         context->errCode = ERR_IMAGE_UNSUPPORTED_CONVERSION;
-        context->errMsg = "Unsupported conversion between the source pixel format and the PixelMap pixel format.";
+        context->errMsg = "Conversion from the source pixel format " +
+            std::to_string(static_cast<int32_t>(context->sourcePixelFormat)) +
+            " to the PixelMap pixel format " +
+            std::to_string(static_cast<int32_t>(context->wPixelMap->GetPixelFormat())) + " is not supported.";
     } else if (context->status == ERR_IMAGE_WRITE_PIXELMAP_FAILED) {
         context->errCode = ERR_MEDIA_MEMORY_COPY_FAILED;
         context->errMsg = "Failed to copy or convert the pixel data.";
@@ -1677,7 +1696,7 @@ napi_value PixelMapNapi::WriteAllPixelsFromBuffer(napi_env env, napi_callback_in
     IMG_JS_ARGS(env, info, status, argc, argv, thisVar);
     if (!IMG_IS_OK(status)) {
         CreatePendingErrorIfAbsent(env, context->error, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
-            "Internal error: Failed to retrieve JS call arguments. (" + std::to_string(status) + ")");
+            "Internal error: Failed to retrieve JS call arguments. (" + std::to_string(status) + ")", true);
     }
 
     status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&(context->nConstructor)));
@@ -1688,10 +1707,10 @@ napi_value PixelMapNapi::WriteAllPixelsFromBuffer(napi_env env, napi_callback_in
     status = napi_get_arraybuffer_info(env, argv[NUM_0], &(context->colorsBuffer), &(context->colorsBufferSize));
     if (!IMG_IS_OK(status)) {
         CreatePendingErrorIfAbsent(env, context->error, ERR_IMAGE_INVALID_PARAM,
-            "The 1st argument must be an ArrayBuffer. (" + std::to_string(status) + ")");
+            "The 1st argument must be an ArrayBuffer. (" + std::to_string(status) + ")", true);
     } else if (!HoldArrayBufferReference(env, argv[NUM_0], *context)) {
         CreatePendingErrorIfAbsent(env, context->error, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
-            "Internal error: Failed to retain ArrayBuffer.");
+            "Internal error: Failed to retain ArrayBuffer.", true);
     }
 
     if (argc >= NUM_2 && context->error == nullptr) {
@@ -1705,7 +1724,7 @@ napi_value PixelMapNapi::WriteAllPixelsFromBuffer(napi_env env, napi_callback_in
             WriteAllPixelsFromBufferExec, EmptyResultEnhancedComplete, context, context->work);
         if (!IMG_IS_OK(status)) {
             CreatePendingErrorIfAbsent(env, context->error, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
-                "Internal error: Failed to create async work. (" + std::to_string(status) + ")");
+                "Internal error: Failed to create async work. (" + std::to_string(status) + ")", true);
         }
     }
 
@@ -1732,7 +1751,7 @@ napi_value PixelMapNapi::WriteAllPixelsFromBufferSync(napi_env env, napi_callbac
 
     IMG_JS_ARGS(env, info, status, argc, argv, thisVar);
     if (!IMG_IS_OK(status)) {
-        ImageNapiUtils::ThrowExceptionError(env, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
+        ThrowExceptionErrorWithLog(env, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
             "Internal error: Failed to retrieve JS call arguments. (" + std::to_string(status) + ")", true);
         return result;
     }
@@ -1746,7 +1765,7 @@ napi_value PixelMapNapi::WriteAllPixelsFromBufferSync(napi_env env, napi_callbac
 
     status = napi_get_arraybuffer_info(env, argv[NUM_0], &(context->colorsBuffer), &(context->colorsBufferSize));
     if (!IMG_IS_OK(status)) {
-        ImageNapiUtils::ThrowExceptionError(env, ERR_IMAGE_INVALID_PARAM,
+        ThrowExceptionErrorWithLog(env, ERR_IMAGE_INVALID_PARAM,
             "The 1st argument must be an ArrayBuffer. (" + std::to_string(status) + ")", true);
         return result;
     }
@@ -1761,7 +1780,7 @@ napi_value PixelMapNapi::WriteAllPixelsFromBufferSync(napi_env env, napi_callbac
     
     WriteAllPixelsFromBufferExec(env, static_cast<void*>(context.get()));
     if (context->errCode != SUCCESS) {
-        ImageNapiUtils::ThrowExceptionError(env, context->errCode, context->errMsg, true);
+        ThrowExceptionErrorWithLog(env, context->errCode, context->errMsg, context->prependWhat);
     }
     
     return result;
@@ -1775,6 +1794,7 @@ static void WritePixelsFromAreaExec(napi_env env, void* data)
     }
 
     auto context = static_cast<PixelMapAsyncContext*>(data);
+    context->prependWhat = true;
     if (context->wPixelMap == nullptr) {
         context->errCode = ERR_IMAGE_GET_IMAGE_DATA_FAILED;
         context->errMsg = "Internal error: The PixelMap instance is null.";
@@ -1795,13 +1815,16 @@ static void WritePixelsFromAreaExec(napi_env env, void* data)
 
     if (context->status == ERR_IMAGE_PIXELMAP_NOT_ALLOW_MODIFY) {
         context->errCode = ERR_MEDIA_UNSUPPORT_OPERATION;
-        context->errMsg = "The PixelMap is not editable or is locked.";
+        context->errMsg = "The PixelMap is not editable or is locked by the C API OH_PixelmapNative_AccessPixels().";
     } else if (context->status == ERR_IMAGE_INVALID_PARAMETER) {
         context->errCode = ERR_IMAGE_INVALID_PARAM;
-        context->errMsg = "Invalid parameter. Ensure the offset, stride, and region are within range.";
+        context->errMsg = "Ensure the offset, stride, and region are within range.";
     } else if (context->status == ERR_IMAGE_COLOR_CONVERT) {
         context->errCode = ERR_IMAGE_UNSUPPORTED_CONVERSION;
-        context->errMsg = "Unsupported conversion between the source pixel format and the PixelMap pixel format.";
+        context->errMsg = "Conversion from the source pixel format " +
+            std::to_string(static_cast<int32_t>(context->sourcePixelFormat)) +
+            " to the PixelMap pixel format " +
+            std::to_string(static_cast<int32_t>(context->wPixelMap->GetPixelFormat())) + " is not supported.";
     } else if (context->status == ERR_IMAGE_WRITE_PIXELMAP_FAILED) {
         context->errCode = ERR_MEDIA_MEMORY_COPY_FAILED;
         context->errMsg = "Failed to copy or convert the area pixel data.";
@@ -1824,7 +1847,7 @@ napi_value PixelMapNapi::WritePixelsFromArea(napi_env env, napi_callback_info in
     IMG_JS_ARGS(env, info, status, argc, argv, thisVar);
     if (!IMG_IS_OK(status)) {
         CreatePendingErrorIfAbsent(env, context->error, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
-            "Internal error: Failed to retrieve JS call arguments. (" + std::to_string(status) + ")");
+            "Internal error: Failed to retrieve JS call arguments. (" + std::to_string(status) + ")", true);
     }
 
     status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&(context->nConstructor)));
@@ -1834,7 +1857,7 @@ napi_value PixelMapNapi::WritePixelsFromArea(napi_env env, napi_callback_info in
     
     if (!ParseAndRetainPositionArea(env, argv[NUM_0], *context)) {
         CreatePendingErrorIfAbsent(env, context->error, ERR_IMAGE_INVALID_PARAM,
-            "Failed to parse PositionArea. Ensure the pixels buffer, offset, stride, and region are valid.");
+            "Failed to parse PositionArea. Ensure the pixels buffer, offset, stride, and region are valid.", true);
     }
 
     if (argc >= NUM_2 && context->error == nullptr) {
@@ -1848,7 +1871,7 @@ napi_value PixelMapNapi::WritePixelsFromArea(napi_env env, napi_callback_info in
             WritePixelsFromAreaExec, EmptyResultEnhancedComplete, context, context->work);
         if (!IMG_IS_OK(status)) {
             CreatePendingErrorIfAbsent(env, context->error, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
-                "Internal error: Failed to create async work. (" + std::to_string(status) + ")");
+                "Internal error: Failed to create async work. (" + std::to_string(status) + ")", true);
         }
     }
 
@@ -1875,7 +1898,7 @@ napi_value PixelMapNapi::WritePixelsFromAreaSync(napi_env env, napi_callback_inf
 
     IMG_JS_ARGS(env, info, status, argc, argv, thisVar);
     if (!IMG_IS_OK(status)) {
-        ImageNapiUtils::ThrowExceptionError(env, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
+        ThrowExceptionErrorWithLog(env, ERR_IMAGE_GET_IMAGE_DATA_FAILED,
             "Internal error: Failed to retrieve JS call arguments. (" + std::to_string(status) + ")", true);
         return result;
     }
@@ -1888,7 +1911,7 @@ napi_value PixelMapNapi::WritePixelsFromAreaSync(napi_env env, napi_callback_inf
     context->wPixelMap = context->nConstructor->nativePixelMap_;
 
     if (!parsePositionArea(env, argv[NUM_0], &(context->area))) {
-        ImageNapiUtils::ThrowExceptionError(env, ERR_IMAGE_INVALID_PARAM,
+        ThrowExceptionErrorWithLog(env, ERR_IMAGE_INVALID_PARAM,
             "Failed to parse PositionArea. Ensure the pixels buffer, offset, stride, and region are valid.", true);
         return result;
     }
@@ -1903,7 +1926,7 @@ napi_value PixelMapNapi::WritePixelsFromAreaSync(napi_env env, napi_callback_inf
     
     WritePixelsFromAreaExec(env, static_cast<void*>(context.get()));
     if (context->errCode != SUCCESS) {
-        ImageNapiUtils::ThrowExceptionError(env, context->errCode, context->errMsg, true);
+        ThrowExceptionErrorWithLog(env, context->errCode, context->errMsg, context->prependWhat);
     }
     
     return result;

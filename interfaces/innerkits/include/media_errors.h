@@ -17,6 +17,7 @@
 #define INTERFACES_INNERKITS_INCLUDE_MEDIA_ERRORS_H
 
 #include <cstdint>
+#include <string>
 #include "errors.h"
 #include "modules.h"
 
@@ -195,6 +196,52 @@ const int32_t ERR_IMAGE_PURGEABLE_UNPIN_FAILED = 7600308; // Failed to unpin pur
 const int32_t ERR_IMAGE_PURGEABLE_QUERY_FAILED = 7600309;
 const int32_t ERR_IMAGE_UNKNOWN_ERROR = 7600901; // Internal unknown error
 const int32_t ERR_IMAGE_WRITE_PROPERTY_FAILED = 7700304; // Failed to write image properties to the file
+
+// The Why phrases of the error messages that describe the state of the PixelMap instance.
+constexpr char WHY_PIXELMAP_RELEASED[] =
+    "The pixel data of this PixelMap instance is no longer available after release().";
+constexpr char WHY_PIXELMAP_CROSS_THREAD[] =
+    "This PixelMap instance is no longer accessible in the current thread.";
+
+// The standardized What phrase of each error code, which is the fixed leading segment of the error
+// message exposed to applications.
+struct ErrorWhat {
+    int32_t errCode;
+    const char *what;
+};
+
+constexpr ErrorWhat ERROR_WHAT_TABLE[] = {
+    {ERR_IMAGE_GET_IMAGE_DATA_FAILED, "Failed to get image data."},
+    {ERR_IMAGE_PIXELMAP_RELEASED, "The PixelMap has been released."},
+    {ERR_IMAGE_PIXELMAP_CROSS_THREAD, "The PixelMap has been passed to another thread."},
+    {ERR_MEDIA_UNSUPPORT_OPERATION, "Unsupported operation."},
+    {ERR_IMAGE_UNSUPPORTED_CONVERSION, "Unsupported conversion."},
+    {ERR_IMAGE_INVALID_PARAM, "Invalid parameter."},
+    {ERR_MEDIA_MEMORY_COPY_FAILED, "Memory copy failed."},
+};
+
+// Returns the standardized What phrase of the error code.
+// Returns an empty string if the error code has no standardized What phrase.
+inline const char *GetErrorWhat(int32_t errCode)
+{
+    for (const auto &entry : ERROR_WHAT_TABLE) {
+        if (entry.errCode == errCode) {
+            return entry.what;
+        }
+    }
+    return "";
+}
+
+// Builds the error message exposed to applications: the standardized What phrase of the error code,
+// followed by the detailed reason.
+inline std::string BuildErrorMessage(int32_t errCode, const std::string &why)
+{
+    const char *what = GetErrorWhat(errCode);
+    if (what == nullptr || what[0] == '\0') {
+        return why;
+    }
+    return std::string(what) + " " + why;
+}
 }  // namespace Media
 }  // namespace OHOS
 
