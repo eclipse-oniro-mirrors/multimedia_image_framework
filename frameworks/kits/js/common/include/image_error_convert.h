@@ -16,7 +16,10 @@
 #ifndef FRAMEWORKS_KITS_JS_COMMON_INCLUDE_IMAGE_ERROR_CONVERT_H
 #define FRAMEWORKS_KITS_JS_COMMON_INCLUDE_IMAGE_ERROR_CONVERT_H
 
+#include <cstdint>
 #include <string>
+
+#include "image_common.h"
 
 namespace OHOS {
 namespace Media {
@@ -38,6 +41,9 @@ public:
     static std::pair<int32_t, std::string> SetMemoryNameMakeErrMsg(uint32_t errorCode);
     // Only the explicitly listed purgeable API error codes have a fixed message here.
     static std::string GetPurgeableErrorMessage(int32_t errorCode);
+
+    static int32_t GetAnimationEncoderErrorCode(uint32_t innerErrorCode);
+    static std::string GetAnimationEncoderErrorMessage(int32_t errorCode);
 };
 } // namespace Media
 } // namespace OHOS

@@ -103,6 +103,7 @@ if (use_clang_ios) {
       "${image_subsystem}/frameworks/kits/js/common/metadata_napi.cpp",
       "${image_subsystem}/frameworks/kits/js/common/picture_napi.cpp",
       "${image_subsystem}/frameworks/kits/js/common/xmp_metadata_napi.cpp",
+      "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_animation_encoder_napi.cpp",
       "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_napi_utils.cpp",
       "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_packer_napi.cpp",
       "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_source_napi.cpp",
@@ -263,6 +264,7 @@ if (use_clang_ios) {
       "${image_subsystem}/frameworks/kits/js/common/sendable/sendable_pixel_map_napi.cpp",
       "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_creator_napi.cpp",
       "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_napi.cpp",
+      "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_animation_encoder_napi.cpp",
       "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_napi_utils.cpp",
       "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_packer_napi.cpp",
       "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_receiver_napi.cpp",
@@ -301,6 +303,7 @@ if (use_clang_ios) {
         "//foundation/multimedia/image_framework/interfaces/innerkits:image_native",
         "//foundation/multimedia/image_framework/mock/native:log_mock_static",
         "//foundation/multimedia/image_framework/plugins/manager:pluginmanager",
+        "$image_subsystem/interfaces/kits/js/common:image_error_convert",
       ]
     } else {
       defines = []
@@ -313,6 +316,13 @@ if (use_clang_ios) {
         "${image_subsystem}/frameworks/innerkitsimpl/accessor:image_accessor",
       ]
       external_deps += [ "hilog:libhilog" ]
+    }
+
+    if (use_mingw_win || use_clang_mac) {
+      defines += [ "IMAGE_ANIMATION_ENCODER_DISABLED" ]
+      sources -= [
+        "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_animation_encoder_napi.cpp",
+      ]
     }
 
     external_deps += [
@@ -370,6 +380,7 @@ if (use_clang_ios) {
       sources = [
         "$image_subsystem/frameworks/kits/js/common/auxiliary_picture_napi.cpp",
         "$image_subsystem/frameworks/kits/js/common/image_error_convert.cpp",
+        "$image_subsystem/frameworks/kits/js/common/image_animation_encoder_napi.cpp",
         "$image_subsystem/frameworks/kits/js/common/image_packer_napi.cpp",
         "$image_subsystem/frameworks/kits/js/common/image_source_napi.cpp",
         "$image_subsystem/frameworks/kits/js/common/metadata_napi.cpp",

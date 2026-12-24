@@ -596,6 +596,12 @@ uint32_t ImagePacker::PackBinaryImageToTiffData(const PixelBufferInfo &bufferInf
 #endif
 }
 
+uint32_t ImagePacker::CreateAnimationEncoder(const AnimationEncoderOptions &options,
+                                             std::unique_ptr<AnimationEncoder> &encoder)
+{
+    return AnimationEncoder::Create(options, encoder);
+}
+
 // class reference need explicit constructor and destructor, otherwise unique_ptr<T> use unnormal
 ImagePacker::ImagePacker()
 {}

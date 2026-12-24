@@ -16,6 +16,7 @@
 #ifndef FRAMEWORKS_KITS_TAIHE_INCLUDE_IMAGE_PACKER_TAIHE_H
 #define FRAMEWORKS_KITS_TAIHE_INCLUDE_IMAGE_PACKER_TAIHE_H
 
+#include <mutex>
 #include "image_packer.h"
 #include "ohos.multimedia.image.image.proj.hpp"
 #include "ohos.multimedia.image.image.impl.hpp"
@@ -24,6 +25,23 @@
 namespace ANI::Image {
 using namespace taihe;
 using namespace ohos::multimedia::image::image;
+
+class AnimationEncoderImpl {
+public:
+    AnimationEncoderImpl();
+    explicit AnimationEncoderImpl(std::unique_ptr<OHOS::Media::AnimationEncoder> encoder);
+    ~AnimationEncoderImpl();
+    int64_t GetImplPtr();
+
+    void AddFramePromise(weak::PixelMap pixelMap, optional_view<int32_t> duration);
+    void FinalizeToFdPromise(int32_t fd);
+    array<uint8_t> FinalizeToDataPromise();
+    void Release();
+
+private:
+    std::shared_ptr<OHOS::Media::AnimationEncoder> nativeEncoder_;
+    std::mutex mutex_;
+};
 
 class ImagePackerImpl {
 public:
@@ -57,6 +75,8 @@ public:
     array<uint8_t> PackPixelMapToDataSync(weak::PixelMap source, PackingOption const& options);
     array<uint8_t> PackToDataFromPixelmapSequenceSync(array_view<PixelMap> pixelmapSequence,
         PackingOptionsForSequence const& options);
+
+    AnimationEncoder CreateAnimationEncoderPromise(AnimationEncoderOptions const& options);
 
     void ReleaseAsync();
     void ReleasePromise();
