@@ -28,7 +28,10 @@
 #include "media_errors.h"
 
 #if !defined(_WIN32) && !defined(_APPLE) &&!defined(IOS_PLATFORM) &&!defined(ANDROID_PLATFORM)
+#include <linux/magic.h>
 #include <sys/mman.h>
+#include <sys/statfs.h>
+#include <sys/xattr.h>
 #define SUPPORT_MMAP
 #endif
 
@@ -49,6 +52,16 @@ using namespace ImagePlugin;
 constexpr int INVALID_POSITION = -1;
 constexpr int IOCTL_SUCCESS = 0;
 constexpr int LOCAL_FILE_POSITION = 1;
+#ifdef SUPPORT_MMAP
+#ifndef FUSE_SUPER_MAGIC
+// Older OHOS sysroots omit FUSE_SUPER_MAGIC from linux/magic.h.
+constexpr uint32_t FUSE_SUPER_MAGIC = 0x65735546;
+#endif
+constexpr const char *CLOUD_LOCATION_XATTR = "user.cloud.location";
+constexpr char CLOUD_LOCATION_LOCAL = '1';
+constexpr char CLOUD_LOCATION_BOTH = '3';
+constexpr ssize_t CLOUD_ATTR_NUL_TERMINATED_LEN = 2;
+#endif
 const static uint64_t FILE_SOURCE_FDSAN_TAG = LOG_TAG_DOMAIN_ID_IMAGE;
 
 FileSourceStream::FileSourceStream(std::FILE *file, size_t size, size_t offset, size_t original,
@@ -91,8 +104,6 @@ unique_ptr<FileSourceStream> FileSourceStream::CreateSourceStream(const string &
         IMAGE_LOGE("[FileSourceStream]open file fail, error:%{public}d", errno);
         return nullptr;
     }
-    int fd = fileno(filePtr);
-    bool useMmap = ShouldUseMmap(fd);
     size_t size = 0;
     if (!ImageUtils::GetFileSize(realPath, size)) {
         IMAGE_LOGE("[FileSourceStream]get the file size fail");
@@ -105,7 +116,7 @@ unique_ptr<FileSourceStream> FileSourceStream::CreateSourceStream(const string &
         fclose(filePtr);
         return nullptr;
     }
-    return make_unique<FileSourceStream>(filePtr, size, offset, offset, useMmap, realPath);
+    return make_unique<FileSourceStream>(filePtr, size, offset, offset, true, realPath);
 }
 
 unique_ptr<FileSourceStream> FileSourceStream::CreateSourceStream(const int fd)
@@ -121,7 +132,6 @@ unique_ptr<FileSourceStream> FileSourceStream::CreateSourceStream(const int fd)
         close(dupFd);
         return nullptr;
     }
-    bool useMmap = ShouldUseMmap(fd);
     size_t size = 0;
     if (!ImageUtils::GetFileSize(dupFd, size)) {
 #if !defined(_WIN32)
@@ -153,7 +163,7 @@ unique_ptr<FileSourceStream> FileSourceStream::CreateSourceStream(const int fd)
         fclose(filePtr);
         return nullptr;
     }
-    return make_unique<FileSourceStream>(filePtr, size, offset, offset, useMmap, dupFd);
+    return make_unique<FileSourceStream>(filePtr, size, offset, offset, true, dupFd);
 }
 
 unique_ptr<FileSourceStream> FileSourceStream::CreateSourceStream(
@@ -174,14 +184,13 @@ unique_ptr<FileSourceStream> FileSourceStream::CreateSourceStream(
         close(dupFd);
         return nullptr;
     }
-    bool useMmap = ShouldUseMmap(fd);
     int ret = fseek(filePtr, offset, SEEK_SET);
     if (ret != 0) {
         IMAGE_LOGE("[FileSourceStream]Go to %{public}d position fail, ret:%{public}d.", offset, ret);
         fclose(filePtr);
         return nullptr;
     }
-    return make_unique<FileSourceStream>(filePtr, length, offset, offset, useMmap, dupFd);
+    return make_unique<FileSourceStream>(filePtr, length, offset, offset, true, dupFd);
 }
 
 bool FileSourceStream::Read(uint32_t desiredSize, DataStreamBuffer &outData)
@@ -382,7 +391,8 @@ uint8_t *FileSourceStream::GetDataPtr(bool populate)
     CHECK_ERROR_RETURN_RET(filePtr_ == nullptr, nullptr);
     CHECK_ERROR_RETURN_RET(fileSize_ < fileOriginalOffset_, nullptr);
 #ifdef SUPPORT_MMAP
-    if (useMmap_) {
+    // The local copy may have changed since the stream was opened. Probe only on direct access.
+    if (useMmap_ && ShouldUseMmap(fileno(filePtr_))) {
         size_t actualFileSize = 0;
         CHECK_ERROR_RETURN_RET_LOG(!ImageUtils::GetFileSize(fileno(filePtr_), actualFileSize) ||
             fileSize_ > actualFileSize, nullptr, "[FileSourceStream] Invalid mmap range.");
@@ -539,18 +549,53 @@ bool FileSourceStream::GetFileBackingInfo(FileBackingInfo &info) const
     return true;
 }
 
+#ifdef SUPPORT_MMAP
+static bool HasLocalCopy(int fd, bool hmdfsLocal)
+{
+    // CloudDisk returns the location as a single digit, optionally followed by a terminator.
+    char value[CLOUD_ATTR_NUL_TERMINATED_LEN] = {};
+    const ssize_t len = fgetxattr(fd, CLOUD_LOCATION_XATTR, value, sizeof(value));
+    if (len < 0) {
+        return hmdfsLocal && errno == ENODATA;
+    }
+    if (len != 1 && !(len == CLOUD_ATTR_NUL_TERMINATED_LEN && value[1] == '\0')) {
+        return false;
+    }
+    return value[0] == CLOUD_LOCATION_LOCAL || value[0] == CLOUD_LOCATION_BOTH;
+}
+#endif
+
 bool FileSourceStream::ShouldUseMmap(int fd)
 {
 #ifdef SUPPORT_MMAP
-    int offset = INVALID_POSITION;
-    int err = ioctl(fd, HMDFS_IOC_GET_LOCATION, &offset);
-    IMAGE_LOGD("[FileSourceStream]error: %{public}d, errno: %{public}d, offset: %{public}d.",
-        err, errno, offset);
-    if (err != IOCTL_SUCCESS || offset == LOCAL_FILE_POSITION) {
-        return true;
-    }
+    struct statfs fs = {};
+    if (fstatfs(fd, &fs) == 0) {
+        switch (static_cast<uint32_t>(fs.f_type)) {
+            case F2FS_SUPER_MAGIC:
+            case EXT4_SUPER_MAGIC:
+#ifdef EROFS_SUPER_MAGIC_V1
+            case EROFS_SUPER_MAGIC_V1:
 #endif
+                return true;
+            case FUSE_SUPER_MAGIC:
+                // cloud_fuse lacks the HMDFS ioctl. A cloud-only mapping can fault with SIGBUS.
+                return HasLocalCopy(fd, false);
+            default:
+                break;
+        }
+    }
+    // HMDFS can report its own filesystem type. statfs success alone does not imply local data.
+    int location = INVALID_POSITION;
+    if (ioctl(fd, HMDFS_IOC_GET_LOCATION, &location) == IOCTL_SUCCESS) {
+        return location == LOCAL_FILE_POSITION && HasLocalCopy(fd, true);
+    }
+    if (errno != ENOTTY && errno != EINVAL) {
+        return false;
+    }
+    return HasLocalCopy(fd, false);
+#else
     return false;
+#endif
 }
 
 } // namespace Media
