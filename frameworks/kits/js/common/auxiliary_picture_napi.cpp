@@ -641,11 +641,9 @@ static void GetXMPMetadataComplete(napi_env env, napi_status status, void *data)
     }
 
     if (!IMG_IS_OK(status)) {
-        context->status = ERROR;
-        IMAGE_LOGE("Get XMP Metadata failed!");
-    } else {
-        context->status = SUCCESS;
+        IMAGE_LOGE("[AuxiliaryPicture]GetXMPMetadata napi status abnormal: %{public}d", status);
     }
+    context->status = SUCCESS;
     IMAGE_LOGD("[AuxiliaryPicture]GetXMPMetadata OUT");
     CommonCallbackRoutine(env, context, result);
 }
@@ -690,11 +688,9 @@ static void SetXMPMetadataComplete(napi_env env, napi_status status, void *data)
     napi_get_undefined(env, &result);
 
     if (!IMG_IS_OK(status)) {
-        context->status = ERROR;
-        IMAGE_LOGE("Set XMP Metadata failed!");
-    } else {
-        context->status = SUCCESS;
+        IMAGE_LOGE("[AuxiliaryPicture]SetXMPMetadata napi status abnormal: %{public}d", status);
     }
+    context->status = SUCCESS;
     IMAGE_LOGD("[AuxiliaryPicture]SetXMPMetadata OUT");
     CommonCallbackRoutine(env, context, result);
 }
@@ -724,13 +720,13 @@ napi_value AuxiliaryPictureNapi::SetXMPMetadata(napi_env env, napi_callback_info
     status = napi_unwrap(env, argValue[NUM_0], reinterpret_cast<void**>(&xmpNapi));
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status) && xmpNapi != nullptr,
         ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
-        "Parameter error. Possible causes: The xmpMetadata parameter is not an XMPMetadata instance."),
+        "Parameter error. Possible causes: The xmpMetadata parameter is not an XMPMetadata instance.", true),
         IMAGE_LOGE("SetXMPMetadata: the xmpMetadata parameter is not an XMPMetadata instance, "
             "throw error code: %{public}d.", IMAGE_BAD_PARAMETER));
     asyncContext->imageMetadata = xmpNapi->GetNativeXMPMetadata();
     IMG_NAPI_CHECK_RET_D(asyncContext->imageMetadata != nullptr,
         ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
-        "Parameter error. Possible causes: The native XMPMetadata of xmpMetadata is invalid."),
+        "Parameter error. Possible causes: The native XMPMetadata of xmpMetadata is invalid.", true),
         IMAGE_LOGE("SetXMPMetadata: the native XMPMetadata of xmpMetadata is invalid, "
             "throw error code: %{public}d.", IMAGE_BAD_PARAMETER));
 
