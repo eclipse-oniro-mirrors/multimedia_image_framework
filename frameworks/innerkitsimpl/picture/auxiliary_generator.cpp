@@ -537,6 +537,18 @@ static std::unique_ptr<AuxiliaryPicture> BuildAuxiliaryPicture(DecodeContext &co
         }
     }
     context.pixelFormat = pixelMap->GetPixelFormat();
+#ifdef IMAGE_COLORSPACE_FLAG
+    if ((auxiliaryPictureDecodeInfo.type == AuxiliaryPictureType::DEPTH_IMAGE ||
+        auxiliaryPictureDecodeInfo.type == AuxiliaryPictureType::LINEAR_IMAGE) &&
+        pixelMap->InnerGetGrColorSpacePtr() == nullptr) {
+        pixelMap->InnerSetColorSpace(ColorManager::ColorSpace(ColorManager::ColorSpaceName::SRGB));
+        if (context.outInfo.colorSpace == ColorSpace::UNKNOWN) {
+            context.outInfo.colorSpace = ColorSpace::SRGB;
+        }
+        IMAGE_LOGI("Apply default SRGB colorspace for auxiliary picture, type: %{public}d",
+            static_cast<int32_t>(auxiliaryPictureDecodeInfo.type));
+    }
+#endif
     auto auxPicture = AuxiliaryPicture::Create(pixelMap, auxiliaryPictureDecodeInfo.type, context.outInfo.size);
     if (!auxPicture) {
         errorCode = ERR_IMAGE_ADD_PIXEL_MAP_FAILED;
