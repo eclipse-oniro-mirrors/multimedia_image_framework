@@ -44,6 +44,55 @@ std::string ImageErrorConvert::GetPurgeableErrorMessage(int32_t errorCode)
     }
 }
 
+int32_t ImageErrorConvert::GetAnimationEncoderErrorCode(uint32_t innerErrorCode)
+{
+    switch (innerErrorCode) {
+        case SUCCESS:
+            return static_cast<int32_t>(IMAGE_SUCCESS);
+        case IMAGE_PERMISSIONS_FAILED:
+            return static_cast<int32_t>(IMAGE_PERMISSIONS_FAILED);
+        case ERR_IMAGE_INVALID_PARAMETER:
+            return static_cast<int32_t>(IMAGE_PACKER_INVALID_PARAMETER);
+        case static_cast<uint32_t>(ERR_MEDIA_INVALID_OPERATION):
+            return static_cast<int32_t>(IMAGE_PACKER_INVALID_STATE);
+        case ERR_IMAGE_MISMATCHED_FORMAT:
+            return static_cast<int32_t>(IMAGE_PACKER_UNSUPPORTED_ANIMATION_FORMAT);
+        case ERR_IMAGE_ANIMATION_FRAME_LIMIT_EXCEEDED:
+            return static_cast<int32_t>(IMAGE_PACKER_ANIMATION_FRAME_COUNT_EXCEEDED);
+        case ERR_IMAGE_TOO_LARGE:
+            return static_cast<int32_t>(IMAGE_PACKER_INVALID_PARAMETER);
+        case IMAGE_RESULT_SAVE_DATA_TO_FILE_FAILED:
+            return static_cast<int32_t>(IMAGE_PACKER_WRITE_FAILED);
+        case ERR_IMAGE_MALLOC_ABNORMAL:
+        case IMAGE_COPY_FAILED:
+        case ERR_IMAGE_COLOR_CONVERT:
+        case ERR_IMAGE_ENCODE_FAILED:
+        default:
+            return static_cast<int32_t>(IMAGE_ENCODE_FAILED);
+    }
+}
+
+std::string ImageErrorConvert::GetAnimationEncoderErrorMessage(int32_t errorCode)
+{
+    switch (errorCode) {
+        case static_cast<int32_t>(IMAGE_PERMISSIONS_FAILED):
+            return "This interface can be called only by system apps.";
+        case static_cast<int32_t>(IMAGE_PACKER_INVALID_PARAMETER):
+            return "Invalid parameter.";
+        case static_cast<int32_t>(IMAGE_PACKER_INVALID_STATE):
+            return "Invalid animation encoder state.";
+        case static_cast<int32_t>(IMAGE_PACKER_UNSUPPORTED_ANIMATION_FORMAT):
+            return "Unsupported animation format.";
+        case static_cast<int32_t>(IMAGE_PACKER_ANIMATION_FRAME_COUNT_EXCEEDED):
+            return "The number of animation frames exceeds the upper limit.";
+        case static_cast<int32_t>(IMAGE_PACKER_WRITE_FAILED):
+            return "Failed to write the animation data to the file descriptor.";
+        case static_cast<int32_t>(IMAGE_ENCODE_FAILED):
+        default:
+            return "Failed to encode the animation.";
+    }
+}
+
 std::pair<int32_t, std::string> ImageErrorConvert::CreatePictureAtIndexMakeErrMsg(uint32_t errorCode)
 {
     switch (errorCode) {

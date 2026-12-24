@@ -14,6 +14,10 @@
 1.0 {
   global:
     *ImagePacker*;
+    *AnimationEncoder*Create*;
+    *AnimationEncoderBase*;
+    *ParseAnimationEncoderFormat*;
+    *GetAnimationEncoderMimeType*;
     *ImageSource*;
     *ImageCreator*;
     *ImageReceiver*;

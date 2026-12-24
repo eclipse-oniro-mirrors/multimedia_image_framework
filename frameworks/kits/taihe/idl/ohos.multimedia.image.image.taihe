@@ -369,6 +369,15 @@ struct PackingOptionsForSequence {
   loopCount: Optional<i32>;
 }
 
+struct AnimationEncoderOptions {
+  format: String;
+  loopCount: Optional<i32>;
+  quality: Optional<i32>;
+  alphaCompression: Optional<bool>;
+  alphaQuality: Optional<i32>;
+  frameCount: Optional<i32>;
+}
+
 struct ImagePropertyOptions {
   index: Optional<i32>;
   defaultValue: Optional<String>;
@@ -2114,8 +2123,92 @@ interface ImageSource {
   @promise CreateImageRawData(): ImageRawData;
 }
 
+interface AnimationEncoder {
+  GetImplPtr(): i64;
+
+  @rename("addFrameNative")
+  AddFramePromise(pixelMap: PixelMap, duration: Optional<i32>): void;
+
+  @rename("finalizeToFdNative")
+  FinalizeToFdPromise(fd: i32): void;
+
+  @rename("finalizeToDataNative")
+  FinalizeToDataPromise(): @arraybuffer Array<u8>;
+
+  Release(): void;
+
+  @!sts_inject_into_interface("""
+    addFrame(pixelMap: image.PixelMap, duration?: int): Promise<void>;
+    finalize(fd: int): Promise<void>;
+    finalize(): Promise<ArrayBuffer>;
+  """)
+  @!sts_inject_into_class("""
+    addFrame(pixelMap: image.PixelMap, duration?: int): Promise<void> {
+      return new Promise<void>((resolve, reject): void => {
+        let cb = (): void | Error => {
+          try {
+            this.addFrameNative(pixelMap, duration);
+            return undefined;
+          } catch(e) {
+            return e as Error;
+          }
+        };
+        taskpool.execute(cb).then((ret: Any): void => {
+          if (ret instanceof Error) {
+            reject(ret);
+          } else {
+            resolve(undefined);
+          }
+        });
+      });
+    }
+
+    finalize(fd: int): Promise<void> {
+      return new Promise<void>((resolve, reject): void => {
+        let cb = (): void | Error => {
+          try {
+            this.finalizeToFdNative(fd);
+            return undefined;
+          } catch(e) {
+            return e as Error;
+          }
+        };
+        taskpool.execute(cb).then((ret: Any): void => {
+          if (ret instanceof Error) {
+            reject(ret);
+          } else {
+            resolve(undefined);
+          }
+        });
+      });
+    }
+
+    finalize(): Promise<ArrayBuffer> {
+      return new Promise<ArrayBuffer>((resolve, reject): void => {
+        let cb = (): ArrayBuffer | Error => {
+          try {
+            return this.finalizeToDataNative();
+          } catch(e) {
+            return e as Error;
+          }
+        };
+        taskpool.execute(cb).then((ret: Any): void => {
+          if (ret instanceof Error) {
+            reject(ret);
+          } else {
+            resolve(ret as ArrayBuffer);
+          }
+        });
+      });
+    }
+  """)
+}
+
 interface ImagePacker {
   GetImplPtr(): i64;
+
+  @promise @rename("createAnimationEncoder")
+  CreateAnimationEncoderPromise(options: AnimationEncoderOptions): AnimationEncoder;
 
   @promise @rename("packToData")
   PackImageSourceToDataSync(source: ImageSource, options: PackingOption): @arraybuffer Array<u8>;

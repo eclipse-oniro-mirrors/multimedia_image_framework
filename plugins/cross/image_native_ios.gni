@@ -48,6 +48,9 @@ image_native_ios_sources = [
 
   # image_native
   "${image_subsystem}/frameworks/innerkitsimpl/common/src/memory_manager.cpp",
+  "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/animation_encoder.cpp",
+  "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/webp_animation_encoder.cpp",
+  # Note: WebP animation encoding requires libwebp mux symbols (WebPAnimEncoder*) from skia_platform.
   "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_packer.cpp",
   "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_packer_ex.cpp",
   "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_source.cpp",
@@ -97,6 +100,7 @@ image_native_ios_sources = [
   # image_napi
   "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_error_convert.cpp",
   "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_napi_utils.cpp",
+  "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_animation_encoder_napi.cpp",
   "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_packer_napi.cpp",
   "//foundation/multimedia/image_framework/frameworks/kits/js/common/image_source_napi.cpp",
   "//foundation/multimedia/image_framework/frameworks/kits/js/common/native_module_ohos_image.cpp",

@@ -303,8 +303,29 @@ typedef enum {
      * @since 19
      */
     IMAGE_PACKER_INVALID_PARAMETER = 7800202,
+    /**
+     * @error Invalid state of ImagePacker or animation encoder, for example, the object has been released
+     *     or finalized.
+     * @since 26.0.0
+     */
+    IMAGE_PACKER_INVALID_STATE = 7800203,
+    /**
+     * @error Unsupported animation format.
+     * @since 26.0.0
+     */
+    IMAGE_PACKER_UNSUPPORTED_ANIMATION_FORMAT = 7800204,
+    /**
+     * @error The number of animation frames exceeds the upper limit.
+     * @since 26.0.0
+     */
+    IMAGE_PACKER_ANIMATION_FRAME_COUNT_EXCEEDED = 7800205,
     /** encode failed */
     IMAGE_ENCODE_FAILED = 7800301,
+    /**
+     * @error Failed to write animation data to the output.
+     * @since 26.0.0
+     */
+    IMAGE_PACKER_WRITE_FAILED = 7800302,
     /**
      * @error Invalid parameter for ImageReceiver
      * @since 20

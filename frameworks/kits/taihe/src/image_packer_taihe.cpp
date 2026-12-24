@@ -14,9 +14,13 @@
  */
 
 #include "image_common.h"
+#include "image_animation_encoder.h"
+#include "image_error_convert.h"
 #include "image_log.h"
 #include "image_packer.h"
 #include "image_packer_taihe.h"
+
+#include <new>
 #include "image_source_taihe.h"
 #include "image_taihe_utils.h"
 #include "image_trace.h"
@@ -44,6 +48,7 @@ namespace {
 namespace ANI::Image {
 const uint8_t BYTE_FULL = 0xFF;
 const int32_t SIZE = 100;
+const int32_t DEFAULT_ANIMATION_FRAME_DURATION = 100;
 const int32_t TYPE_IMAGE_SOURCE = 1;
 const int32_t TYPE_PIXEL_MAP = 2;
 const int32_t TYPE_PICTURE = 3;
@@ -200,8 +205,12 @@ static bool HandlePixelMapList(std::unique_ptr<ImagePackerTaiheContext>& context
 static bool ParsePackOptionOfDelayTimes(std::unique_ptr<ImagePackerTaiheContext>& context,
     PackingOptionsForSequence const& options)
 {
-    int32_t num;
+    int32_t num = 0;
     uint32_t len = options.delayTimeList.size();
+    if (len == 0 && context->frameCount > 0) {
+        IMAGE_LOGE("Invalid delayTimeList, empty");
+        return false;
+    }
     for (size_t i = 0; i < len; i++) {
         num = options.delayTimeList[i];
         if (num <= 0 || num > MASK_16) {
@@ -221,6 +230,11 @@ static bool ParsePackOptionOfDelayTimes(std::unique_ptr<ImagePackerTaiheContext>
 static bool ParsePackOptionOfFrameCount(std::unique_ptr<ImagePackerTaiheContext>& context,
     PackingOptionsForSequence const& options)
 {
+    constexpr uint32_t MAX_FRAME_COUNT = 10000;
+    if (options.frameCount == 0 || options.frameCount > MAX_FRAME_COUNT) {
+        IMAGE_LOGE("Invalid frameCount: %{public}u", options.frameCount);
+        return false;
+    }
     context->frameCount = options.frameCount;
     if (!HandlePixelMapList(context)) {
         return false;
@@ -634,8 +648,12 @@ static bool CopyBufferForTaihe(void *srcData, size_t dataLength,
         destData = nullptr;
         return true;
     }
+    if (dataLength > SECUREC_MEM_MAX_LEN) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "fail to copy input data");
+        return false;
+    }
 
-    destBuffer = std::make_unique<uint8_t[]>(dataLength);
+    destBuffer.reset(new (std::nothrow) uint8_t[dataLength]);
     if (destBuffer == nullptr) {
         IMAGE_LOGE("CopyBufferForTaihe: fail to allocate input buffer");
         ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "fail to allocate input buffer");
@@ -689,11 +707,16 @@ void ImagePackerImpl::PackBinaryImageToTiffFileSync(BinaryBufferInfo const& buff
     context->tiffOptions = ParseTiffOptions(options);
     if (!ParseTiffBufferInfo(bufferInfo, context)) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "Parse BinaryBufferInfo failed.");
+        return;
     }
 
     ImageTaiheUtils::HicheckerReport();
 
-    uint32_t ret = nativeImagePacker_->PackBinaryImageToTiffFile(context->pixelBufferInfo,
+    if (context->rImagePacker == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "ImagePacker is released");
+        return;
+    }
+    uint32_t ret = context->rImagePacker->PackBinaryImageToTiffFile(context->pixelBufferInfo,
         context->fd, context->tiffOptions);
     if (ret != OHOS::Media::SUCCESS) {
         uint32_t errorCode = (ret == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER) ?
@@ -712,6 +735,7 @@ array<uint8_t> ImagePackerImpl::PackBinaryImageToTiffDataSync(BinaryBufferInfo c
     context->tiffOptions = ParseTiffOptions(options);
     if (!ParseTiffBufferInfo(bufferInfo, context)) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "Parse BinaryBufferInfo failed.");
+        return array<uint8_t>(0);
     }
     uint32_t rowBytes = (context->pixelBufferInfo.bytesPerRow > 0) ?
                         context->pixelBufferInfo.bytesPerRow :
@@ -720,18 +744,28 @@ array<uint8_t> ImagePackerImpl::PackBinaryImageToTiffDataSync(BinaryBufferInfo c
     constexpr uint32_t TIFF_METADATA_MARGIN = 4096;  // Margin for TIFF header/IFD/metadata
     if (imageDataSize > std::numeric_limits<uint32_t>::max() - TIFF_METADATA_MARGIN) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "Image size too large.");
+        return array<uint8_t>(0);
     }
     uint32_t estimatedSize = static_cast<uint32_t>(imageDataSize) + TIFF_METADATA_MARGIN;
-    context->resultBuffer = std::make_unique<uint8_t[]>(estimatedSize);
+    context->resultBuffer.reset(new (std::nothrow) uint8_t[estimatedSize]);
+    if (context->resultBuffer == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "Alloc TIFF buffer failed");
+        return array<uint8_t>(0);
+    }
     uint32_t outputSize = static_cast<uint32_t>(estimatedSize);
     ImageTaiheUtils::HicheckerReport();
 
-    uint32_t ret = nativeImagePacker_->PackBinaryImageToTiffData(
+    if (context->rImagePacker == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "ImagePacker is released");
+        return array<uint8_t>(0);
+    }
+    uint32_t ret = context->rImagePacker->PackBinaryImageToTiffData(
         context->pixelBufferInfo, context->tiffOptions, context->resultBuffer.get(), outputSize);
     if (ret != OHOS::Media::SUCCESS) {
         uint32_t errorCode = (ret == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER) ?
             IMAGE_PACKER_INVALID_PARAMETER : IMAGE_ENCODE_FAILED;
         ImageTaiheUtils::ThrowExceptionError(errorCode, "PackBinaryImageToTiffData failed.");
+        return array<uint8_t>(0);
     }
 
     array<uint8_t> result(outputSize);
@@ -782,21 +816,38 @@ static bool FinalizePacking(std::unique_ptr<ImagePackerTaiheContext> &context, i
     }
 }
 
+static bool AllocatePackingBuffer(std::unique_ptr<ImagePackerTaiheContext> &context)
+{
+    IMAGE_LOGD("ImagePacker BufferSize %{public}" PRId64, context->resultBufferSize);
+    constexpr int64_t MAX_PACK_BUFFER_SIZE = 1LL * 1024 * 1024 * 1024;
+    int64_t allocSize = (context->resultBufferSize <= 0) ? GetDefaultBufferSize(context) : context->resultBufferSize;
+    if (allocSize <= 0 || allocSize > MAX_PACK_BUFFER_SIZE) {
+        ThrowPackingError(context, OHOS::Media::ERR_IMAGE_INVALID_PARAMETER,
+            "ImagePacker bufferSize exceeds the allowed maximum");
+        return false;
+    }
+    context->resultBuffer.reset(new (std::nothrow) uint8_t[static_cast<size_t>(allocSize)]);
+    context->resultBufferSize = allocSize;
+    if (context->resultBuffer == nullptr) {
+        int32_t innerEncodeErrorCode = static_cast<int32_t>(
+            context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : OHOS::Media::ERR_IMAGE_ENCODE_FAILED);
+        ThrowPackingError(context, innerEncodeErrorCode, "ImagePacker buffer alloc error");
+        return false;
+    }
+    return true;
+}
+
 static bool PackingExec(std::unique_ptr<ImagePackerTaiheContext> &context)
 {
     if (context->rImagePacker == nullptr) {
         ThrowPackingError(context, OHOS::Media::ERR_IMAGE_INVALID_PARAMETER, "ImagePacker is released");
         return false;
     }
-    IMAGE_LOGD("ImagePacker BufferSize %{public}" PRId64, context->resultBufferSize);
-    context->resultBuffer = std::make_unique<uint8_t[]>(
-        (context->resultBufferSize <= 0) ? GetDefaultBufferSize(context) : context->resultBufferSize);
-    int32_t innerEncodeErrorCode = static_cast<int32_t>(
-        context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : OHOS::Media::ERR_IMAGE_ENCODE_FAILED);
-    if (context->resultBuffer == nullptr) {
-        ThrowPackingError(context, innerEncodeErrorCode, "ImagePacker buffer alloc error");
+    if (!AllocatePackingBuffer(context)) {
         return false;
     }
+    int32_t innerEncodeErrorCode = static_cast<int32_t>(
+        context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : OHOS::Media::ERR_IMAGE_ENCODE_FAILED);
     auto startRes = context->rImagePacker->StartPacking(context->resultBuffer.get(),
     context->resultBufferSize, context->packOption);
     if (startRes != OHOS::Media::SUCCESS) {
@@ -1005,10 +1056,238 @@ void ImagePackerImpl::ReleaseSync()
 
 array<string> ImagePackerImpl::GetSupportedFormats()
 {
+    if (nativeImagePacker_ == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PACKER_INVALID_PARAMETER, "ImagePacker is released");
+        return array<string>(0);
+    }
     std::set<std::string> formats;
     nativeImagePacker_->GetSupportedFormats(formats);
     std::vector<std::string> vec(formats.begin(), formats.end());
     return ImageTaiheUtils::ToTaiheArrayString(vec);
+}
+
+static void ThrowAnimationError(uint32_t innerErrorCode, const std::string &errMsg = "")
+{
+    if (innerErrorCode == OHOS::Media::SUCCESS) {
+        return;
+    }
+    int32_t code = static_cast<int32_t>(
+        OHOS::Media::ImageErrorConvert::GetAnimationEncoderErrorCode(innerErrorCode));
+    ImageTaiheUtils::ThrowExceptionError(code,
+        errMsg.empty() ? OHOS::Media::ImageErrorConvert::GetAnimationEncoderErrorMessage(code) : errMsg);
+}
+
+static uint32_t ParseAnimationEncoderOptions(AnimationEncoderOptions const& options,
+    OHOS::Media::AnimationEncoderOptions &nativeOptions)
+{
+    const std::string formatStr = std::string(options.format);
+    if (!OHOS::Media::ParseAnimationEncoderFormat(formatStr, nativeOptions.format)) {
+        IMAGE_LOGE("ParseAnimationEncoderOptions, unsupported format %{public}s.", formatStr.c_str());
+        return OHOS::Media::ERR_IMAGE_MISMATCHED_FORMAT;
+    }
+    if (options.loopCount.has_value()) {
+        int32_t value = options.loopCount.value();
+        if (value < 0 || value > static_cast<int32_t>(OHOS::Media::MAX_ANIMATION_LOOP_COUNT)) {
+            IMAGE_LOGE("ParseAnimationEncoderOptions, invalid loopCount %{public}d.", value);
+            return OHOS::Media::ERR_IMAGE_INVALID_PARAMETER;
+        }
+        nativeOptions.loopCount = static_cast<uint16_t>(value);
+    }
+    if (options.quality.has_value()) {
+        int32_t value = options.quality.value();
+        if (value < 0) {
+            IMAGE_LOGE("ParseAnimationEncoderOptions, invalid quality %{public}d.", value);
+            return OHOS::Media::ERR_IMAGE_INVALID_PARAMETER;
+        }
+        nativeOptions.quality = static_cast<uint32_t>(value);
+    }
+    if (options.alphaCompression.has_value()) {
+        nativeOptions.alphaCompression = options.alphaCompression.value();
+    }
+    if (options.alphaQuality.has_value()) {
+        int32_t value = options.alphaQuality.value();
+        if (value < 0) {
+            IMAGE_LOGE("ParseAnimationEncoderOptions, invalid alphaQuality %{public}d.", value);
+            return OHOS::Media::ERR_IMAGE_INVALID_PARAMETER;
+        }
+        nativeOptions.alphaQuality = static_cast<uint32_t>(value);
+    }
+    if (options.frameCount.has_value()) {
+        int32_t value = options.frameCount.value();
+        if (value < 0) {
+            IMAGE_LOGE("ParseAnimationEncoderOptions, invalid frameCount %{public}d.", value);
+            return OHOS::Media::ERR_IMAGE_INVALID_PARAMETER;
+        }
+        nativeOptions.frameCount = static_cast<uint32_t>(value);
+    }
+    return OHOS::Media::SUCCESS;
+}
+
+AnimationEncoderImpl::AnimationEncoderImpl() : nativeEncoder_(nullptr) {}
+
+AnimationEncoderImpl::AnimationEncoderImpl(std::unique_ptr<OHOS::Media::AnimationEncoder> encoder)
+    : nativeEncoder_(encoder != nullptr ?
+          std::shared_ptr<OHOS::Media::AnimationEncoder>(encoder.release()) : nullptr)
+{
+}
+
+AnimationEncoderImpl::~AnimationEncoderImpl() {}
+
+int64_t AnimationEncoderImpl::GetImplPtr()
+{
+    return static_cast<int64_t>(reinterpret_cast<uintptr_t>(this));
+}
+
+void AnimationEncoderImpl::AddFramePromise(weak::PixelMap pixelMap, optional_view<int32_t> duration)
+{
+    if (!OHOS::Media::ImageSystemProperties::IsSystemApp()) {
+        IMAGE_LOGE("This interface can be called only by system apps");
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PERMISSIONS_FAILED,
+            "This interface can be called only by system apps.");
+        return;
+    }
+    if (!ImageTaiheUtils::IsValidPtr(pixelMap)) {
+        ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(IMAGE_PACKER_INVALID_PARAMETER),
+            "Invalid pixel map.");
+        return;
+    }
+    auto nativePixelMap = GetPixelMap(pixelMap->GetImplPtr());
+    if (nativePixelMap == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(IMAGE_PACKER_INVALID_PARAMETER),
+            "Invalid pixel map.");
+        return;
+    }
+    int32_t durationMs = duration.has_value() ? duration.value() : DEFAULT_ANIMATION_FRAME_DURATION;
+    if (durationMs <= 0) {
+        ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(IMAGE_PACKER_INVALID_PARAMETER),
+            "Invalid duration.");
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (nativeEncoder_ == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(IMAGE_PACKER_INVALID_STATE),
+            "The animation encoder has been released.");
+        return;
+    }
+    uint32_t ret = nativeEncoder_->AddFrame(*nativePixelMap, durationMs);
+    if (ret != OHOS::Media::SUCCESS) {
+        IMAGE_LOGE("AnimationEncoder AddFrame failed, ret=%{public}u.", ret);
+        ThrowAnimationError(ret);
+    }
+}
+
+void AnimationEncoderImpl::FinalizeToFdPromise(int32_t fd)
+{
+    if (!OHOS::Media::ImageSystemProperties::IsSystemApp()) {
+        IMAGE_LOGE("This interface can be called only by system apps");
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PERMISSIONS_FAILED,
+            "This interface can be called only by system apps.");
+        return;
+    }
+    if (fd < 0) {
+        ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(IMAGE_PACKER_INVALID_PARAMETER),
+            "Invalid fd.");
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (nativeEncoder_ == nullptr) {
+        ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(IMAGE_PACKER_INVALID_STATE),
+            "The animation encoder has been released.");
+        return;
+    }
+    uint32_t ret = nativeEncoder_->Finalize(fd);
+    if (ret != OHOS::Media::SUCCESS) {
+        IMAGE_LOGE("AnimationEncoder FinalizeToFd failed, ret=%{public}u.", ret);
+        ThrowAnimationError(ret);
+    }
+}
+
+array<uint8_t> AnimationEncoderImpl::FinalizeToDataPromise()
+{
+    if (!OHOS::Media::ImageSystemProperties::IsSystemApp()) {
+        IMAGE_LOGE("This interface can be called only by system apps");
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PERMISSIONS_FAILED,
+            "This interface can be called only by system apps.");
+        return array<uint8_t>(0);
+    }
+    std::unique_ptr<uint8_t[]> outData;
+    size_t outDataSize = 0;
+    uint32_t ret = OHOS::Media::SUCCESS;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (nativeEncoder_ == nullptr) {
+            ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(IMAGE_PACKER_INVALID_STATE),
+                "The animation encoder has been released.");
+            return array<uint8_t>(0);
+        }
+        ret = nativeEncoder_->Finalize(outData, outDataSize);
+    }
+    if (ret != OHOS::Media::SUCCESS) {
+        IMAGE_LOGE("AnimationEncoder FinalizeToData failed, ret=%{public}u.", ret);
+        ThrowAnimationError(ret);
+        return array<uint8_t>(0);
+    }
+    array<uint8_t> result = ImageTaiheUtils::CreateTaiheArrayBuffer(outData.get(), outDataSize);
+    if (result.empty()) {
+        ThrowAnimationError(static_cast<uint32_t>(IMAGE_COPY_FAILED));
+        return array<uint8_t>(0);
+    }
+    return result;
+}
+
+void AnimationEncoderImpl::Release()
+{
+    if (!OHOS::Media::ImageSystemProperties::IsSystemApp()) {
+        IMAGE_LOGE("This interface can be called only by system apps");
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PERMISSIONS_FAILED,
+            "This interface can be called only by system apps.");
+        return;
+    }
+    std::shared_ptr<OHOS::Media::AnimationEncoder> encoder;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        encoder = std::move(nativeEncoder_);
+    }
+    if (encoder != nullptr) {
+        encoder->Release();
+    }
+}
+
+AnimationEncoder ImagePackerImpl::CreateAnimationEncoderPromise(AnimationEncoderOptions const& options)
+{
+    OHOS::Media::ImageTrace imageTrace("ImagePackerTaihe::CreateAnimationEncoderPromise");
+    if (!OHOS::Media::ImageSystemProperties::IsSystemApp()) {
+        IMAGE_LOGE("This interface can be called only by system apps");
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_PERMISSIONS_FAILED,
+            "This interface can be called only by system apps.");
+        return make_holder<AnimationEncoderImpl, AnimationEncoder>();
+    }
+    if (nativeImagePacker_ == nullptr || isRelease) {
+        ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(IMAGE_PACKER_INVALID_STATE),
+            "The image packer has been released.");
+        return make_holder<AnimationEncoderImpl, AnimationEncoder>();
+    }
+    OHOS::Media::AnimationEncoderOptions nativeOptions;
+    uint32_t parseRet = ParseAnimationEncoderOptions(options, nativeOptions);
+    if (parseRet != OHOS::Media::SUCCESS) {
+        IMAGE_LOGE("invalid animation encoder options, ret=%{public}u.", parseRet);
+        int32_t code = static_cast<int32_t>(
+            OHOS::Media::ImageErrorConvert::GetAnimationEncoderErrorCode(parseRet));
+        ImageTaiheUtils::ThrowExceptionError(code,
+            parseRet == OHOS::Media::ERR_IMAGE_MISMATCHED_FORMAT ? "Unsupported animation format." :
+                                                                   "Invalid animation encoder options.");
+        return make_holder<AnimationEncoderImpl, AnimationEncoder>();
+    }
+    std::unique_ptr<OHOS::Media::AnimationEncoder> nativeEncoder = nullptr;
+    uint32_t ret = OHOS::Media::ImagePacker::CreateAnimationEncoder(nativeOptions, nativeEncoder);
+    if (ret != OHOS::Media::SUCCESS || nativeEncoder == nullptr) {
+        IMAGE_LOGE("CreateAnimationEncoder failed, ret=%{public}u.", ret);
+        uint32_t errorCode = ret == OHOS::Media::SUCCESS ? OHOS::Media::ERR_IMAGE_ENCODE_FAILED : ret;
+        ThrowAnimationError(errorCode,
+            errorCode == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER ? "Invalid animation encoder options." : "");
+        return make_holder<AnimationEncoderImpl, AnimationEncoder>();
+    }
+    return make_holder<AnimationEncoderImpl, AnimationEncoder>(std::move(nativeEncoder));
 }
 
 ImagePacker CreateImagePacker()

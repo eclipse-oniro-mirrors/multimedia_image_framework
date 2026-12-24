@@ -16,6 +16,8 @@
 #include "image_packer_napi.h"
 
 #include <new>
+#include <string>
+#include "image_animation_encoder_napi.h"
 #include "image_common.h"
 #include "image_log.h"
 #include "image_utils.h"
@@ -59,6 +61,12 @@ static std::vector<struct ImageEnum> sPackingDynamicRangeMap = {
     {"AUTO", 0, ""},
     {"SDR", 1, ""},
 };
+
+#ifndef IMAGE_ANIMATION_ENCODER_DISABLED
+static std::vector<struct ImageEnum> sAnimationFormatMap = {
+    {"WEBP", 0, "image/webp"},
+};
+#endif
 
 const int ARGS_THREE = 3;
 const int ARGS_FOUR = 4;
@@ -260,7 +268,7 @@ static void BuildMsgOnError(ImagePackerAsyncContext* ctx, bool assertion,
     ctx->error.msg = msg;
 }
 
-static int64_t getDefaultBufferSize(int32_t width, int32_t height)
+static int64_t GetDefaultBufferSize(int32_t width, int32_t height)
 {
     if (width <= SIZE_256 && height <= SIZE_256) {
         return FILE_SIZE_300K;
@@ -277,7 +285,7 @@ static int64_t getDefaultBufferSize(int32_t width, int32_t height)
     return DEFAULT_BUFFER_SIZE;
 }
 
-static int64_t getDefaultBufferSize(ImagePackerAsyncContext *context)
+static int64_t GetDefaultBufferSize(ImagePackerAsyncContext *context)
 {
     if (context == nullptr) {
         return DEFAULT_BUFFER_SIZE;
@@ -297,7 +305,7 @@ static int64_t getDefaultBufferSize(ImagePackerAsyncContext *context)
     if (imageInfo.size.width <= 0 || imageInfo.size.height <= 0) {
         return DEFAULT_BUFFER_SIZE;
     }
-    return getDefaultBufferSize(imageInfo.size.width, imageInfo.size.height);
+    return GetDefaultBufferSize(imageInfo.size.width, imageInfo.size.height);
 }
 
 #if !defined(IOS_PLATFORM) && !defined(ANDROID_PLATFORM)
@@ -335,7 +343,7 @@ STATIC_EXEC_FUNC(Packing)
     auto context = static_cast<ImagePackerAsyncContext*>(data);
     IMAGE_LOGD("ImagePacker BufferSize %{public}" PRId64, context->resultBufferSize);
     constexpr int64_t MAX_PACK_BUFFER_SIZE = 1LL * 1024 * 1024 * 1024;
-    int64_t allocSize = (context->resultBufferSize <= 0) ? getDefaultBufferSize(context) : context->resultBufferSize;
+    int64_t allocSize = (context->resultBufferSize <= 0) ? GetDefaultBufferSize(context) : context->resultBufferSize;
     if (allocSize <= 0 || allocSize > MAX_PACK_BUFFER_SIZE) {
         BuildMsgOnError(context, false, "ImagePacker bufferSize exceeds the allowed maximum",
             static_cast<int32_t>(ERR_IMAGE_TOO_LARGE));
@@ -450,7 +458,20 @@ STATIC_COMPLETE_FUNC(Packing)
     CommonCallbackRoutine(env, context, result);
 }
 
-napi_value ImagePackerNapi::Init(napi_env env, napi_value exports)
+static bool SaveImagePackerConstructor(napi_env env, napi_value constructor, napi_ref &constructorRef)
+{
+    if (!IMG_IS_OK(napi_create_reference(env, constructor, 1, &constructorRef))) {
+        IMAGE_LOGE("create reference fail");
+        return false;
+    }
+    auto ctorContext = new NapiConstructorContext();
+    ctorContext->env_ = env;
+    ctorContext->ref_ = constructorRef;
+    napi_add_env_cleanup_hook(env, ImageNapiUtils::CleanUpConstructorContext, ctorContext);
+    return true;
+}
+
+bool ImagePackerNapi::DefineImagePackerClass(napi_env env, napi_value exports)
 {
     napi_property_descriptor props[] = {
         DECLARE_NAPI_FUNCTION("packing", Packing),
@@ -461,44 +482,55 @@ napi_value ImagePackerNapi::Init(napi_env env, napi_value exports)
         DECLARE_NAPI_FUNCTION("packToFileFromPixelmapSequence", PackToFile),
         DECLARE_NAPI_FUNCTION("packBinaryImageToTiffFile", PackBinaryImageToTiffFile),
         DECLARE_NAPI_FUNCTION("packBinaryImageToTiffData", PackBinaryImageToTiffData),
+#ifndef IMAGE_ANIMATION_ENCODER_DISABLED
+        DECLARE_NAPI_FUNCTION("createAnimationEncoder", CreateAnimationEncoder),
+#endif
         DECLARE_NAPI_FUNCTION("release", Release),
         DECLARE_NAPI_GETTER("supportedFormats", GetSupportedFormats),
     };
+    napi_value constructor = nullptr;
+    if (!IMG_IS_OK(napi_define_class(env, CLASS_NAME_IMAGEPACKER.c_str(), NAPI_AUTO_LENGTH, Constructor,
+        nullptr, IMG_ARRAY_SIZE(props), props, &constructor))) {
+        IMAGE_LOGE("define class fail");
+        return false;
+    }
+    if (!SaveImagePackerConstructor(env, constructor, sConstructor_)) {
+        return false;
+    }
+    if (!IMG_IS_OK(napi_set_named_property(env, exports, CLASS_NAME_IMAGEPACKER.c_str(), constructor))) {
+        IMAGE_LOGE("set named property fail");
+        return false;
+    }
+    return true;
+}
+
+napi_value ImagePackerNapi::Init(napi_env env, napi_value exports)
+{
+    if (!DefineImagePackerClass(env, exports)) {
+        return nullptr;
+    }
     napi_property_descriptor static_prop[] = {
         DECLARE_NAPI_STATIC_FUNCTION("createImagePacker", CreateImagePacker),
         DECLARE_NAPI_STATIC_FUNCTION("getImagePackerSupportedFormats", GetImagePackerSupportedFormats),
         DECLARE_NAPI_PROPERTY("PackingDynamicRange",
             ImageNapiUtils::CreateEnumTypeObject(env, napi_number, sPackingDynamicRangeMap)),
+#ifndef IMAGE_ANIMATION_ENCODER_DISABLED
+        DECLARE_NAPI_PROPERTY("AnimationFormat",
+            ImageNapiUtils::CreateEnumTypeObject(env, napi_string, sAnimationFormatMap)),
+#endif
     };
-
-    napi_value constructor = nullptr;
-
-    IMG_NAPI_CHECK_RET_D(IMG_IS_OK(
-        napi_define_class(env, CLASS_NAME_IMAGEPACKER.c_str(), NAPI_AUTO_LENGTH, Constructor,
-        nullptr, IMG_ARRAY_SIZE(props), props, &constructor)), nullptr,
-        IMAGE_LOGE("define class fail")
-    );
-
-    IMG_NAPI_CHECK_RET_D(IMG_IS_OK(
-        napi_create_reference(env, constructor, 1, &sConstructor_)),
-        nullptr,
-        IMAGE_LOGE("create reference fail")
-    );
-    auto ctorContext = new NapiConstructorContext();
-    ctorContext->env_ = env;
-    ctorContext->ref_ = sConstructor_;
-    napi_add_env_cleanup_hook(env, ImageNapiUtils::CleanUpConstructorContext, ctorContext);
-
-    IMG_NAPI_CHECK_RET_D(IMG_IS_OK(
-        napi_set_named_property(env, exports, CLASS_NAME_IMAGEPACKER.c_str(), constructor)),
-        nullptr,
-        IMAGE_LOGE("set named property fail")
-    );
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(
         napi_define_properties(env, exports, IMG_ARRAY_SIZE(static_prop), static_prop)),
         nullptr,
         IMAGE_LOGE("define properties fail")
     );
+
+#ifndef IMAGE_ANIMATION_ENCODER_DISABLED
+    if (AnimationEncoderNapi::Init(env, exports) == nullptr) {
+        IMAGE_LOGE("init AnimationEncoderNapi fail");
+        return nullptr;
+    }
+#endif
 
     IMAGE_LOGD("Init success");
     return exports;
@@ -520,7 +552,7 @@ napi_value ImagePackerNapi::Constructor(napi_env env, napi_callback_info info)
             pImgPackerNapi->nativeImgPck = sImgPck_;
             sImgPck_ = nullptr;
             status = napi_wrap(env, thisVar, reinterpret_cast<void *>(pImgPackerNapi.get()),
-                               ImagePackerNapi::Destructor, nullptr, nullptr);
+                ImagePackerNapi::Destructor, nullptr, nullptr);
             if (status == napi_ok) {
                 pImgPackerNapi.release();
                 return thisVar;
@@ -635,7 +667,7 @@ static int32_t parseEmbedThumbnailMaxSize(napi_env env, napi_value root)
 static int64_t parseBufferSize(napi_env env, napi_value root, ImagePackerAsyncContext *context = nullptr)
 {
     napi_value tempValue = nullptr;
-    int64_t defaultSize = getDefaultBufferSize(context);
+    int64_t defaultSize = GetDefaultBufferSize(context);
     int64_t tmpNumber = defaultSize;
     if (napi_get_named_property(env, root, "bufferSize", &tempValue) != napi_ok) {
         IMAGE_LOGI("No bufferSize, Using default");
@@ -649,7 +681,7 @@ static int64_t parseBufferSize(napi_env env, napi_value root, ImagePackerAsyncCo
     return tmpNumber;
 }
 
-static bool handlePixelMapList(ImagePackerAsyncContext* context)
+static bool HandlePixelMapList(ImagePackerAsyncContext* context)
 {
     if (context->frameCount == 0) {
         IMAGE_LOGE("Parameter input error, invalid frameCount");
@@ -720,15 +752,15 @@ static bool parsePackOptionOfFrameCout(napi_env env, napi_value root, ImagePacke
     uint32_t count = 0;
     napi_status status = napi_get_value_uint32(env, tmpValue, &count);
     // frameCount drives a fill-up loop that can otherwise expand vectors to 2^32 entries.
-    constexpr uint32_t MAX_FRAME_COUNT = 10000;
-    bool invalidCount = status != napi_ok || count == 0 || count > MAX_FRAME_COUNT;
+    constexpr uint32_t maxFrameCount = 10000;
+    bool invalidCount = status != napi_ok || count == 0 || count > maxFrameCount;
     if (invalidCount) {
         IMAGE_LOGE("Invalid frameCount: %{public}u", count);
         context->frameCount = 0;
         return false;
     }
     context->frameCount = count;
-    if (!handlePixelMapList(context)) {
+    if (!HandlePixelMapList(context)) {
         return false;
     }
     return parsePackOptionOfdelayTimes(env, root, context);
@@ -1285,6 +1317,89 @@ napi_value ImagePackerNapi::GetSupportedFormats(napi_env env, napi_callback_info
     return result;
 }
 
+#ifndef IMAGE_ANIMATION_ENCODER_DISABLED
+std::shared_ptr<ImagePacker> ImagePackerNapi::GetAnimationEncoderPacker(napi_env env, napi_value thisVar,
+    napi_deferred deferred)
+{
+    ImagePackerNapi *constructor = nullptr;
+    napi_status status = napi_unwrap(env, thisVar, reinterpret_cast<void**>(&constructor));
+    if (!IMG_IS_OK(status) || constructor == nullptr) {
+        bool isImagePacker = false;
+        napi_value ctorValue = nullptr;
+        if (sConstructor_ != nullptr &&
+            napi_get_reference_value(env, sConstructor_, &ctorValue) == napi_ok &&
+            napi_instanceof(env, thisVar, ctorValue, &isImagePacker) == napi_ok && isImagePacker) {
+            IMAGE_LOGE("ImagePacker has been released");
+            AnimationEncoderNapi::RejectPromise(env, deferred, ERR_MEDIA_INVALID_OPERATION,
+                "The image packer has been released.");
+        } else {
+            IMAGE_LOGE("fail to unwrap ImagePacker");
+            AnimationEncoderNapi::RejectPromise(env, deferred, ERR_IMAGE_INVALID_PARAMETER, "Invalid image packer.");
+        }
+        return nullptr;
+    }
+    if (constructor->isRelease) {
+        IMAGE_LOGE("ImagePacker has been released");
+        AnimationEncoderNapi::RejectPromise(env, deferred, ERR_MEDIA_INVALID_OPERATION,
+            "The image packer has been released.");
+        return nullptr;
+    }
+    std::shared_ptr<ImagePacker> packer = constructor->nativeImgPck;
+    if (packer == nullptr) {
+        IMAGE_LOGE("ImagePacker native instance is nullptr");
+        AnimationEncoderNapi::RejectPromise(env, deferred, ERR_MEDIA_INVALID_OPERATION,
+            "The image packer has been released.");
+    }
+    return packer;
+}
+
+napi_value ImagePackerNapi::CreateAnimationEncoder(napi_env env, napi_callback_info info)
+{
+    ImageTrace imageTrace("ImagePackerNapi::CreateAnimationEncoder");
+    napi_value result = nullptr;
+    napi_deferred deferred = nullptr;
+
+    napi_status status;
+    napi_value thisVar = nullptr;
+    napi_value argValue[NUM_2] = {0};
+    size_t argCount = NUM_2;
+    IMG_JS_ARGS(env, info, status, argCount, argValue, thisVar);
+    if (!IMG_IS_OK(status) || argCount != NUM_1) {
+        IMAGE_LOGE("Invalid args count %{public}zu", argCount);
+        return ImageNapiUtils::ThrowExceptionError(env, COMMON_ERR_INVALID_PARAMETER,
+            "Parameter error. Incorrect parameter count. Expected: 1, Actual: " + std::to_string(argCount));
+    }
+    if (!AnimationEncoderNapi::ValidateCreateOptionsTypes(env, argValue[NUM_0])) {
+        napi_value undef = nullptr;
+        napi_get_undefined(env, &undef);
+        return undef;
+    }
+
+    if (napi_create_promise(env, &deferred, &result) != napi_ok) {
+        IMAGE_LOGE("create promise failed");
+        napi_get_undefined(env, &result);
+        return result;
+    }
+    if (!ImageSystemProperties::IsSystemApp()) {
+        IMAGE_LOGE("CreateAnimationEncoder can be called only by system apps");
+        AnimationEncoderNapi::RejectPromise(env, deferred, IMAGE_PERMISSIONS_FAILED,
+            "This interface can be called only by system apps.");
+        return result;
+    }
+
+    std::shared_ptr<ImagePacker> packer = GetAnimationEncoderPacker(env, thisVar, deferred);
+    if (packer == nullptr) {
+        return result;
+    }
+
+    napi_value encoderValue = AnimationEncoderNapi::CreateFromOptions(env, deferred, argValue[NUM_0]);
+    if (encoderValue != nullptr) {
+        napi_resolve_deferred(env, deferred, encoderValue);
+    }
+    return result;
+}
+
+#endif
 STATIC_EXEC_FUNC(Release)
 {
     IMAGE_LOGD("%{public}s IN", __func__);

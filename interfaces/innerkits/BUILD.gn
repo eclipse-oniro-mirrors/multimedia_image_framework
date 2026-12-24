@@ -172,6 +172,8 @@ if (use_clang_android) {
       "${image_subsystem}/frameworks/innerkitsimpl/picture/auxiliary_picture.cpp",
       "${image_subsystem}/frameworks/innerkitsimpl/picture/picture.cpp",
       "${image_subsystem}/plugins/common/libs/image/libextplugin/src/hdr/jpeg_mpf_parser.cpp",
+      "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/animation_encoder.cpp",
+      "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/webp_animation_encoder.cpp",
       "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_packer.cpp",
       "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_packer_ex.cpp",
       "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_source.cpp",
@@ -207,6 +209,8 @@ if (use_clang_android) {
     if (use_mingw_win) {
       defines = image_decode_windows_defines
       sources -= [
+        "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/animation_encoder.cpp",
+        "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/webp_animation_encoder.cpp",
         "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_packer.cpp",
         "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_packer_ex.cpp",
         "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/stream/src/buffer_packer_stream.cpp",
@@ -225,6 +229,8 @@ if (use_clang_android) {
     } else if (use_clang_mac) {
       defines = image_decode_mac_defines
       sources -= [
+        "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/animation_encoder.cpp",
+        "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/webp_animation_encoder.cpp",
         "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_packer.cpp",
         "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/codec/src/image_packer_ex.cpp",
         "//foundation/multimedia/image_framework/frameworks/innerkitsimpl/stream/src/buffer_packer_stream.cpp",
@@ -279,6 +285,11 @@ if (use_clang_android) {
         "opengles:libGLES",
         "jsoncpp:jsoncpp",
       ]
+      if (image_use_new_skia) {
+        external_deps += [ "skia:libwebpm133" ]
+      } else {
+        external_deps += [ "skia:libwebp" ]
+      }
       public_external_deps = [
         "graphic_2d:color_manager",
         "graphic_surface:surface",

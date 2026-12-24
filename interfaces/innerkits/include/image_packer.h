@@ -16,8 +16,10 @@
 #ifndef INTERFACES_INNERKITS_INCLUDE_IMAGE_PACKER_H
 #define INTERFACES_INNERKITS_INCLUDE_IMAGE_PACKER_H
 
+#include <memory>
 #include <set>
 #include <vector>
+#include "image_animation_encoder.h"
 #include "image_source.h"
 #include "image_type.h"
 #include "nocopyable.h"
@@ -209,6 +211,13 @@ public:
     uint32_t PackBinaryImageToTiffData(const PixelBufferInfo &bufferInfo,
                                        const PackingOptionsForTiff &option,
                                        uint8_t *outputData, uint32_t &outputSize);
+
+    /**
+     * Create an incremental animation encoder, frames can be appended one by one.
+     * Only WebP animation is supported currently.
+     */
+    static uint32_t CreateAnimationEncoder(const AnimationEncoderOptions &options,
+                                           std::unique_ptr<AnimationEncoder> &encoder);
 
 protected:
     uint32_t StartPackingAdapter(PackerStream &outputStream, const PackOption &option);
