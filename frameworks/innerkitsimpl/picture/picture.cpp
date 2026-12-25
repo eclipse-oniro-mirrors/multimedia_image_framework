@@ -741,6 +741,14 @@ std::unique_ptr<PixelMap> Picture::GetHdrComposedPixelMap()
 
 std::unique_ptr<PixelMap> Picture::GetHdrComposedPixelMap(PixelFormat pixelFormat)
 {
+    // Legacy interface without error output: the error code is discarded on purpose.
+    uint32_t discardedErrorCode = SUCCESS;
+    return GetHdrComposedPixelMap(pixelFormat, discardedErrorCode);
+}
+
+std::unique_ptr<PixelMap> Picture::GetHdrComposedPixelMap(PixelFormat pixelFormat, uint32_t &errorCode)
+{
+    errorCode = SUCCESS;
     ImageTrace imageTrace("Picture::GetHdrComposedPixelMap pixelFormat is %d", pixelFormat);
     std::shared_ptr<PixelMap> gainmap = GetGainmapPixelMap();
     bool cond = mainPixelMap_ == nullptr || gainmap == nullptr;
@@ -748,6 +756,12 @@ std::unique_ptr<PixelMap> Picture::GetHdrComposedPixelMap(PixelFormat pixelForma
     cond = mainPixelMap_->GetAllocatorType() != AllocatorType::DMA_ALLOC || mainPixelMap_->GetFd() == nullptr ||
            gainmap->GetAllocatorType() != AllocatorType::DMA_ALLOC || gainmap->GetFd() == nullptr;
     CHECK_ERROR_RETURN_RET_LOG(cond, nullptr, "Unsupport HDR compose, only support the DMA allocation.");
+#if defined(IS_EMULATOR)
+    // HDR compose depends on VPE, which is not supported on emulator.
+    errorCode = ERR_IMAGE_EMULATOR_UNSUPPORT;
+    IMAGE_LOGE("GetHdrComposedPixelMap is unsupported on emulator.");
+    return nullptr;
+#endif
     sptr<SurfaceBuffer> baseSptr(reinterpret_cast<SurfaceBuffer*>(mainPixelMap_->GetFd()));
     VpeUtils::SetSbMetadataType(baseSptr, CM_IMAGE_HDR_VIVID_DUAL);
     sptr<SurfaceBuffer> gainmapSptr(reinterpret_cast<SurfaceBuffer*>(gainmap->GetFd()));
@@ -1307,8 +1321,16 @@ bool Picture::IsValidPictureMetadataType(MetadataType metadataType)
 
 bool Picture::HdrComposeToMainPixel()
 {
+    // Legacy interface without error output: the error code is discarded on purpose.
+    uint32_t discardedErrorCode = SUCCESS;
+    return HdrComposeToMainPixel(discardedErrorCode);
+}
+
+bool Picture::HdrComposeToMainPixel(uint32_t &errorCode)
+{
+    errorCode = SUCCESS;
     CHECK_ERROR_RETURN_RET_LOG(!HasAuxiliaryPicture(AuxiliaryPictureType::GAINMAP), false, "No Gainmap Compose");
-    auto pixel = GetHdrComposedPixelMap();
+    auto pixel = GetHdrComposedPixelMap(PixelFormat::UNKNOWN, errorCode);
     CHECK_ERROR_RETURN_RET_LOG(pixel == nullptr, false, "HdrComposeToMainPixel failed");
     std::shared_ptr sharedPixel = std::move(pixel);
     SetMainPixel(sharedPixel);

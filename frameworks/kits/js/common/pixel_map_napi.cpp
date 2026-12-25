@@ -3119,6 +3119,23 @@ napi_value PixelMapNapi::CreatePixelMapSync(napi_env env, napi_callback_info inf
     return result;
 }
 
+#if defined(IS_EMULATOR)
+// 10-bit formats and Y8 support DMA on real devices, but emulator cannot allocate them.
+static bool IsEmulatorUnsupportedDmaOptions(const InitializationOptions &opts)
+{
+    return opts.allocatorType == AllocatorType::DMA_ALLOC &&
+        (ImageUtils::Is10Bit(opts.pixelFormat) || opts.pixelFormat == PixelFormat::Y8);
+}
+
+// Capabilities that depend on HDR DMA buffers or VPE are unavailable on emulator.
+static napi_value ThrowEmulatorUnsupport(napi_env env, const char *apiName)
+{
+    IMAGE_LOGE("%{public}s is unsupported on emulator.", apiName);
+    return ImageNapiUtils::ThrowExceptionError(env, ERR_IMAGE_EMULATOR_UNSUPPORT,
+        "Capability not supported on emulator.", true);
+}
+#endif
+
 STATIC_EXEC_FUNC(CreatePixelMapUsingAllocator)
 {
     if (data == nullptr) {
@@ -3262,6 +3279,11 @@ napi_value PixelMapNapi::CreatePixelMapUsingAllocator(napi_env env, napi_callbac
         return ImageNapiUtils::ThrowExceptionError(env, ERR_MEDIA_UNSUPPORT_OPERATION,
             "Unsupported allocator type.");
     }
+#if defined(IS_EMULATOR)
+    if (IsEmulatorUnsupportedDmaOptions(asyncContext->opts)) {
+        return ThrowEmulatorUnsupport(env, "createPixelMapUsingAllocator");
+    }
+#endif
     IMAGE_LOGD("%{public}s %{public}d,%{public}d.", __func__, allocatorType, asyncContext->opts.allocatorType);
     napi_create_promise(env, &(asyncContext->deferred), &result);
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "CreatePixelMap", CreatePixelMapUsingAllocatorExec,
@@ -3351,6 +3373,11 @@ napi_value PixelMapNapi::CreatePixelMapUsingAllocatorSync(napi_env env, napi_cal
         return ImageNapiUtils::ThrowExceptionError(env, ERR_MEDIA_UNSUPPORT_OPERATION,
             "Unsupported allocator type.");
     }
+#if defined(IS_EMULATOR)
+    if (IsEmulatorUnsupportedDmaOptions(asyncContext->opts)) {
+        return ThrowEmulatorUnsupport(env, "createPixelMapUsingAllocatorSync");
+    }
+#endif
     CreatePixelMapUsingAllocatorExec(env, static_cast<void*>((asyncContext).get()));
     status = napi_get_reference_value(env, sConstructor_, &constructor);
     if (IMG_IS_OK(status)) {
@@ -6506,6 +6533,26 @@ napi_value PixelMapNapi::CropSync(napi_env env, napi_callback_info info)
     return result;
 }
 
+// Builds the error object toSdr() reports for a failed context.
+static void CreateToSdrErrorObj(napi_env env, const PixelMapAsyncContext *context, napi_value &error)
+{
+#if defined(IS_EMULATOR)
+    if (context->status == ERR_IMAGE_EMULATOR_UNSUPPORT) {
+        ImageNapiUtils::CreateErrorObj(env, error, context->status, "Capability not supported on emulator.", true);
+        return;
+    }
+#endif
+    if (context->status == ERR_MEDIA_INVALID_OPERATION) {
+        ImageNapiUtils::CreateErrorObj(env, error, context->status, "The pixelmap is not hdr.");
+    } else if (context->status == IMAGE_RESULT_GET_SURFAC_FAILED) {
+        ImageNapiUtils::CreateErrorObj(env, error, ERR_MEDIA_INVALID_OPERATION, "Alloc new memory failed.");
+    } else if (context->status == ERR_RESOURCE_UNAVAILABLE) {
+        ImageNapiUtils::CreateErrorObj(env, error, ERR_MEDIA_INVALID_OPERATION, "Pixelmap is not editable");
+    } else {
+        ImageNapiUtils::CreateErrorObj(env, error, ERR_MEDIA_INVALID_OPERATION, "Internal error.");
+    }
+}
+
 STATIC_COMPLETE_FUNC(ToSdr)
 {
     auto context = static_cast<PixelMapAsyncContext*>(data);
@@ -6529,14 +6576,8 @@ STATIC_COMPLETE_FUNC(ToSdr)
         napi_value value = nullptr;
         napi_get_undefined(env, &value);
         result[NUM_1] = value;
-    } else if (context->status == ERR_MEDIA_INVALID_OPERATION) {
-        ImageNapiUtils::CreateErrorObj(env, result[NUM_0], context->status, "The pixelmap is not hdr.");
-    } else if (context->status == IMAGE_RESULT_GET_SURFAC_FAILED) {
-        ImageNapiUtils::CreateErrorObj(env, result[NUM_0], ERR_MEDIA_INVALID_OPERATION, "Alloc new memory failed.");
-    } else if (context->status == ERR_RESOURCE_UNAVAILABLE) {
-        ImageNapiUtils::CreateErrorObj(env, result[NUM_0], ERR_MEDIA_INVALID_OPERATION, "Pixelmap is not editable");
     } else {
-        ImageNapiUtils::CreateErrorObj(env, result[NUM_0], ERR_MEDIA_INVALID_OPERATION, "Internal error.");
+        CreateToSdrErrorObj(env, context, result[NUM_0]);
     }
     if (context->deferred) {
         if (context->status == SUCCESS) {
@@ -6561,6 +6602,12 @@ static void ToSdrExec(napi_env env, PixelMapAsyncContext* context)
         IMAGE_LOGE("ToSdrExec null context");
         return;
     }
+#if defined(IS_EMULATOR)
+    // HDR to SDR conversion depends on VPE, which is not supported on emulator.
+    IMAGE_LOGE("ToSdr is unsupported on emulator.");
+    context->status = ERR_IMAGE_EMULATOR_UNSUPPORT;
+    return;
+#endif
     if (!context->nConstructor->GetPixelNapiEditable()) {
         IMAGE_LOGE("ToSdrExec pixelmap is not editable");
         context->status = ERR_RESOURCE_UNAVAILABLE;
@@ -7367,6 +7414,10 @@ napi_value PixelMapNapi::GetMetadata(napi_env env, napi_callback_info info)
         !nVal.context->nConstructor->nativePixelMap_) {
         return ImageNapiUtils::ThrowExceptionError(env, COMMON_ERR_INVALID_PARAMETER, "Fail to unwrap context");
     }
+#if defined(IS_EMULATOR)
+    // HDR metadata is carried by the DMA buffer through VPE, which is not supported on emulator.
+    return ThrowEmulatorUnsupport(env, "getMetadata");
+#endif
     std::shared_ptr<PixelMap> pixelMap = nVal.context->nConstructor->nativePixelMap_;
     if (pixelMap->GetAllocatorType() != AllocatorType::DMA_ALLOC ||
         pixelMap->IsUseDefaultDmaNopadding()) {
@@ -7677,6 +7728,10 @@ napi_value PixelMapNapi::SetMetadataSync(napi_env env, napi_callback_info info)
         return ImageNapiUtils::ThrowExceptionError(
             env, ERR_IMAGE_INVALID_PARAMETER, "Invalid parameter");
     }
+#if defined(IS_EMULATOR)
+    // HDR metadata is carried by the DMA buffer through VPE, which is not supported on emulator.
+    return ThrowEmulatorUnsupport(env, "setMetadataSync");
+#endif
     std::shared_ptr<PixelMap> pixelMap = nVal.context->nConstructor->nativePixelMap_;
     if (pixelMap->GetAllocatorType() != AllocatorType::DMA_ALLOC ||
         pixelMap->IsUseDefaultDmaNopadding()) {
@@ -7696,18 +7751,15 @@ napi_value PixelMapNapi::SetMetadataSync(napi_env env, napi_callback_info info)
     return nVal.result;
 }
 
-napi_value PixelMapNapi::SetMetadata(napi_env env, napi_callback_info info)
+// Records ERR_IMAGE_INVALID_PARAMETER on the context when the setMetadata() arguments are malformed.
+// Leaves no context when prepareNapiEnv() failed before creating one, so the caller has to check nVal.context.
+static void ValidateSetMetadataArgs(napi_env env, napi_callback_info info, NapiValues &nVal, napi_value argValue[])
 {
-    IMAGE_LOGD("SetMetadataSync IN");
-    NapiValues nVal;
-    nVal.argc = NUM_2;
-    napi_value argValue[NUM_2] = {0};
-    nVal.argv = argValue;
-    nVal.status = napi_ok;
-    napi_status status;
-    napi_get_undefined(env, &nVal.result);
     if (!prepareNapiEnv(env, info, &nVal)) {
-        nVal.context->status = ERR_IMAGE_INVALID_PARAMETER;
+        if (nVal.context != nullptr) {
+            nVal.context->status = ERR_IMAGE_INVALID_PARAMETER;
+        }
+        return;
     }
     if (nVal.argc != NUM_2) {
         IMAGE_LOGE("Invalid args count");
@@ -7719,6 +7771,56 @@ napi_value PixelMapNapi::SetMetadata(napi_env env, napi_callback_info info)
         IMAGE_LOGE("Invalid parameter");
         nVal.context->status = ERR_IMAGE_INVALID_PARAMETER;
     }
+}
+
+#if defined(IS_EMULATOR)
+// HDR metadata is carried by the DMA buffer through VPE, which is not supported on emulator.
+// Rejects setMetadata() with a BusinessError rather than the plain status number CommonCallbackRoutine
+// would use, and leaves the promise to return in nVal.result. Returns false when a parameter error was
+// already recorded, so that the regular path keeps reporting it.
+static bool RejectSetMetadataOnEmulator(napi_env env, NapiValues &nVal)
+{
+    if (nVal.context->status != SUCCESS) {
+        return false;
+    }
+    nVal.context->status = ERR_IMAGE_EMULATOR_UNSUPPORT;
+    CreatePendingErrorIfAbsent(env, nVal.context->error, ERR_IMAGE_EMULATOR_UNSUPPORT,
+        "Capability not supported on emulator.");
+    napi_create_promise(env, &(nVal.context->deferred), &(nVal.result));
+    napi_status status;
+    IMG_CREATE_CREATE_ASYNC_WORK(env, status, "SetMetadata",
+        [](napi_env env, void* data) {
+        }, EmptyResultComplete, nVal.context, nVal.context->work);
+    if (status != napi_ok) {
+        // The work never completes: throw the pending error instead of leaving the promise pending forever.
+        IMAGE_LOGE("failed to create async work");
+        ImageNapiUtils::Throw(env, nVal.context->error);
+        nVal.result = nullptr;
+    }
+    return true;
+}
+#endif
+
+napi_value PixelMapNapi::SetMetadata(napi_env env, napi_callback_info info)
+{
+    IMAGE_LOGD("SetMetadataSync IN");
+    NapiValues nVal;
+    nVal.argc = NUM_2;
+    napi_value argValue[NUM_2] = {0};
+    nVal.argv = argValue;
+    nVal.status = napi_ok;
+    napi_status status;
+    napi_get_undefined(env, &nVal.result);
+    ValidateSetMetadataArgs(env, info, nVal, argValue);
+    if (nVal.context == nullptr) {
+        // prepareNapiEnv() failed before creating the context: report it the same way as setMetadataSync().
+        return ImageNapiUtils::ThrowExceptionError(env, ERR_IMAGE_INVALID_PARAMETER, "Fail to unwrap context");
+    }
+#if defined(IS_EMULATOR)
+    if (RejectSetMetadataOnEmulator(env, nVal)) {
+        return nVal.result;
+    }
+#endif
     nVal.context->rPixelMap = nVal.context->nConstructor->nativePixelMap_;
     if (nVal.context->rPixelMap->GetAllocatorType() != AllocatorType::DMA_ALLOC ||
         nVal.context->rPixelMap->IsUseDefaultDmaNopadding()) {

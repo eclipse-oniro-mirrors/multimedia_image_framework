@@ -5275,6 +5275,18 @@ DecodeContext ImageSource::DecodeImageDataToContext(uint32_t index, ImageInfo in
     ImageHdrType decodedHdrType = context.hdrType;
     context.isCreateWideGamutSdrPixelMap = opts_.isCreateWideGamutSdrPixelMap;
     context.grColorSpaceName = mainDecoder_->GetPixelMapColorSpace().GetColorSpaceName();
+#if defined(IS_EMULATOR)
+    if (IsDualHdrImage(decodedHdrType)) {
+        // Composing SDR + gainmap into HDR depends on VPE, which is not supported on emulator.
+        // Nothing has been decoded or allocated yet, so there is no buffer to free, and the only caller
+        // (CreatePixelMapExtended) returns on errorCode != SUCCESS: the bookkeeping of the failure path
+        // below is not needed here.
+        errorCode = ERR_IMAGE_EMULATOR_UNSUPPORT;
+        IMAGE_LOGE("[ImageSource] compose hdr image is unsupported on emulator, hdr type is %{public}d",
+            decodedHdrType);
+        return context;
+    }
+#endif
     errorCode = mainDecoder_->Decode(index, context);
     if (plInfo.size.width != context.outInfo.size.width || plInfo.size.height != context.outInfo.size.height) {
         // hardware decode success, update plInfo.size

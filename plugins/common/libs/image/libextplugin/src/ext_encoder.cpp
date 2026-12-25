@@ -2576,6 +2576,11 @@ uint32_t ExtEncoder::Encode10bitSdrPixelMap(Media::PixelMap* pixelmap, ExtWStrea
 uint32_t ExtEncoder::EncodeDualVivid(ExtWStream& outputStream)
 {
     IMAGE_LOGD("HDR-IMAGE ExtEncoder::EncodeDualVivid");
+#if defined(IS_EMULATOR)
+    // Decomposing HDR to SDR + gainmap depends on VPE, which is not supported on emulator.
+    IMAGE_LOGE("ExtEncoder::EncodeDualVivid is unsupported on emulator.");
+    return ERR_IMAGE_EMULATOR_UNSUPPORT;
+#else
     VpeSurfaceBuffers buffers;
     HdrMetadata metadata;
     if (DecomposeDualVivid(buffers, pixelmap_, encodeFormat_, metadata) != SUCCESS) {
@@ -2600,6 +2605,7 @@ uint32_t ExtEncoder::EncodeDualVivid(ExtWStream& outputStream)
     }
     FreeBaseAndGainMapSurfaceBuffer(buffers.sdr, buffers.gainmap);
     return error;
+#endif
 }
 
 uint32_t ExtEncoder::EncodeSdrImage(ExtWStream& outputStream)

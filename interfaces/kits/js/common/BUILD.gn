@@ -366,6 +366,9 @@ if (use_clang_ios) {
         defined(global_parts_info.resourceschedule_memmgr_override)) {
       defines += [ "IMAGE_PURGEABLE_PIXELMAP" ]
     }
+    if (is_emulator) {
+      defines += [ "IS_EMULATOR" ]
+    }
 
     output_name = "libimage_napi"
     subsystem_name = "multimedia"

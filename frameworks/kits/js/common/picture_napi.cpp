@@ -67,6 +67,8 @@ struct PictureAsyncContext {
     MetadataType metadataType = MetadataType::EXIF;
     PixelFormat hdrFormat = PixelFormat::UNKNOWN;
     bool withOptions = false;
+    // Inner error code of HDR compose, e.g. ERR_IMAGE_EMULATOR_UNSUPPORT on emulator.
+    uint32_t errorCode = SUCCESS;
     GainmapParams gainmapParams;
     HdrDecomposeOption decomposeOption;
 };
@@ -610,6 +612,16 @@ napi_value PictureNapi::CreatePicture(napi_env env, napi_callback_info info)
     return result;
 }
 
+#if defined(IS_EMULATOR)
+// Capabilities that depend on HDR DMA buffers or VPE are unavailable on emulator.
+static napi_value ThrowEmulatorUnsupport(napi_env env, const char *apiName)
+{
+    IMAGE_LOGE("%{public}s is unsupported on emulator.", apiName);
+    return ImageNapiUtils::ThrowExceptionError(env, ERR_IMAGE_EMULATOR_UNSUPPORT,
+        "Capability not supported on emulator.", true);
+}
+#endif
+
 STATIC_EXEC_FUNC(CreatePictureByHdrAndSdrPixelMap)
 {
     IMAGE_LOGD("CreatePictureByHdrAndSdrPixelMapEX IN");
@@ -706,6 +718,38 @@ bool ParsePixelMapParameter(
     return true;
 }
 
+enum class HdrSdrArgStatus { OK, BAD_HDR, BAD_SDR, BAD_GAINMAP };
+
+// Parses the hdr / sdr PixelMaps and the optional gainmap params of createPictureByHdrAndSdrPixelMap.
+static HdrSdrArgStatus ParseHdrAndSdrArgs(napi_env env, napi_value argValue[], size_t argCount,
+    std::unique_ptr<PictureAsyncContext> &asyncContext)
+{
+    if (!ParsePixelMapParameter(env, argValue[NUM_0], "hdr", asyncContext->rHdrPixelMap)) {
+        return HdrSdrArgStatus::BAD_HDR;
+    }
+    if (!ParsePixelMapParameter(env, argValue[NUM_1], "sdr", asyncContext->rPixelMap)) {
+        return HdrSdrArgStatus::BAD_SDR;
+    }
+    GainmapParams gainmapParams;
+    if (argCount == NUM_3 && !ParseGainmapParams(env, argValue[NUM_2], &gainmapParams)) {
+        return HdrSdrArgStatus::BAD_GAINMAP;
+    }
+    asyncContext->gainmapParams = gainmapParams;
+    return HdrSdrArgStatus::OK;
+}
+
+// Throws the IMAGE_BAD_PARAMETER matching an argument status of ParseHdrAndSdrArgs.
+static napi_value ThrowHdrSdrArgError(napi_env env, HdrSdrArgStatus argStatus, bool codeAsNumber)
+{
+    const char *errMsg = "Invalid gainmap params";
+    if (argStatus == HdrSdrArgStatus::BAD_HDR) {
+        errMsg = "Invalid hdr PixelMap parameter";
+    } else if (argStatus == HdrSdrArgStatus::BAD_SDR) {
+        errMsg = "Invalid sdr PixelMap parameter";
+    }
+    return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, errMsg, codeAsNumber);
+}
+
 napi_value PictureNapi::CreatePictureByHdrAndSdrPixelMap(napi_env env, napi_callback_info info)
 {
     IMAGE_LOGD("CreatePictureByHdrAndSdrPixelMap IN");
@@ -734,19 +778,14 @@ napi_value PictureNapi::CreatePictureByHdrAndSdrPixelMap(napi_env env, napi_call
         ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Invalid args count", codeAsNumber),
         IMAGE_LOGE("Invalid args count %{public}zu", argCount));
     std::unique_ptr<PictureAsyncContext> asyncContext = std::make_unique<PictureAsyncContext>();
-    if (!ParsePixelMapParameter(env, argValue[NUM_0], "hdr", asyncContext->rHdrPixelMap)) {
-        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
-            "Invalid hdr PixelMap parameter", codeAsNumber);
+    HdrSdrArgStatus argStatus = ParseHdrAndSdrArgs(env, argValue, argCount, asyncContext);
+    if (argStatus != HdrSdrArgStatus::OK) {
+        return ThrowHdrSdrArgError(env, argStatus, codeAsNumber);
     }
-    if (!ParsePixelMapParameter(env, argValue[NUM_1], "sdr", asyncContext->rPixelMap)) {
-        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
-            "Invalid sdr PixelMap parameter", codeAsNumber);
-    }
-    GainmapParams gainmapParams;
-    if (argCount == NUM_3 && !ParseGainmapParams(env, argValue[NUM_2], &gainmapParams)) {
-        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER, "Invalid gainmap params", codeAsNumber);
-    }
-    asyncContext->gainmapParams = gainmapParams;
+#if defined(IS_EMULATOR)
+    // Generating the gainmap from HDR + SDR depends on VPE, which is not supported on emulator.
+    return ThrowEmulatorUnsupport(env, "createPictureByHdrAndSdrPixelMap");
+#endif
     CreatePictureByHdrAndSdrPixelMapExec(env, static_cast<void*>((asyncContext).get()));
     status = napi_get_reference_value(env, sConstructor_, &constructor);
     if (IMG_IS_OK(status)) {
@@ -766,6 +805,12 @@ STATIC_EXEC_FUNC(DecomposeToPicture)
         IMAGE_LOGE("DecomposeToPictureExec: context is nullptr");
         return;
     }
+#if defined(IS_EMULATOR)
+    // HDR decomposition depends on VPE, which is not supported on emulator.
+    IMAGE_LOGE("DecomposeToPicture is unsupported on emulator.");
+    context->status = ERR_IMAGE_EMULATOR_UNSUPPORT;
+    return;
+#endif
  
     int32_t errCode = SUCCESS;
     auto picture = Picture::DecomposeToPicture(context->rHdrPixelMap, context->decomposeOption, errCode);
@@ -808,9 +853,14 @@ static void CreateDecomposeToPictureComplete(napi_env env, napi_status status, v
         napi_value errorObj;
         napi_value codeValue;
         napi_value msgValue;
+        std::string errMsg = "HDR image decomposition failed";
+#if defined(IS_EMULATOR)
+        if (context->status == ERR_IMAGE_EMULATOR_UNSUPPORT) {
+            errMsg = "Capability not supported on emulator.";
+        }
+#endif
         napi_create_int32(env, static_cast<int32_t>(context->status), &codeValue);
-        napi_create_string_utf8(env, "HDR image decomposition failed",
-            NAPI_AUTO_LENGTH, &msgValue);
+        napi_create_string_utf8(env, errMsg.c_str(), NAPI_AUTO_LENGTH, &msgValue);
         napi_create_error(env, nullptr, msgValue, &errorObj);
         napi_set_named_property(env, errorObj, "code", codeValue);
         napi_create_reference(env, errorObj, 1, &context->error);
@@ -1083,7 +1133,9 @@ static void CreateHDRComposedPixelmapComplete(napi_env env, napi_status status, 
         result = PixelMapNapi::CreatePixelMap(env, context->rPixelMap);
         context->status = SUCCESS;
     } else {
-        context->status = context->withOptions ? IMAGE_UNSUPPORTED_OPERATION : ERROR;
+        context->status = (context->errorCode != SUCCESS) ? context->errorCode
+                          : (context->withOptions ? IMAGE_UNSUPPORTED_OPERATION : ERROR);
+        IMAGE_LOGE("GetHdrComposedPixelMap failed, status: %{public}u.", context->status);
     }
     CommonCallbackRoutine(env, context, result);
 }
@@ -1098,6 +1150,27 @@ static bool ParseHdrComposeOptions(napi_env env, napi_value root, std::unique_pt
     return true;
 }
 
+enum class HdrComposeArgStatus { OK, OPTIONS_MISMATCH, BAD_FORMAT };
+
+// Parses the optional argument of getHdrComposedPixelmap[WithOptions].
+static HdrComposeArgStatus ParseHdrComposeArg(napi_env env, napi_value argValue[], size_t argCount,
+    std::unique_ptr<PictureAsyncContext> &asyncContext)
+{
+    int32_t format = 0;
+    if (argCount == NUM_1 && asyncContext->withOptions) {
+        if (ImageNapiUtils::getType(env, argValue[NUM_0]) == napi_object &&
+            !ParseHdrComposeOptions(env, argValue[NUM_0], asyncContext)) {
+            return HdrComposeArgStatus::OPTIONS_MISMATCH;
+        }
+    } else if (argCount == NUM_1) {
+        if (napi_get_value_int32(env, argValue[NUM_0], &format) != napi_ok) {
+            return HdrComposeArgStatus::BAD_FORMAT;
+        }
+        asyncContext->hdrFormat = static_cast<PixelFormat>(format);
+    }
+    return HdrComposeArgStatus::OK;
+}
+
 napi_value PictureNapi::GetHdrComposedPixelMapNapi(napi_env env, napi_callback_info info, bool withOptions)
 {
     napi_value result = nullptr;
@@ -1107,7 +1180,6 @@ napi_value PictureNapi::GetHdrComposedPixelMapNapi(napi_env env, napi_callback_i
     napi_value thisVar = nullptr;
     size_t argCount = NUM_1;
     napi_value argValue[NUM_1] = {0};
-    int32_t format = 0;
 
     IMAGE_LOGD("GetHdrComposedPixelMap IN");
     IMG_JS_ARGS(env, info, status, argCount, argValue, thisVar);
@@ -1122,31 +1194,30 @@ napi_value PictureNapi::GetHdrComposedPixelMapNapi(napi_env env, napi_callback_i
     asyncContext->withOptions = withOptions;
     asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rPicture), nullptr, IMAGE_LOGE("Empty native pixelmap"));
+#if defined(IS_EMULATOR)
+    // HDR compose depends on VPE, which is not supported on emulator. Report it before the GAINMAP/DMA
+    // preconditions, which only tell how a supported compose would have failed.
+    return ThrowEmulatorUnsupport(env, "getHdrComposedPixelmap");
+#endif
     if (asyncContext->rPicture->GetAuxiliaryPicture(AuxiliaryPictureType::GAINMAP) == nullptr) {
         return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_OPERATION, "There is no GAINMAP");
     }
     if (asyncContext->rPicture->GetMainPixel()->GetAllocatorType() != AllocatorType::DMA_ALLOC) {
         return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_OPERATION, "Unsupported operations");
     }
-    if (argCount == NUM_1 && asyncContext->withOptions) {
-        if (ImageNapiUtils::getType(env, argValue[NUM_0]) == napi_object &&
-            !ParseHdrComposeOptions(env, argValue[NUM_0], asyncContext)) {
-            return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_OPERATION,
-                "HdrComposeOptions mismatch");
-        }
-    } else if (argCount == NUM_1) {
-        status = napi_get_value_int32(env, argValue[NUM_0], &format);
-        IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), ImageNapiUtils::ThrowExceptionError(env, IMAGE_BAD_PARAMETER,
-            "Fail to get format"), IMAGE_LOGE("Fail to get format"));
-        asyncContext->hdrFormat = static_cast<PixelFormat>(format);
+    HdrComposeArgStatus argStatus = ParseHdrComposeArg(env, argValue, argCount, asyncContext);
+    if (argStatus == HdrComposeArgStatus::OPTIONS_MISMATCH) {
+        return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_OPERATION, "HdrComposeOptions mismatch");
     }
+    IMG_NAPI_CHECK_RET_D(argStatus == HdrComposeArgStatus::OK, ImageNapiUtils::ThrowExceptionError(env,
+        IMAGE_BAD_PARAMETER, "Fail to get format"), IMAGE_LOGE("Fail to get format"));
 
     napi_create_promise(env, &(asyncContext->deferred), &result);
 
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "GetHdrComposedPixelMap",
         [](napi_env env, void *data) {
             auto context = static_cast<PictureAsyncContext*>(data);
-            auto tmpixel = context->rPicture->GetHdrComposedPixelMap(context->hdrFormat);
+            auto tmpixel = context->rPicture->GetHdrComposedPixelMap(context->hdrFormat, context->errorCode);
             context->rPixelMap = std::move(tmpixel);
             context->status = SUCCESS;
         }, CreateHDRComposedPixelmapComplete, asyncContext, asyncContext->work);
@@ -1458,6 +1529,10 @@ static void HdrComposeToMainPixelmapComplete(napi_env env, napi_status status, v
     if (!IMG_IS_OK(status)) {
         context->status = IMAGE_UNSUPPORTED_OPERATION;
         IMAGE_LOGE("HdrComposeToMainPixelmapComplete failed!");
+    } else if (context->errorCode != SUCCESS) {
+        // HDR compose is unsupported on emulator, reject with the public error code.
+        context->status = context->errorCode;
+        IMAGE_LOGE("HdrComposeToMainPixelmap unsupported, status: %{public}u.", context->status);
     } else {
         context->status = SUCCESS;
     }
@@ -1481,6 +1556,11 @@ napi_value PictureNapi::HdrComposeToMainPixelmap(napi_env env, napi_callback_inf
         result, IMAGE_LOGE("Fail to unwrap context"));
     asyncContext->rPicture = asyncContext->nConstructor->nativePicture_;
     IMG_NAPI_CHECK_RET_D(IMG_IS_READY(status, asyncContext->rPicture), result, IMAGE_LOGE("Empty native picture"));
+#if defined(IS_EMULATOR)
+    // HDR compose depends on VPE, which is not supported on emulator. Report it before the GAINMAP/DMA
+    // preconditions, which only tell how a supported compose would have failed.
+    return ThrowEmulatorUnsupport(env, "hdrComposeToMainPixelmap");
+#endif
     if (asyncContext->rPicture->GetAuxiliaryPicture(AuxiliaryPictureType::GAINMAP) == nullptr) {
         return ImageNapiUtils::ThrowExceptionError(env, IMAGE_UNSUPPORTED_OPERATION, "There is no GAINMAP", true);
     }
@@ -1493,7 +1573,7 @@ napi_value PictureNapi::HdrComposeToMainPixelmap(napi_env env, napi_callback_inf
     IMG_CREATE_CREATE_ASYNC_WORK(env, status, "HdrComposeToMainPixelmap",
         [](napi_env env, void* data) {
             auto context = static_cast<PictureAsyncContext*>(data);
-            bool result = context->rPicture->HdrComposeToMainPixel();
+            bool result = context->rPicture->HdrComposeToMainPixel(context->errorCode);
             context->status = result ? SUCCESS : IMAGE_UNSUPPORTED_OPERATION;
         }, HdrComposeToMainPixelmapComplete, asyncContext, asyncContext->work);
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status), result, IMAGE_LOGE("Fail to create async work"));

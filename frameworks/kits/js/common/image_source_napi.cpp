@@ -696,10 +696,12 @@ static const std::map<int32_t, Image_ErrorCode> ERROR_CODE_MAP = {
     {ERR_IMAGE_DATA_UNSUPPORT, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED},
     {ERR_DMA_NOT_EXIST, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED},
     {ERR_DMA_DATA_ABNORMAL, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED},
-    {ERR_SHAMEM_DATA_ABNORMAL, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED}
+    {ERR_SHAMEM_DATA_ABNORMAL, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED},
+    {ERR_IMAGE_EMULATOR_UNSUPPORT, static_cast<Image_ErrorCode>(ERR_IMAGE_EMULATOR_UNSUPPORT)}
 };
 
 static const std::map<Image_ErrorCode, std::string> ERROR_CODE_MESSAGE_MAP = {
+    {static_cast<Image_ErrorCode>(ERR_IMAGE_EMULATOR_UNSUPPORT), "Capability not supported on emulator."},
     {Image_ErrorCode::IMAGE_BAD_PARAMETER, "Parameter error. Possible causes:"
         "1.Mandatory parameters are left unspecified. 2.Incorrect parameter types. 3.Parameter verification failed."},
     {Image_ErrorCode::IMAGE_BAD_SOURCE, "Bad source. e.g.,1.Image has invalid width or height."
@@ -1017,7 +1019,9 @@ static void ImageSourceCallbackRoutine(napi_env env, ImageSourceAsyncContext* &c
         result[NUM_1] = valueParam;
     } else if (context->errMsgArray.size() > 0) {
         for (const auto &[errorCode, errMsg] : context->errMsgArray) {
-            ImageNapiUtils::CreateErrorObj(env, result[NUM_0], errorCode, errMsg, codeAsNumber);
+            // ERR_IMAGE_EMULATOR_UNSUPPORT is always reported with a number code, like on the other APIs.
+            bool asNumber = codeAsNumber || errorCode == static_cast<int32_t>(ERR_IMAGE_EMULATOR_UNSUPPORT);
+            ImageNapiUtils::CreateErrorObj(env, result[NUM_0], errorCode, errMsg, asNumber);
         }
     } else if (context->errMsg.size() > 0) {
         napi_create_string_utf8(env, context->errMsg.c_str(), NAPI_AUTO_LENGTH, &result[NUM_0]);
@@ -2490,6 +2494,11 @@ static void CreatePixelMapExecute(napi_env env, void *data)
         Image_ErrorCode apiErrorCode = ConvertToErrorCode(context->status);
         context->errMsg = GetDecodeErrorMsg(context->status, apiErrorCode,
             "The image data or requested decode configuration is not supported.");
+        if (context->status == ERR_IMAGE_EMULATOR_UNSUPPORT) {
+            // Report the emulator-unsupported error code instead of a message-only rejection.
+            context->errMsgArray.emplace(apiErrorCode, context->errMsg);
+            context->errMsg.clear();
+        }
         IMAGE_LOGE("CreatePixelMap failed: ret=%{public}u, index=%{public}u.",
             context->status, context->index);
     }
@@ -2607,7 +2616,10 @@ static napi_value CreatePixelMapThrowErrorCompleteSync(napi_env env, napi_status
 {
     napi_value result = nullptr;
     for (const auto &[errorCode, errMsg] : context->errMsgArray) {
-        ImageNapiUtils::ThrowExceptionError(env, errorCode, errMsg);
+        // ERR_IMAGE_EMULATOR_UNSUPPORT is thrown as a BusinessError with a number code, like on the other APIs.
+        // The other codes keep the plain Error they have always thrown.
+        bool codeAsNumber = errorCode == static_cast<int32_t>(ERR_IMAGE_EMULATOR_UNSUPPORT);
+        ImageNapiUtils::ThrowExceptionError(env, errorCode, errMsg, codeAsNumber);
     }
     if (context->status == SUCCESS) {
         result = PixelMapNapi::CreatePixelMap(env, context->rPixelMap);
@@ -2615,6 +2627,15 @@ static napi_value CreatePixelMapThrowErrorCompleteSync(napi_env env, napi_status
         napi_get_undefined(env, &result);
     }
     return result;
+}
+
+// Finish a synchronous decode: wrap the PixelMap, or throw when an error code was recorded.
+static napi_value CompleteCreatePixelMapSync(napi_env env, napi_status status, ImageSourceSyncContext *context)
+{
+    if (context->errMsgArray.empty()) {
+        return CreatePixelMapCompleteSync(env, status, context);
+    }
+    return CreatePixelMapThrowErrorCompleteSync(env, status, context);
 }
 
 static napi_value CreateThumbnailSyncComplete(napi_env env, napi_status status,
@@ -2736,8 +2757,12 @@ napi_value ImageSourceNapi::CreatePixelMapSync(napi_env env, napi_callback_info 
             "The image data or requested decode configuration is not supported.");
         IMAGE_LOGE("CreatePixelMapSync failed: ret=%{public}u, index=%{public}u.",
             syncContext->status, syncContext->index);
+        if (syncContext->status == ERR_IMAGE_EMULATOR_UNSUPPORT) {
+            // Report the emulator-unsupported error code instead of returning undefined silently.
+            syncContext->errMsgArray.emplace(ConvertToErrorCode(syncContext->status), syncContext->errMsg);
+        }
     }
-    result = CreatePixelMapCompleteSync(env, status, static_cast<ImageSourceSyncContext*>((syncContext).get()));
+    result = CompleteCreatePixelMapSync(env, status, static_cast<ImageSourceSyncContext*>((syncContext).get()));
 
     IMG_NAPI_CHECK_RET_D(IMG_IS_OK(status),
         nullptr, IMAGE_LOGE("fail to create PixelMap"));
@@ -3089,6 +3114,9 @@ static void GenerateErrMsg(ImageSourceAsyncContext *context, std::string &errMsg
             break;
         case ERR_MEDIA_VALUE_INVALID:
             errMsg = "The EXIF value is invalid.";
+            break;
+        case ERR_IMAGE_EMULATOR_UNSUPPORT:
+            errMsg = "Capability not supported on emulator.";
             break;
         default:
             errMsg = "There is unknown error happened.";

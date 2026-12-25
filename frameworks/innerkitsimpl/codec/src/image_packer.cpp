@@ -130,6 +130,17 @@ uint32_t ImagePacker::GetSupportedFormats(std::set<std::string> &formats)
 uint32_t ImagePacker::StartPackingImpl(const PackOption &option)
 {
     ClearDeferredPurgeablePins(this);
+#if defined(IS_EMULATOR)
+    // HEIF encoding depends on the hardware codec, which is not supported on emulator.
+    // Compare the lower-cased format because that is how the encoder looks the format up.
+    // The missing capability is the expected result on emulator, so it is not reported as an encode fault.
+    std::string lowerFormat = LowerStr(option.format);
+    if (lowerFormat == IMAGE_HEIF_FORMAT || lowerFormat == IMAGE_HEIC_FORMAT) {
+        IMAGE_LOGE("StartPackingImpl heif encode is unsupported on emulator, format:%{public}s.",
+            option.format.c_str());
+        return ERR_IMAGE_EMULATOR_UNSUPPORT;
+    }
+#endif
     if (packerStream_ == nullptr || packerStream_.get() == nullptr) {
         IMAGE_LOGE("make buffer packer stream failed.");
         ReportEncodeFault(0, 0, option.format, "packer stream is nullptr");

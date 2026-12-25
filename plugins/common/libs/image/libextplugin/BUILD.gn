@@ -266,6 +266,9 @@ ohos_shared_library("extplugin") {
       external_deps += [ "dav1d:dav1d_ohos" ]
       defines += [ "AVIF_DECODE_ENABLE" ]
     }
+    if (is_emulator) {
+      defines += [ "IS_EMULATOR" ]
+    }
   }
   if (is_ohos) {
     sources += [ "src/sk_ohoscodec.cpp" ]
