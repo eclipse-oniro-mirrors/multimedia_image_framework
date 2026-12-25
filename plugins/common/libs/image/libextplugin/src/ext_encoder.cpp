@@ -2908,6 +2908,18 @@ static bool IsValidSizeForHardwareEncode(int32_t width, int32_t height)
     return false;
 }
 
+// The hardware picture encoder cannot pack XMP into the main image; when the caller requests main-image XMP
+// packing and the picture actually carries XMP metadata, route to the software encoder which supports it.
+static bool IsMainXmpPackingRequested(const PlEncodeOptions &opts, Media::Picture* picture)
+{
+    bool cond = !opts.needsPackXMP || picture == nullptr;
+    CHECK_ERROR_RETURN_RET(cond, false);
+    cond = picture->GetMetadata(MetadataType::XMP) == nullptr;
+    CHECK_ERROR_RETURN_RET(cond, false);
+    IMAGE_LOGI("%{public}s main-image XMP packing requested, use software encode", __func__);
+    return true;
+}
+
 bool ExtEncoder::IsPictureSupportHardwareEncode()
 {
     bool cond = !ImageSystemProperties::GetHardWareEncodeEnabled();
@@ -2923,6 +2935,9 @@ bool ExtEncoder::IsPictureSupportHardwareEncode()
     if (mainPixelMap == nullptr ||
         !IsValidSizeForHardwareEncode(mainPixelMap->GetWidth(), mainPixelMap->GetHeight())) {
         IMAGE_LOGI("%{public}s MainPixelMap not support hardware encode", __func__);
+        return false;
+    }
+    if (IsMainXmpPackingRequested(opts_, picture_)) {
         return false;
     }
 
@@ -2963,7 +2978,11 @@ uint32_t ExtEncoder::EncodeCameraScenePicture(SkWStream& skStream)
     uint32_t retCode = ERR_IMAGE_ENCODE_FAILED;
     std::string errorMsg = "Unknown encode failed";
     if (encodeFormat_ == SkEncodedImageFormat::kHEIF) {
-        retCode = TryHardwareEncodePicture(skStream, errorMsg);
+        if (IsMainXmpPackingRequested(opts_, picture_)) {
+            retCode = EncodeEditScenePicture();
+        } else {
+            retCode = TryHardwareEncodePicture(skStream, errorMsg);
+        }
     } else if (encodeFormat_ == SkEncodedImageFormat::kJPEG) {
         //HARDENCODE
         if (IsPictureSupportHardwareEncode()) {
