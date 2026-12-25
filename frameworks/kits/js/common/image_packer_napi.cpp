@@ -149,6 +149,7 @@ static const std::map<uint32_t, std::string> ERROR_CODE_MESSAGE_MAP = {
     {ERR_IMAGE_ENCODE_FAILED, "Failed to encode the image."},
     {ERR_IMAGE_ADD_PIXEL_MAP_FAILED, "Add pixelmap out of range."},
     {ERR_IMAGE_ENCODE_ICC_FAILED, "Failed to encode icc."},
+    {ERR_IMAGE_EMULATOR_UNSUPPORT, "Capability not supported on emulator."},
     {IMAGE_RESULT_CREATE_SURFAC_FAILED, "Failed to create surface."}
 };
 
@@ -256,6 +257,13 @@ static void CommonCallbackRoutine(napi_env env, ImagePackerAsyncContext* &connec
     connect = nullptr;
 }
 
+// Keep the emulator-unsupported public error code, otherwise report the mapped code.
+static int32_t MapPackingErrorCode(uint32_t innerCode, int32_t mappedCode)
+{
+    return innerCode == ERR_IMAGE_EMULATOR_UNSUPPORT ? static_cast<int32_t>(ERR_IMAGE_EMULATOR_UNSUPPORT)
+                                                      : mappedCode;
+}
+
 static void BuildMsgOnError(ImagePackerAsyncContext* ctx, bool assertion,
     const std::string msg, int32_t errorCode)
 {
@@ -263,9 +271,28 @@ static void BuildMsgOnError(ImagePackerAsyncContext* ctx, bool assertion,
         return;
     }
     IMAGE_LOGE("%{public}s", msg.c_str());
-    ctx->error.hasErrorCode = ctx->needReturnErrorCode;
+    ctx->error.hasErrorCode = ctx->needReturnErrorCode || errorCode == ERR_IMAGE_EMULATOR_UNSUPPORT;
     ctx->error.errorCode = errorCode;
     ctx->error.msg = msg;
+}
+
+// Adds the ImageSource to the packer for TYPE_IMAGE_SOURCE. Returns false when the packing has to stop:
+// on the emulator the source would need VPE compose to decode, which is reported with its own code.
+// The packing session started by StartPacking() is then left as it is, like on the other early returns after
+// it: no image reached the encoders, and the encoders and the stream are released by the next StartPacking()
+// or with the packer itself. FinalizePacking() would not release anything here, and ExtEncoder would even
+// report the empty session as an encode fault.
+static bool AddImageSourceToPacker(ImagePackerAsyncContext *context)
+{
+    auto addRes = context->rImagePacker->AddImage(*(context->rImageSource));
+    if (addRes != ERR_IMAGE_EMULATOR_UNSUPPORT) {
+        return true;
+    }
+    // Decoding this HDR source needs VPE compose, which is unsupported on emulator.
+    context->status = ERROR;
+    IMAGE_LOGE("AddImage is unsupported on emulator: ret=%{public}u.", addRes);
+    BuildMsgOnError(context, false, GetErrorCodeMsg(addRes), MapPackingErrorCode(addRes, addRes));
+    return false;
 }
 
 static int64_t GetDefaultBufferSize(int32_t width, int32_t height)
@@ -364,7 +391,8 @@ STATIC_EXEC_FUNC(Packing)
     if (startRes != SUCCESS) {
         context->status = ERROR;
         BuildMsgOnError(context, false, "Packing start packing failed",
-            startRes == ERR_IMAGE_INVALID_PARAMETER ? COMMON_ERR_INVALID_PARAMETER : innerEncodeErrorCode);
+            MapPackingErrorCode(startRes, startRes == ERR_IMAGE_INVALID_PARAMETER ? COMMON_ERR_INVALID_PARAMETER
+                                                                                  : innerEncodeErrorCode));
         return;
     }
     if (context->packType == TYPE_IMAGE_SOURCE) {
@@ -373,7 +401,9 @@ STATIC_EXEC_FUNC(Packing)
             BuildMsgOnError(context, false, "ImageSource is nullptr", COMMON_ERR_INVALID_PARAMETER);
             return;
         }
-        context->rImagePacker->AddImage(*(context->rImageSource));
+        if (!AddImageSourceToPacker(context)) {
+            return;
+        }
     } else if (context->packType == TYPE_PIXEL_MAP) {
         IMAGE_LOGD("ImagePacker set pixelmap");
         if (context->rPixelMap == nullptr) {
@@ -397,6 +427,10 @@ STATIC_EXEC_FUNC(Packing)
     if (packRes == SUCCESS) {
         context->packedSize = packedSize;
         context->status = SUCCESS;
+    } else if (packRes == ERR_IMAGE_EMULATOR_UNSUPPORT) {
+        context->status = ERROR;
+        IMAGE_LOGE("Packing is unsupported on emulator: ret=%{public}u.", packRes);
+        BuildMsgOnError(context, false, GetErrorCodeMsg(packRes), MapPackingErrorCode(packRes, innerEncodeErrorCode));
     } else if (packedSize == context->resultBufferSize) {
         context->status = ERROR;
         const std::string errorMsg = "The effective packingOptions.bufferSize (" +
@@ -1514,11 +1548,12 @@ static void FinalizePacking(ImagePackerAsyncContext* context)
     } else {
         context->status = ERROR;
         std::string errorMsg = GetErrorCodeMsg(packRes);
-        BuildMsgOnError(context, packRes == SUCCESS, errorMsg, packRes);
+        BuildMsgOnError(context, packRes == SUCCESS, errorMsg, MapPackingErrorCode(packRes, packRes));
         IMAGE_LOGE("Packing failed, packedSize outside size.");
         if (context->packType == TYPE_PICTURE) {
             BuildMsgOnError(context, packRes == SUCCESS, "Failed to encode image.",
-                packRes == ERR_IMAGE_INVALID_PARAMETER ? IMAGE_BAD_PARAMETER : IMAGE_ENCODE_FAILED);
+                MapPackingErrorCode(packRes, packRes == ERR_IMAGE_INVALID_PARAMETER ? IMAGE_BAD_PARAMETER
+                                                                                    : IMAGE_ENCODE_FAILED));
         }
     }
 }
@@ -1538,7 +1573,8 @@ STATIC_EXEC_FUNC(PackToFile)
         context->status = ERROR;
         if (context->packType == TYPE_PICTURE) {
             BuildMsgOnError(context, startRes == SUCCESS, "PackToFile start packing failed",
-                startRes == ERR_IMAGE_INVALID_PARAMETER ? IMAGE_BAD_PARAMETER : IMAGE_ENCODE_FAILED);
+                MapPackingErrorCode(startRes, startRes == ERR_IMAGE_INVALID_PARAMETER ? IMAGE_BAD_PARAMETER
+                                                                                      : IMAGE_ENCODE_FAILED));
             return;
         }
         BuildMsgOnError(context, startRes == SUCCESS, "Start packing failed", startRes);
@@ -1550,7 +1586,9 @@ STATIC_EXEC_FUNC(PackToFile)
             BuildMsgOnError(context, !context->rImageSource, "ImageSource is nullptr", ERR_IMAGE_INVALID_PARAMETER);
             return;
         }
-        context->rImagePacker->AddImage(*(context->rImageSource));
+        if (!AddImageSourceToPacker(context)) {
+            return;
+        }
     } else if (context->packType == TYPE_PIXEL_MAP) {
         IMAGE_LOGD("ImagePacker set pixelmap");
         if (!context->rPixelMap) {

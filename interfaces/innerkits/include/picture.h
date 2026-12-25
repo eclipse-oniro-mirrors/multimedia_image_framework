@@ -77,6 +77,8 @@ public:
     NATIVEEXPORT void SetMainPixel(std::shared_ptr<PixelMap> PixelMap);
     NATIVEEXPORT std::unique_ptr<PixelMap> GetHdrComposedPixelMap();
     NATIVEEXPORT std::unique_ptr<PixelMap> GetHdrComposedPixelMap(PixelFormat format);
+    // errorCode outputs ERR_IMAGE_EMULATOR_UNSUPPORT when HDR compose is not supported on the emulator.
+    NATIVEEXPORT std::unique_ptr<PixelMap> GetHdrComposedPixelMap(PixelFormat format, uint32_t &errorCode);
     NATIVEEXPORT std::shared_ptr<PixelMap> GetGainmapPixelMap();
     NATIVEEXPORT std::shared_ptr<PixelMap> GetAuxPicturePixelMap(const AuxiliaryPictureType &type);
     NATIVEEXPORT void SetAuxPicturePixelMap(const AuxiliaryPictureType &type, std::shared_ptr<PixelMap> &pixelMap);
@@ -114,6 +116,7 @@ public:
     NATIVEEXPORT std::vector<MetadataType> GetMetadataTypes();
     NATIVEEXPORT static bool IsValidPictureMetadataType(MetadataType metadataType);
     NATIVEEXPORT bool HdrComposeToMainPixel();
+    NATIVEEXPORT bool HdrComposeToMainPixel(uint32_t &errorCode);
 
 private:
     std::shared_ptr<PixelMap> mainPixelMap_;

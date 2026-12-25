@@ -176,6 +176,8 @@ const int32_t ERR_IMAGE_ANIMATION_FRAME_LIMIT_EXCEEDED = BASE_MEDIA_ERR_OFFSET +
 const int32_t ERR_RESOURCE_UNAVAILABLE = 501; // Resource Unavailable
 const int32_t COMMON_ERR_INVALID_PARAMETER = 401; // Common error，Invalid parameter
 const int32_t ERR_MEDIA_NO_EXIF_DATA = 402; // no exif_data info
+// Capability not supported on emulator (unified error code across kits, e.g. HEIF encode / VPE).
+const uint32_t ERR_IMAGE_EMULATOR_UNSUPPORT = 804;
 
 const int32_t ERR_IMAGE_GET_IMAGE_DATA_FAILED = 7600104; // Failed to get image data
 const int32_t ERR_IMAGE_PIXELMAP_RELEASED = 7600105; // PixelMap has been released

@@ -38,6 +38,23 @@
 
 namespace ANI::Image {
 
+#if defined(IS_EMULATOR)
+// Capabilities that depend on HDR DMA buffers or VPE are unavailable on emulator.
+static void ThrowEmulatorUnsupport(const char *apiName)
+{
+    IMAGE_LOGE("%{public}s is unsupported on emulator.", apiName);
+    ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(Media::ERR_IMAGE_EMULATOR_UNSUPPORT),
+        "Capability not supported on emulator.");
+}
+
+// 10-bit formats and Y8 support DMA on real devices, but emulator cannot allocate them.
+static bool IsEmulatorUnsupportedDmaOptions(const Media::InitializationOptions &options)
+{
+    return options.allocatorType == Media::AllocatorType::DMA_ALLOC &&
+        (Media::ImageUtils::Is10Bit(options.pixelFormat) || options.pixelFormat == Media::PixelFormat::Y8);
+}
+#endif
+
 constexpr uint32_t METADATA_RED_INDEX = 0;
 constexpr uint32_t METADATA_GREEN_INDEX = 1;
 constexpr uint32_t METADATA_BLUE_INDEX = 2;
@@ -387,6 +404,12 @@ PixelMapImpl::PixelMapImpl(array_view<uint8_t> const& colors, InitializationOpti
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_MEDIA_UNSUPPORT_OPERATION, "Unsupported allocator type.");
         return;
     }
+#if defined(IS_EMULATOR)
+    if (IsEmulatorUnsupportedDmaOptions(options)) {
+        ThrowEmulatorUnsupport("createPixelMapUsingAllocatorSync");
+        return;
+    }
+#endif
 
     Media::ImageInfo imageInfo;
     imageInfo.size = options.size;
@@ -439,6 +462,12 @@ PixelMapImpl::PixelMapImpl(InitializationOptions const& etsOptions, AllocatorTyp
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_MEDIA_UNSUPPORT_OPERATION, "Unsupported allocator type.");
         return;
     }
+#if defined(IS_EMULATOR)
+    if (IsEmulatorUnsupportedDmaOptions(options)) {
+        ThrowEmulatorUnsupport("createEmptyPixelMapUsingAllocatorSync");
+        return;
+    }
+#endif
 
     nativePixelMap_ = Media::PixelMap::Create(options);
     if (nativePixelMap_ == nullptr) {
@@ -1535,6 +1564,11 @@ void PixelMapImpl::ToSdrSync()
         IMAGE_LOGE("[%{public}s] Native PixelMap is nullptr", __func__);
         return;
     }
+#if defined(IS_EMULATOR)
+    // HDR to SDR conversion depends on VPE, which is not supported on emulator.
+    ThrowEmulatorUnsupport("ToSdr");
+    return;
+#endif
 
     uint32_t status = nativePixelMap_->ToSdr();
     if (status != Media::SUCCESS) {
@@ -1885,6 +1919,11 @@ HdrMetadataValue PixelMapImpl::GetMetadata(HdrMetadataKey key)
         ImageTaiheUtils::ThrowExceptionError(Media::COMMON_ERR_INVALID_PARAMETER, "Native PixelMap has been released.");
         return HdrMetadataValue::make_hdrMetadataType(HdrMetadataType::key_t::NONE);
     }
+#if defined(IS_EMULATOR)
+    // HDR metadata is carried by the DMA buffer through VPE, which is not supported on emulator.
+    ThrowEmulatorUnsupport("GetMetadata");
+    return HdrMetadataValue::make_hdrMetadataType(HdrMetadataType::key_t::NONE);
+#endif
     if (nativePixelMap_->GetAllocatorType() != Media::AllocatorType::DMA_ALLOC ||
         nativePixelMap_->IsUseDefaultDmaNopadding()) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_DMA_NOT_EXIST, "PixelMap memory type is not DMA memory.");
@@ -1934,6 +1973,11 @@ void PixelMapImpl::SetMetadataSync(HdrMetadataKey key, HdrMetadataValue const& v
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_IMAGE_INVALID_PARAMETER, "Native PixelMap has been released.");
         return;
     }
+#if defined(IS_EMULATOR)
+    // HDR metadata is carried by the DMA buffer through VPE, which is not supported on emulator.
+    ThrowEmulatorUnsupport("SetMetadata");
+    return;
+#endif
     if (nativePixelMap_->GetAllocatorType() != Media::AllocatorType::DMA_ALLOC ||
         nativePixelMap_->IsUseDefaultDmaNopadding()) {
         ImageTaiheUtils::ThrowExceptionError(Media::ERR_DMA_NOT_EXIST, "PixelMap memory type is not DMA memory.");

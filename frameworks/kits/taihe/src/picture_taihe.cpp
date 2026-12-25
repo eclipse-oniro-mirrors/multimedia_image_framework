@@ -30,6 +30,16 @@ using namespace ANI::Image;
 
 namespace ANI::Image {
 
+#if defined(IS_EMULATOR)
+// Capabilities that depend on HDR DMA buffers or VPE are unavailable on emulator.
+static void ThrowEmulatorUnsupport(const char *apiName)
+{
+    IMAGE_LOGE("%{public}s is unsupported on emulator.", apiName);
+    ImageTaiheUtils::ThrowExceptionError(static_cast<int32_t>(OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT),
+        "Capability not supported on emulator.");
+}
+#endif
+
 PictureImpl::PictureImpl() : nativePicture_(nullptr), isRelease(false) {}
 
 PictureImpl::PictureImpl(std::shared_ptr<OHOS::Media::Picture> picture)
@@ -114,6 +124,12 @@ optional<PixelMap> PictureImpl::GetHdrComposedPixelmapTaiHe(bool withOptions, op
         IMAGE_LOGE("Empty native pixelmap");
         return optional<PixelMap>(std::nullopt);
     }
+#if defined(IS_EMULATOR)
+    // HDR compose depends on VPE, which is not supported on emulator. Report it before the GAINMAP/DMA
+    // preconditions, which only tell how a supported compose would have failed.
+    ThrowEmulatorUnsupport("GetHdrComposedPixelmap");
+    return optional<PixelMap>(std::nullopt);
+#endif
     if (nativePicture_->GetAuxiliaryPicture(OHOS::Media::AuxiliaryPictureType::GAINMAP) == nullptr) {
         ImageTaiheUtils::ThrowExceptionError(IMAGE_UNSUPPORTED_OPERATION, "There is no GAINMAP");
         return optional<PixelMap>(std::nullopt);
@@ -130,10 +146,14 @@ optional<PixelMap> PictureImpl::GetHdrComposedPixelmapTaiHe(bool withOptions, op
         }
     }
 
-    auto tmpixel = nativePicture_->GetHdrComposedPixelMap(format);
+    uint32_t errorCode = OHOS::Media::SUCCESS;
+    auto tmpixel = nativePicture_->GetHdrComposedPixelMap(format, errorCode);
     if (tmpixel == nullptr) {
-        ImageTaiheUtils::ThrowExceptionError(withOptions ? IMAGE_UNSUPPORTED_OPERATION : OHOS::Media::ERROR,
-            "Get hdr composed pixelMap failed");
+        // HDR compose is unsupported on emulator: keep the public emulator error code.
+        int32_t composeErrorCode = withOptions ? static_cast<int32_t>(IMAGE_UNSUPPORTED_OPERATION)
+                                                : static_cast<int32_t>(OHOS::Media::ERROR);
+        ImageTaiheUtils::ThrowExceptionError(errorCode != OHOS::Media::SUCCESS ?
+            static_cast<int32_t>(errorCode) : composeErrorCode, "Get hdr composed pixelMap failed");
         return optional<PixelMap>(std::nullopt);
     }
     auto res = PixelMapImpl::CreatePixelMap(std::move(tmpixel));
@@ -173,9 +193,17 @@ void PictureImpl::HdrComposeToMainPixelmapSync()
         ImageTaiheUtils::ThrowExceptionError(OHOS::Media::ERR_MEDIA_UNKNOWN, "Picture is a null pointer");
         return;
     }
-    bool result = nativePicture_->HdrComposeToMainPixel();
+#if defined(IS_EMULATOR)
+    // HDR compose depends on VPE, which is not supported on emulator.
+    ThrowEmulatorUnsupport("HdrComposeToMainPixelmap");
+    return;
+#endif
+    uint32_t errorCode = OHOS::Media::SUCCESS;
+    bool result = nativePicture_->HdrComposeToMainPixel(errorCode);
     if (!result) {
-        ImageTaiheUtils::ThrowExceptionError(IMAGE_UNSUPPORTED_OPERATION, "HdrComposeToMainPixel failed");
+        // HDR compose is unsupported on emulator: keep the public emulator error code.
+        ImageTaiheUtils::ThrowExceptionError(errorCode != OHOS::Media::SUCCESS ? static_cast<int32_t>(errorCode)
+            : static_cast<int32_t>(IMAGE_UNSUPPORTED_OPERATION), "HdrComposeToMainPixel failed");
     }
     IMAGE_LOGD("HdrComposeToMainPixelmapSync OUT");
 }
@@ -487,6 +515,11 @@ Picture CreatePictureByHdrAndSdrPixelMapWithGainmapParamsSync(
         ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Get arg sdr Pixelmap failed");
         return make_holder<PictureImpl, Picture>();
     }
+#if defined(IS_EMULATOR)
+    // Generating the gainmap from HDR + SDR depends on VPE, which is not supported on emulator.
+    ThrowEmulatorUnsupport("CreatePictureByHdrAndSdrPixelMap");
+    return make_holder<PictureImpl, Picture>();
+#endif
 
     auto nativeHdrPixelMap = hdrPixelMapImpl->GetNativePtr();
     auto nativeSdrPixelMap = sdrPixelMapImpl->GetNativePtr();
@@ -509,6 +542,21 @@ Picture CreatePictureByHdrAndSdrPixelMapSync(weak::PixelMap hdrPixelMap, weak::P
     return CreatePictureByHdrAndSdrPixelMapWithGainmapParamsSync(hdrPixelMap, sdrPixelMap, params);
 }
 
+// Throws the public error matching the inner error of DecomposeToPicture; returns false when it is not mapped.
+static bool ThrowDecomposeToPictureError(int32_t errCode)
+{
+    if (errCode == OHOS::Media::ERR_IMAGE_INVALID_PARAM) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_INVALID_PARAMETER, "Invalid parameter");
+    } else if (errCode == OHOS::Media::ERR_MEDIA_UNSUPPORT_OPERATION) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_UNSUPPORTED_OPERATION, "Unsupported operation");
+    } else if (errCode == OHOS::Media::ERR_MEDIA_MEMORY_ALLOC_FAILED) {
+        ImageTaiheUtils::ThrowExceptionError(IMAGE_ALLOC_FAILED, "Memory alloc failed");
+    } else {
+        return false;
+    }
+    return true;
+}
+
 Picture DecomposeToPicture(weak::PixelMap hdrPixelMap, const HdrDecomposeOptions &options)
 {
     IMAGE_LOGD("DecomposeToPicture IN");
@@ -527,6 +575,11 @@ Picture DecomposeToPicture(weak::PixelMap hdrPixelMap, const HdrDecomposeOptions
         ImageTaiheUtils::ThrowExceptionError(IMAGE_BAD_PARAMETER, "Get arg hdr Pixelmap failed");
         return make_holder<PictureImpl, Picture>();
     }
+#if defined(IS_EMULATOR)
+    // HDR decomposition depends on VPE, which is not supported on emulator.
+    ThrowEmulatorUnsupport("DecomposeToPicture");
+    return make_holder<PictureImpl, Picture>();
+#endif
     auto nativeHdrPixelMap = hdrPixelMapImpl->GetNativePtr();
     OHOS::Media::HdrDecomposeOption params;
     if (options.desiredPixelFormat.has_value()) {
@@ -538,16 +591,7 @@ Picture DecomposeToPicture(weak::PixelMap hdrPixelMap, const HdrDecomposeOptions
     }
     int32_t errCode = OHOS::Media::SUCCESS;
     auto picture = OHOS::Media::Picture::DecomposeToPicture(nativeHdrPixelMap, params, errCode);
-    if (errCode == OHOS::Media::ERR_IMAGE_INVALID_PARAM) {
-        ImageTaiheUtils::ThrowExceptionError(IMAGE_INVALID_PARAMETER, "Invalid parameter");
-        return make_holder<PictureImpl, Picture>();
-    }
-    if (errCode == OHOS::Media::ERR_MEDIA_UNSUPPORT_OPERATION) {
-        ImageTaiheUtils::ThrowExceptionError(IMAGE_UNSUPPORTED_OPERATION, "Unsupported operation");
-        return make_holder<PictureImpl, Picture>();
-    }
-    if (errCode == OHOS::Media::ERR_MEDIA_MEMORY_ALLOC_FAILED) {
-        ImageTaiheUtils::ThrowExceptionError(IMAGE_ALLOC_FAILED, "Memory alloc failed");
+    if (ThrowDecomposeToPictureError(errCode)) {
         return make_holder<PictureImpl, Picture>();
     }
     if (picture == nullptr) {

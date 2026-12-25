@@ -423,6 +423,30 @@ bool SetArrayPixel(std::unique_ptr<ImagePackerTaiheContext> &context)
     return true;
 }
 
+// Keep the emulator-unsupported public error code, otherwise report the mapped code.
+static int32_t MapPackingErrorCode(uint32_t innerCode, int32_t mappedCode)
+{
+    return innerCode == OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT ?
+        static_cast<int32_t>(OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT) : mappedCode;
+}
+
+// Adds the ImageSource to the packer for TYPE_IMAGE_SOURCE. Returns false when the packing has to stop:
+// on the emulator the source would need VPE compose to decode, which is reported with its own code.
+// The packing session started by StartPacking() is then left as it is, like on the other early returns after
+// it: no image reached the encoders, and they are released by the next StartPacking() or with the packer.
+// FinalizePacking() would not release anything here, and ExtEncoder would even report it as an encode fault.
+static bool AddImageSourceToPacker(std::unique_ptr<ImagePackerTaiheContext> &context)
+{
+    auto addRes = context->rImagePacker->AddImage(*(context->rImageSource));
+    if (addRes != OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT) {
+        return true;
+    }
+    // Decoding this HDR source needs VPE compose, which is unsupported on emulator.
+    IMAGE_LOGE("AddImage is unsupported on emulator: ret=%{public}u.", addRes);
+    ImageTaiheUtils::ThrowExceptionError(MapPackingErrorCode(addRes, addRes), "Capability not supported on emulator.");
+    return false;
+}
+
 static bool FinalizePackToFile(std::unique_ptr<ImagePackerTaiheContext> &context)
 {
     int64_t packedSize = 0;
@@ -433,8 +457,10 @@ static bool FinalizePackToFile(std::unique_ptr<ImagePackerTaiheContext> &context
         return true;
     } else {
         if (context->packType == TYPE_PICTURE) {
-            ImageTaiheUtils::ThrowExceptionError(packRes == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER ?
-                IMAGE_BAD_PARAMETER : IMAGE_ENCODE_FAILED, "PackToFile picture failed");
+            int32_t pictureErrorCode = packRes == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER ?
+                IMAGE_BAD_PARAMETER : IMAGE_ENCODE_FAILED;
+            ImageTaiheUtils::ThrowExceptionError(MapPackingErrorCode(packRes, pictureErrorCode),
+                "PackToFile picture failed");
             IMAGE_LOGE("Packing picture failed.");
             // Return before the generic error below, otherwise it overwrites the TYPE_PICTURE specific code.
             return false;
@@ -454,8 +480,9 @@ static bool PackToFileExec(std::unique_ptr<ImagePackerTaiheContext> &context)
     auto startRes = context->rImagePacker->StartPacking(context->fd, context->packOption);
     if (startRes != OHOS::Media::SUCCESS) {
         if (context->packType == TYPE_PICTURE) {
-            ImageTaiheUtils::ThrowExceptionError(startRes == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER ?
-                IMAGE_BAD_PARAMETER : IMAGE_ENCODE_FAILED, "PackToFile start packing failed");
+            ImageTaiheUtils::ThrowExceptionError(MapPackingErrorCode(startRes,
+                startRes == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER ? IMAGE_BAD_PARAMETER : IMAGE_ENCODE_FAILED),
+                "PackToFile start packing failed");
             return false;
         }
         ImageTaiheUtils::ThrowExceptionError(startRes, "Start packing failed");
@@ -467,7 +494,9 @@ static bool PackToFileExec(std::unique_ptr<ImagePackerTaiheContext> &context)
             ImageTaiheUtils::ThrowExceptionError(OHOS::Media::ERR_IMAGE_INVALID_PARAMETER, "ImageSource is nullptr");
             return false;
         }
-        context->rImagePacker->AddImage(*(context->rImageSource));
+        if (!AddImageSourceToPacker(context)) {
+            return false;
+        }
     } else if (context->packType == TYPE_PIXEL_MAP) {
         IMAGE_LOGD("ImagePacker set pixelmap");
         if (!context->rPixelMap) {
@@ -779,7 +808,7 @@ static void ThrowPackingError(std::unique_ptr<ImagePackerTaiheContext> &ctx, int
         ImageTaiheUtils::ThrowExceptionError("ImagePacker taihe context is nullptr");
         return;
     }
-    if (ctx->needReturnErrorCode) {
+    if (ctx->needReturnErrorCode || errorCode == OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT) {
         ImageTaiheUtils::ThrowExceptionError(errorCode, msg);
     } else {
         ImageTaiheUtils::ThrowExceptionError(msg);
@@ -794,6 +823,11 @@ static bool FinalizePacking(std::unique_ptr<ImagePackerTaiheContext> &context, i
     if (packRes == OHOS::Media::SUCCESS) {
         context->packedSize = packedSize;
         return true;
+    } else if (packRes == OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT) {
+        IMAGE_LOGE("Packing is unsupported on emulator: ret=%{public}u.", packRes);
+        ThrowPackingError(context, MapPackingErrorCode(packRes, innerEncodeErrorCode),
+            "Capability not supported on emulator.");
+        return false;
     } else if (packedSize == context->resultBufferSize) {
         const std::string errorMsg = "The effective packingOptions.bufferSize (" +
             std::to_string(context->resultBufferSize) +
@@ -837,6 +871,13 @@ static bool AllocatePackingBuffer(std::unique_ptr<ImagePackerTaiheContext> &cont
     return true;
 }
 
+// The encode error reported when the framework gives no finer code.
+static int32_t GetInnerEncodeErrorCode(const std::unique_ptr<ImagePackerTaiheContext> &context)
+{
+    return static_cast<int32_t>(
+        context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : OHOS::Media::ERR_IMAGE_ENCODE_FAILED);
+}
+
 static bool PackingExec(std::unique_ptr<ImagePackerTaiheContext> &context)
 {
     if (context->rImagePacker == nullptr) {
@@ -846,13 +887,12 @@ static bool PackingExec(std::unique_ptr<ImagePackerTaiheContext> &context)
     if (!AllocatePackingBuffer(context)) {
         return false;
     }
-    int32_t innerEncodeErrorCode = static_cast<int32_t>(
-        context->packType == TYPE_PICTURE ? IMAGE_ENCODE_FAILED : OHOS::Media::ERR_IMAGE_ENCODE_FAILED);
+    int32_t innerEncodeErrorCode = GetInnerEncodeErrorCode(context);
     auto startRes = context->rImagePacker->StartPacking(context->resultBuffer.get(),
     context->resultBufferSize, context->packOption);
     if (startRes != OHOS::Media::SUCCESS) {
-        ThrowPackingError(context, startRes == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER ?
-            OHOS::Media::COMMON_ERR_INVALID_PARAMETER : innerEncodeErrorCode, "Packing start packing failed");
+        ThrowPackingError(context, MapPackingErrorCode(startRes, startRes == OHOS::Media::ERR_IMAGE_INVALID_PARAMETER ?
+            OHOS::Media::COMMON_ERR_INVALID_PARAMETER : innerEncodeErrorCode), "Packing start packing failed");
         return false;
     }
     if (context->packType == TYPE_IMAGE_SOURCE) {
@@ -861,7 +901,9 @@ static bool PackingExec(std::unique_ptr<ImagePackerTaiheContext> &context)
             ThrowPackingError(context, OHOS::Media::COMMON_ERR_INVALID_PARAMETER, "ImageSource is nullptr");
             return false;
         }
-        context->rImagePacker->AddImage(*(context->rImageSource));
+        if (!AddImageSourceToPacker(context)) {
+            return false;
+        }
     } else if (context->packType == TYPE_PIXEL_MAP) {
         IMAGE_LOGD("ImagePacker set pixelmap");
         if (context->rPixelMap == nullptr) {

@@ -136,10 +136,13 @@ static const std::map<int32_t, Image_ErrorCode> ERROR_CODE_MAP = {
     {OHOS::Media::ERR_IMAGE_DATA_UNSUPPORT, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED},
     {OHOS::Media::ERR_DMA_NOT_EXIST, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED},
     {OHOS::Media::ERR_DMA_DATA_ABNORMAL, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED},
-    {OHOS::Media::ERR_SHAMEM_DATA_ABNORMAL, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED}
+    {OHOS::Media::ERR_SHAMEM_DATA_ABNORMAL, Image_ErrorCode::IMAGE_SOURCE_ALLOC_FAILED},
+    {OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT, static_cast<Image_ErrorCode>(OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT)}
 };
 
 static const std::map<Image_ErrorCode, std::string> ERROR_CODE_MESSAGE_MAP = {
+    {static_cast<Image_ErrorCode>(OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT),
+        "Capability not supported on emulator."},
     {Image_ErrorCode::IMAGE_BAD_PARAMETER, "Parameter error. Possible causes:"
         "1.Mandatory parameters are left unspecified. 2.Incorrect parameter types. 3.Parameter verification failed."},
     {Image_ErrorCode::IMAGE_BAD_SOURCE, "Bad source. e.g.,1.Image has invalid width or height."
@@ -621,7 +624,11 @@ static optional<PixelMap> CreatePixelMapComplete(std::unique_ptr<ImageSourceTaih
         auto pixelMap = PixelMapImpl::CreatePixelMap(taiheContext->rPixelMap);
         return optional<PixelMap>(std::in_place, pixelMap);
     }
-    if (!isSync) {
+    if (taiheContext->status == OHOS::Media::ERR_IMAGE_EMULATOR_UNSUPPORT) {
+        // Emulator unsupported: throw with the public error code instead of a message-only error.
+        auto emulatorErrorCode = ConvertToErrorCode(taiheContext->status);
+        ImageTaiheUtils::ThrowExceptionError(emulatorErrorCode, GetErrorCodeMsg(emulatorErrorCode));
+    } else if (!isSync) {
         ImageTaiheUtils::ThrowExceptionError(taiheContext->errMsg);
     }
     IMAGE_LOGD("CreatePixelMapComplete OUT");

@@ -125,6 +125,9 @@ taihe_shared_library("image_taihe") {
       defined(global_parts_info.resourceschedule_memmgr_override)) {
     defines += [ "IMAGE_PURGEABLE_PIXELMAP" ]
   }
+  if (is_emulator) {
+    defines += [ "IS_EMULATOR" ]
+  }
   if (has_dav1d) {
     external_deps += [ "dav1d:dav1d_ohos" ]
     defines += [ "AVIF_DECODE_ENABLE" ]
