@@ -2978,11 +2978,7 @@ uint32_t ExtEncoder::EncodeCameraScenePicture(SkWStream& skStream)
     uint32_t retCode = ERR_IMAGE_ENCODE_FAILED;
     std::string errorMsg = "Unknown encode failed";
     if (encodeFormat_ == SkEncodedImageFormat::kHEIF) {
-        if (IsMainXmpPackingRequested(opts_, picture_)) {
-            retCode = EncodeEditScenePicture();
-        } else {
-            retCode = TryHardwareEncodePicture(skStream, errorMsg);
-        }
+        retCode = TryHardwareEncodePicture(skStream, errorMsg);
     } else if (encodeFormat_ == SkEncodedImageFormat::kJPEG) {
         //HARDENCODE
         if (IsPictureSupportHardwareEncode()) {
